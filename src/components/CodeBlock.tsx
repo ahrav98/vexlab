@@ -4,10 +4,9 @@ import { copyText } from '../clipboard';
 interface Props {
   code: string;
   lang?: string;
-  label?: string;
 }
 
-export function CodeBlock({ code, lang = 'python', label }: Props) {
+export function CodeBlock({ code, lang = 'python' }: Props) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   const timer = useRef<number | null>(null);
@@ -27,8 +26,7 @@ export function CodeBlock({ code, lang = 'python', label }: Props) {
     timer.current = window.setTimeout(() => setCopied(false), 1800);
   }
 
-  const langLabel =
-    lang === 'python' || lang === 'py' ? 'VEXcode Python' : label || (lang ? lang.toUpperCase() : 'Code');
+  const langLabel = lang === 'python' || lang === 'py' ? 'VEXcode Python' : lang ? lang.toUpperCase() : 'Code';
 
   return (
     <div className="code-block">

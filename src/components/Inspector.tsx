@@ -1,5 +1,5 @@
 import type { PlacedPart, Robot } from '../types';
-import { CATEGORY_META, PORT_COUNT, getPart } from '../parts';
+import { CATEGORY_META, PORT_COUNT, getPart, robotCounts } from '../parts';
 
 interface Props {
   robot: Robot;
@@ -81,8 +81,7 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotat
   const placed = robot.parts
     .map((p) => ({ placed: p, part: getPart(p.partId) }))
     .filter((x) => x.part);
-  const motors = placed.filter((x) => x.part!.category === 'motor').length;
-  const sensors = placed.filter((x) => x.part!.category === 'sensor').length;
+  const counts = robotCounts(robot);
 
   return (
     <aside className="panel inspector" aria-label="Robot summary">
@@ -93,15 +92,15 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotat
 
       <div className="stats">
         <div className="stat">
-          <span className="stat-num">{placed.length}</span>
+          <span className="stat-num">{counts.parts}</span>
           <span className="stat-label">Parts</span>
         </div>
         <div className="stat">
-          <span className="stat-num">{motors}</span>
+          <span className="stat-num">{counts.motors}</span>
           <span className="stat-label">Motors</span>
         </div>
         <div className="stat">
-          <span className="stat-num">{sensors}</span>
+          <span className="stat-num">{counts.sensors}</span>
           <span className="stat-label">Sensors</span>
         </div>
       </div>

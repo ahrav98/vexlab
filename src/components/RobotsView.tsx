@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Robot } from '../types';
-import { getPart } from '../parts';
+import { getPart, robotCounts } from '../parts';
 
 interface Props {
   robots: Robot[];
@@ -11,15 +11,8 @@ interface Props {
 }
 
 function summary(robot: Robot): string {
-  let motors = 0;
-  let sensors = 0;
-  for (const p of robot.parts) {
-    const part = getPart(p.partId);
-    if (!part) continue;
-    if (part.category === 'motor') motors += 1;
-    if (part.category === 'sensor') sensors += 1;
-  }
-  const partsLabel = robot.parts.length === 1 ? '1 part' : `${robot.parts.length} parts`;
+  const { parts, motors, sensors } = robotCounts(robot);
+  const partsLabel = parts === 1 ? '1 part' : `${parts} parts`;
   return `${partsLabel} · ${motors} ${motors === 1 ? 'motor' : 'motors'} · ${sensors} ${sensors === 1 ? 'sensor' : 'sensors'}`;
 }
 

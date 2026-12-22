@@ -102,7 +102,6 @@ const PROVIDER_NAMES: Record<string, string> = {
   groq: 'Groq',
   openrouter: 'OpenRouter',
   exa: 'Exa',
-  builtin: 'Built-in generator',
 };
 
 const SETUP_ROWS: { id: 'gemini' | 'groq' | 'openrouter' | 'exa'; env: string; use: string }[] = [
@@ -141,7 +140,7 @@ function modeStatus(mode: AiMode, status: AiStatus | null, checked: boolean): { 
             : 'Free web search ready';
       return { text, tone: 'ok' };
     }
-    return { text: 'Needs a key', tone: 'warn' };
+    return { text: status ? 'Needs a key' : 'AI server offline', tone: 'warn' };
   }
   if (llm) return { text: 'AI ready', tone: 'ok' };
   return { text: status ? 'Needs a key' : 'AI server offline', tone: 'warn' };

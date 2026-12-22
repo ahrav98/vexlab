@@ -37,21 +37,6 @@ export function robotContext(robot: Robot): string {
   return lines.join('\n');
 }
 
-export function robotSummaryLine(robot: Robot): string {
-  let motors = 0;
-  let sensors = 0;
-  for (const p of robot.parts) {
-    const part = getPart(p.partId);
-    if (!part) continue;
-    if (part.category === 'motor') motors += 1;
-    if (part.category === 'sensor') sensors += 1;
-  }
-  const partsLabel = robot.parts.length === 1 ? '1 part' : `${robot.parts.length} parts`;
-  const mLabel = motors === 1 ? '1 motor' : `${motors} motors`;
-  const sLabel = sensors === 1 ? '1 sensor' : `${sensors} sensors`;
-  return `${partsLabel} · ${mLabel} · ${sLabel} · ${platformName(robotPlatform(robot))}`;
-}
-
 /* ------------------------------------------------------------------ */
 /* Built-in code generator (works with no AI key)                      */
 /* ------------------------------------------------------------------ */
@@ -186,14 +171,11 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   const rightName = motorNames[1];
   const armName = motorNames[2];
   const intakeName = motorNames[3];
-  const gyroName = gyro ? 'gyro' : '';
-  const distName = distance ? 'distance_sensor' : '';
-  const optName = optical ? 'optical_sensor' : '';
   const bumpName = bumper && v5 ? 'bumper' : '';
 
   const speedMatch = reqLower.match(/(\d{1,3})\s*(?:%|percent)/);
-  const speed = clampSpeed(speedMatch ? parseInt(speedMatch[1], 10) : 50);
-  const driveSpeed = Math.min(speed, 60);
+  const askedSpeed = speedMatch ? clampSpeed(parseInt(speedMatch[1], 10)) : null;
+  const speed = askedSpeed ?? 50;
   if (motors.length > 0 && /\btiles?\b/i.test(reqLower)) {
     notes.push(
       `Tiles were converted to inches (${v5 ? '24' : '12'} inches per tile for ${v5 ? 'V5' : 'IQ'}). Change the distance in the code if your field uses a different tile size.`,
@@ -268,10 +250,11 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
     if (!clause) continue;
     const cDist = parseDistance(clause, platform);
     const cDeg = parseDegrees(clause);
-    const hasTurnWord = /\b(turn|rotate|face|point|spin)\b/.test(clause);
     const hasArmWord = /\b(arm|lift|raise|lower|claw|hook)\b/.test(clause);
     const hasIntakeWord = /\b(intake|roller|conveyor|collect|pick up|eject|release)\b/.test(clause);
     const hasDriveWord = /\b(drive|forward|backward|back|reverse|move|go|advance|straight)\b/.test(clause);
+    // "Turn the arm" or "spin the intake" is a motor command, not a robot turn.
+    const hasTurnWord = /\b(turn|rotate|face|point|spin)\b/.test(clause) && !hasArmWord && !hasIntakeWord;
     const hasStopWord = /\b(stop|halt|brake)\b/.test(clause);
     const hasWaitWord = /\bwait\b/.test(clause);
 
@@ -313,13 +296,13 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       const inner = hasDrive
         ? [
             `while distance_sensor.object_distance(MM) > ${stopMm}:`,
-            `    drivetrain.drive(FORWARD, ${Math.min(driveSpeed, 40)}, PERCENT)`,
+            `    drivetrain.drive(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
             '    wait(20, MSEC)',
             'drivetrain.stop()',
           ].join('\n')
         : [
             `while distance_sensor.object_distance(MM) > ${stopMm}:`,
-            `    ${motorNames[0]}.spin(FORWARD, ${Math.min(driveSpeed, 40)}, PERCENT)`,
+            `    ${motorNames[0]}.spin(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
             '    wait(20, MSEC)',
             `${motorNames[0]}.stop()`,
           ].join('\n');
@@ -335,7 +318,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         steps.push({
           code: [
             'while not bumper.pressing():',
-            `    drivetrain.drive(FORWARD, ${Math.min(driveSpeed, 40)}, PERCENT)`,
+            `    drivetrain.drive(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
             '    wait(20, MSEC)',
             'drivetrain.stop()',
           ].join('\n'),
@@ -362,7 +345,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         steps.push({
           code: [
             `while optical_sensor.color() != Color.${colorName}:`,
-            `    drivetrain.drive(FORWARD, ${Math.min(driveSpeed, 35)}, PERCENT)`,
+            `    drivetrain.drive(FORWARD, ${askedSpeed ?? 35}, PERCENT)`,
             '    wait(20, MSEC)',
             'drivetrain.stop()',
           ].join('\n'),
@@ -378,13 +361,13 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         const dir = /(lower|down|drop|reverse|back)/.test(clause) ? 'REVERSE' : 'FORWARD';
         const deg = cDeg ?? 360;
         steps.push({
-          code: `${armName}.spin_for(${dir}, ${deg}, DEGREES, ${Math.min(speed, 60)}, PERCENT)`,
+          code: `${armName}.spin_for(${dir}, ${deg}, DEGREES, ${speed}, PERCENT)`,
           desc: `Turn the arm motor (${armName}) ${dir === 'FORWARD' ? 'up' : 'down'} for ${deg} degrees.`,
         });
       } else {
         addMissing('arm', 'The request needs an arm motor (a third motor), but the robot has none. No arm step was written.');
       }
-      if (!hasDriveWord && !hasTurnWord) continue;
+      if (!hasDriveWord) continue;
     }
 
     // Intake or roller motor (fourth motor).
@@ -392,13 +375,13 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       if (intakeName) {
         const dir = /(eject|release|reverse|out|spit)/.test(clause) ? 'REVERSE' : 'FORWARD';
         steps.push({
-          code: `${intakeName}.spin_for(${dir}, 720, DEGREES, ${Math.min(speed, 60)}, PERCENT)`,
+          code: `${intakeName}.spin_for(${dir}, 720, DEGREES, ${speed}, PERCENT)`,
           desc: `Spin the intake motor (${intakeName}) ${dir === 'FORWARD' ? 'to collect' : 'in reverse'} for two turns.`,
         });
       } else {
         addMissing('intake', 'The request needs an intake motor (a fourth motor), but the robot has none. No intake step was written.');
       }
-      if (!hasDriveWord && !hasTurnWord) continue;
+      if (!hasDriveWord) continue;
     }
 
     // Turn.
@@ -407,13 +390,13 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       const deg = cDeg ?? 90;
       if (hasDrive) {
         steps.push({
-          code: `drivetrain.turn_for(${dir}, ${deg}, DEGREES, ${Math.min(speed, 60)}, PERCENT)`,
+          code: `drivetrain.turn_for(${dir}, ${deg}, DEGREES, ${speed}, PERCENT)`,
           desc: `Turn ${dir.toLowerCase()} ${deg} degrees${gyro ? ' (the gyro keeps the turn accurate)' : ''}.`,
         });
       } else if (motors.length === 1) {
         const singleDeg = cDeg ?? 360;
         steps.push({
-          code: `${motorNames[0]}.spin_for(${dir === 'LEFT' ? 'REVERSE' : 'FORWARD'}, ${singleDeg}, DEGREES, ${Math.min(speed, 60)}, PERCENT)`,
+          code: `${motorNames[0]}.spin_for(${dir === 'LEFT' ? 'REVERSE' : 'FORWARD'}, ${singleDeg}, DEGREES, ${speed}, PERCENT)`,
           desc: `Spin the single motor for ${singleDeg} degrees.`,
         });
       } else {
@@ -428,12 +411,12 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       const dist = cDist ?? { value: 12, unit: 'INCHES' as const };
       if (hasDrive) {
         steps.push({
-          code: `drivetrain.drive_for(${dir}, ${dist.value}, ${dist.unit}, ${driveSpeed}, PERCENT)`,
+          code: `drivetrain.drive_for(${dir}, ${dist.value}, ${dist.unit}, ${speed}, PERCENT)`,
           desc: `Drive ${dir.toLowerCase()} ${dist.value} ${dist.unit === 'MM' ? 'mm' : 'inches'}.`,
         });
       } else {
         steps.push({
-          code: `${motorNames[0]}.spin_for(${dir}, 360, DEGREES, ${Math.min(speed, 60)}, PERCENT)`,
+          code: `${motorNames[0]}.spin_for(${dir}, 360, DEGREES, ${speed}, PERCENT)`,
           desc: `Spin the single motor ${dir.toLowerCase()} for one full turn.`,
         });
       }

@@ -401,9 +401,11 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
       e.stopPropagation();
       e.preventDefault();
       const instId = String(target.userData.instanceId);
-      propsRef.current.onSelect(instId);
       const gp = groundPoint(e);
-      if (!gp) return;
+      if (!gp) {
+        propsRef.current.onSelect(instId);
+        return;
+      }
       drag.current = {
         instanceId: instId,
         partId: String(target.userData.partId),
@@ -449,7 +451,10 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
       const d = drag.current;
       drag.current = null;
       controls.enabled = true;
-      if (!d || !d.moved) return;
+      if (!d) return;
+      // Select on release. Selecting at pointerdown would rebuild the part groups in the middle of the drag.
+      propsRef.current.onSelect(d.instanceId);
+      if (!d.moved) return;
       const g = d.group;
       const col = Math.round(g.position.x + COLS / 2 - d.w / 2);
       const row = Math.round(g.position.z + ROWS / 2 - d.h / 2);

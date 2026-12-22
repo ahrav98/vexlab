@@ -17,11 +17,13 @@ export interface AiEnv {
   openrouterModel?: string;
 }
 
-export function readAiEnv(source: Record<string, string | undefined>): AiEnv {
+export function readAiEnv(...sources: Record<string, string | undefined>[]): AiEnv {
   const pick = (...names: string[]): string | undefined => {
     for (const n of names) {
-      const v = source[n];
-      if (typeof v === 'string' && v.trim()) return v.trim();
+      for (const source of sources) {
+        const v = source[n];
+        if (typeof v === 'string' && v.trim()) return v.trim();
+      }
     }
     return undefined;
   };
@@ -115,7 +117,7 @@ async function geminiModels(key: string): Promise<string[]> {
     { method: 'GET' },
     15000,
   );
-  if (!r.ok) throw new AiError(providerMessage('Google Gemini', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Google Gemini', r.status, r.data, r.text), 'provider_error', r.status);
   const models: string[] = (r.data?.models || [])
     .filter((m: any) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
     .map((m: any) => String(m.name || '').replace(/^models\//, ''))
@@ -228,7 +230,9 @@ async function geminiCall(key: string, env: AiEnv, req: LlmRequest): Promise<Llm
     } catch (e) {
       lastError = e;
       const status = e instanceof AiError ? e.status : undefined;
-      const timedOut = e instanceof Error && /timeout|abort/i.test(e.message);
+      const err = e as { message?: string; name?: string } | null;
+      const timedOut =
+        /timeout|abort/i.test(String(err?.message || '')) || err?.name === 'TimeoutError' || err?.name === 'AbortError';
       // Stop on a bad key (401/403). Try the next model when this model is missing, busy, out of quota, or timed out.
       const modelProblem = timedOut || status === 400 || status === 404 || status === 429 || (status !== undefined && status >= 500);
       if (!modelProblem) throw e;
@@ -255,7 +259,7 @@ async function groqModels(key: string): Promise<string[]> {
     method: 'GET',
     headers: { authorization: `Bearer ${key}` },
   }, 15000);
-  if (!r.ok) throw new AiError(providerMessage('Groq', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Groq', r.status, r.data, r.text), 'provider_error', r.status);
   const ids: string[] = (r.data?.data || []).map((m: any) => String(m.id || '')).filter(Boolean);
   if (ids.length === 0) throw new AiError('Groq has no usable models for this key.');
   groqModelCache.set(key, ids);
@@ -294,19 +298,35 @@ function openAiMessages(req: LlmRequest): any[] {
   return list;
 }
 
-async function groqCall(key: string, model: string, req: LlmRequest): Promise<LlmResult> {
-  const messages = openAiMessages(req);
-  const body: any = { model, messages, temperature: req.temperature ?? 0.4, max_tokens: 2048 };
+/** Chat completion on an OpenAI-compatible API (Groq and OpenRouter). */
+async function openAiChat(
+  provider: 'groq' | 'openrouter',
+  url: string,
+  key: string,
+  model: string,
+  req: LlmRequest,
+  extraHeaders: Record<string, string> = {},
+): Promise<LlmResult> {
+  const label = provider === 'groq' ? 'Groq' : 'OpenRouter';
+  const body: any = { model, messages: openAiMessages(req), temperature: req.temperature ?? 0.4, max_tokens: 2048 };
   if (req.json) body.response_format = { type: 'json_object' };
-  const r = await fetchJson('https://api.groq.com/openai/v1/chat/completions', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
-    body: JSON.stringify(body),
-  }, 60000);
-  if (!r.ok) throw new AiError(providerMessage('Groq', r.status, r.data, r.text));
+  const r = await fetchJson(
+    url,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}`, ...extraHeaders },
+      body: JSON.stringify(body),
+    },
+    60000,
+  );
+  if (!r.ok) throw new AiError(providerMessage(label, r.status, r.data, r.text), 'provider_error', r.status);
   const text = String(r.data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new AiError('Groq gave an empty answer. Try again.');
-  return { text, provider: 'groq', model };
+  if (!text) throw new AiError(`${label} gave an empty answer. Try again.`);
+  return { text, provider, model };
+}
+
+function groqCall(key: string, model: string, req: LlmRequest): Promise<LlmResult> {
+  return openAiChat('groq', 'https://api.groq.com/openai/v1/chat/completions', key, model, req);
 }
 
 async function groqPickText(key: string, env: AiEnv): Promise<string> {
@@ -339,9 +359,10 @@ async function groqVisionCall(key: string, env: AiEnv, req: LlmRequest): Promise
       return await groqCall(key, model, req);
     } catch (e) {
       last = e;
+      const status = e instanceof AiError ? e.status : undefined;
       const msg = e instanceof Error ? e.message : String(e);
       // Try another model when this one cannot take images.
-      if (!/image|vision|modal|support|\(400\)|\(404\)|decommission/i.test(msg)) throw e;
+      if (!(status === 400 || status === 404) && !/image|vision|modal|support|decommission/i.test(msg)) throw e;
     }
   }
   throw last instanceof Error ? last : new AiError('Groq vision failed.');
@@ -356,7 +377,7 @@ let openrouterCache: { at: number; models: any[] } | null = null;
 async function openrouterModels(): Promise<any[]> {
   if (openrouterCache && Date.now() - openrouterCache.at < 10 * 60 * 1000) return openrouterCache.models;
   const r = await fetchJson('https://openrouter.ai/api/v1/models', { method: 'GET' }, 15000);
-  if (!r.ok) throw new AiError(providerMessage('OpenRouter', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('OpenRouter', r.status, r.data, r.text), 'provider_error', r.status);
   const models: any[] = Array.isArray(r.data?.data) ? r.data.data : [];
   if (models.length === 0) throw new AiError('OpenRouter has no models listed right now.');
   openrouterCache = { at: Date.now(), models };
@@ -388,22 +409,11 @@ async function openrouterPick(env: AiEnv, vision: boolean): Promise<string[]> {
   return [...list].sort((a, b) => scoreOpenRouter(b.id) - scoreOpenRouter(a.id)).slice(0, 3).map((m) => m.id);
 }
 
-async function openrouterCall(key: string, model: string, req: LlmRequest): Promise<LlmResult> {
-  const messages = openAiMessages(req);
-  const r = await fetchJson('https://openrouter.ai/api/v1/chat/completions', {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${key}`,
-      'HTTP-Referer': 'https://vexlab.local',
-      'X-Title': 'VEX Lab',
-    },
-    body: JSON.stringify({ model, messages, temperature: req.temperature ?? 0.4, max_tokens: 2048 }),
-  }, 60000);
-  if (!r.ok) throw new AiError(providerMessage('OpenRouter', r.status, r.data, r.text));
-  const text = String(r.data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) throw new AiError('OpenRouter gave an empty answer. Try again.');
-  return { text, provider: 'openrouter', model };
+function openrouterCall(key: string, model: string, req: LlmRequest): Promise<LlmResult> {
+  return openAiChat('openrouter', 'https://openrouter.ai/api/v1/chat/completions', key, model, req, {
+    'HTTP-Referer': 'https://vexlab.local',
+    'X-Title': 'VEX Lab',
+  });
 }
 
 /* ------------------------------------------------------------------ */
@@ -426,8 +436,9 @@ async function callProvider(name: ProviderName, env: AiEnv, req: LlmRequest): Pr
         return await openrouterCall(env.openrouter, model, req);
       } catch (e) {
         last = e;
+        const status = e instanceof AiError ? e.status : undefined;
         const msg = e instanceof Error ? e.message : String(e);
-        if (!/\(404\)|\(429\)|\(400\)|not found|no endpoints|rate|provider/i.test(msg)) throw e;
+        if (!(status === 400 || status === 404 || status === 429) && !/not found|no endpoints|rate|provider/i.test(msg)) throw e;
       }
     }
     throw last instanceof Error ? last : new AiError('OpenRouter failed.');
@@ -488,6 +499,7 @@ For this reply you are the planning half of Blend Mode. Do NOT write the full pr
 const SEARCH_PROMPT = `You are VEX Lab Search Mode, a helpful general-purpose assistant with web search.
 - Answer the user's question directly in plain language.
 - Write plain text only. Do not use tables, HTML tags (such as <br>), or # headings. Use **bold** only for a few short labels.
+- When you give code, put it in a fenced code block (three backticks) so indentation is kept.
 - Use the web results (or built-in search grounding) and mention dates or versions when they matter.
 - If search results do not cover the question, say what you know and that it is not from a live search.
 - If the question is about VEX, still be accurate and brief.
@@ -580,15 +592,6 @@ async function handleChat(env: AiEnv, body: any) {
 
     // Write the answer from a list of web search results.
     const answerFromResults = async (results: WebResult[], label: string) => {
-      if (results.length === 0) {
-        return {
-          ok: true,
-          reply: 'The web search found no useful results for that question. Try other words, or ask VEX Chat for help.',
-          provider: label,
-          model: 'none',
-          sources: [],
-        };
-      }
       // Keep only the results that fit in the prompt, so every listed source was seen by the model.
       const included: WebResult[] = [];
       let digest = '';
@@ -631,14 +634,14 @@ async function handleChat(env: AiEnv, body: any) {
       }
     }
 
-    // 2. Exa web search (optional key) plus a chat model.
+    // 2. Exa web search (optional key) plus a chat model. If Exa finds nothing, free web search runs next.
     if (canExa) {
       try {
         const results = await exaSearch(env.exa as string, searchQuery);
-        try {
+        if (results.length === 0) {
+          errors.push('Exa found no results.');
+        } else {
           return await answerFromResults(results, 'exa');
-        } catch (e) {
-          errors.push(e instanceof Error ? e.message : String(e));
         }
       } catch (e) {
         errors.push(e instanceof Error ? e.message : String(e));
@@ -737,7 +740,7 @@ async function exaSearch(key: string, query: string): Promise<WebResult[]> {
     },
     20000,
   );
-  if (!r.ok) throw new AiError(providerMessage('Exa', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Exa', r.status, r.data, r.text), 'provider_error', r.status);
   const rows: any[] = Array.isArray(r.data?.results) ? r.data.results : [];
   return webRows(rows, (x) => ({
     title: String(x.title || x.url || ''),
@@ -763,11 +766,11 @@ function plainText(value: unknown): string {
 
 /** Fix citation markers some models copy from search tools: 【1†L1-L7】 or 【1】 become [1]. */
 function cleanCitations(text: string): string {
+  // Do not touch runs of spaces: indentation in code examples must stay as it is.
   return text
     .replace(/【\s*(\d+)[^】]*】/g, '[$1]')
     .replace(/【[^】]*】/g, '')
-    .replace(/\[\s*(\d+)\s*†[^\]]*\]/g, '[$1]')
-    .replace(/[ \t]{2,}/g, ' ');
+    .replace(/\[\s*(\d+)\s*†[^\]]*\]/g, '[$1]');
 }
 
 function webRows(rows: any[], pick: (row: any) => WebResult): WebResult[] {
@@ -798,7 +801,7 @@ async function keenableKeyless(query: string): Promise<WebResult[]> {
     },
     12000,
   );
-  if (!r.ok) throw new AiError(providerMessage('Keenable free search', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Keenable free search', r.status, r.data, r.text), 'provider_error', r.status);
   const rows: any[] = Array.isArray(r.data?.results) ? r.data.results : [];
   return webRows(rows, (x) => ({
     title: String(x.title || x.url || ''),
@@ -814,7 +817,7 @@ async function firecrawlKeyless(query: string): Promise<WebResult[]> {
     { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ query, limit: 5 }) },
     12000,
   );
-  if (!r.ok) throw new AiError(providerMessage('Firecrawl free search', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Firecrawl free search', r.status, r.data, r.text), 'provider_error', r.status);
   const rows: any[] = Array.isArray(r.data?.data?.web) ? r.data.data.web : [];
   return webRows(rows, (x) => ({
     title: String(x.title || x.url || ''),
@@ -834,7 +837,7 @@ async function tavilyKeyless(query: string): Promise<WebResult[]> {
     },
     12000,
   );
-  if (!r.ok) throw new AiError(providerMessage('Tavily free search', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Tavily free search', r.status, r.data, r.text), 'provider_error', r.status);
   const rows: any[] = Array.isArray(r.data?.results) ? r.data.results : [];
   return webRows(rows, (x) => ({
     title: String(x.title || x.url || ''),
@@ -847,7 +850,7 @@ async function tavilyKeyless(query: string): Promise<WebResult[]> {
 async function wikipediaSearch(query: string): Promise<WebResult[]> {
   const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&format=json&srlimit=5&srprop=snippet`;
   const r = await fetchJson(url, { method: 'GET', headers: { 'user-agent': 'VEXLab/1.0 (educational robotics app)' } }, 10000);
-  if (!r.ok) throw new AiError(providerMessage('Wikipedia search', r.status, r.data, r.text));
+  if (!r.ok) throw new AiError(providerMessage('Wikipedia search', r.status, r.data, r.text), 'provider_error', r.status);
   const rows: any[] = Array.isArray(r.data?.query?.search) ? r.data.query.search : [];
   return webRows(rows, (x) => ({
     title: String(x.title || ''),

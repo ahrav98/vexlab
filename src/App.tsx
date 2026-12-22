@@ -33,7 +33,7 @@ interface DragInfo {
   moved: boolean;
 }
 
-export interface Ghost {
+interface Ghost {
   kind: DragKind;
   partId: string;
   rotation: Rotation;
@@ -271,7 +271,11 @@ export default function App() {
     // Tap on a placed part: it is only selected, not moved.
     if (!d.moved) return;
     const grid = gridRef.current?.getBoundingClientRect();
-    if (!grid) return;
+    if (!grid) {
+      // 3D view: there is no 2D grid under the pointer, so a library drag adds the part at the first free spot.
+      if (d.kind === 'new') placeFromLibrary(d.partId);
+      return;
+    }
     const current = robotRef.current;
 
     const pad = 28;
@@ -359,7 +363,7 @@ export default function App() {
         added += 1;
       }
     }
-    if (added > 0 || replace) {
+    if (added > 0) {
       changeCurrent((r) => ({ ...r, parts: working }));
       setSelectedId(null);
     }
@@ -517,7 +521,7 @@ export default function App() {
             <p className="canvas-foot">
               {builderView === '2d'
                 ? 'Drag a part to move it. Select a part to change its name, port, or rotation. Parts cannot overlap.'
-                : '3D view: tap a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'}
+                : '3D view: tap or drag a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'}
             </p>
           </section>
           <Inspector
@@ -553,7 +557,7 @@ export default function App() {
           }}
           messages={robotChats}
           setMessages={(updater) =>
-            setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []) }))
+            setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []).slice(-80) }))
           }
           onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
         />

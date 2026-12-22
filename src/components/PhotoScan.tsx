@@ -88,7 +88,11 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
   async function scan() {
     if (!image || busy) return;
     if (!canScan) {
-      setError('Photo scan needs a vision AI key. Add GEMINI_API_KEY or GROQ_API_KEY on the server, then press Refresh.');
+      setError(
+        status
+          ? 'Photo scan needs a vision AI key. Add GEMINI_API_KEY or GROQ_API_KEY on the server, then press Refresh.'
+          : 'The AI server is not reachable. Check that the dev server is running, then press Refresh status.',
+      );
       return;
     }
     setBusy(true);
@@ -138,6 +142,22 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
       replace,
     );
   }
+
+  const addPartPicker = (label: string) => (
+    <div className="scan-add">
+      <label className="field-label" htmlFor="scan-add-part">
+        {label}
+      </label>
+      <select id="scan-add-part" className="select-input" value={addId} onChange={(e) => addMissedPart(e.target.value)}>
+        <option value="">Choose a part…</option>
+        {PARTS.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name} ({p.kit})
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 
   return (
     <main className="photo-view">
@@ -199,7 +219,16 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
           onChange={(e) => void onPick(e)}
         />
 
-        {statusChecked && !canScan && (
+        {statusChecked && !status && (
+          <div className="notice warn">
+            <strong>AI server offline.</strong> The app could not reach its AI server. Check that the dev server is running,
+            then press Refresh status.
+            <button type="button" className="link-btn" onClick={onRefreshStatus}>
+              Refresh status
+            </button>
+          </div>
+        )}
+        {statusChecked && status && !canScan && (
           <div className="notice warn">
             <strong>Photo scan needs a vision AI key.</strong> Add <code className="inline-code">GEMINI_API_KEY</code> or{' '}
             <code className="inline-code">GROQ_API_KEY</code> on the server, then restart the dev server.
@@ -271,19 +300,7 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
               })}
             </ul>
 
-            <div className="scan-add">
-              <label className="field-label" htmlFor="scan-add-part">
-                Missed a part? Add it here
-              </label>
-              <select id="scan-add-part" className="select-input" value={addId} onChange={(e) => addMissedPart(e.target.value)}>
-                <option value="">Choose a part…</option>
-                {PARTS.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name} ({p.kit})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {addPartPicker('Missed a part? Add it here')}
 
             <div className="scan-build">
               <button type="button" className="btn primary" onClick={() => build(true)}>
@@ -300,26 +317,7 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
           </>
         )}
 
-        {results !== null && results.length === 0 && (
-          <div className="scan-add">
-            <label className="field-label" htmlFor="scan-add-part-empty">
-              Add a part by hand
-            </label>
-            <select
-              id="scan-add-part-empty"
-              className="select-input"
-              value={addId}
-              onChange={(e) => addMissedPart(e.target.value)}
-            >
-              <option value="">Choose a part…</option>
-              {PARTS.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.kit})
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
+        {results !== null && results.length === 0 && addPartPicker('Add a part by hand')}
 
         {note && <div className="notice">{note}</div>}
         {provider && <p className="scan-provider">Scanned by: {provider}</p>}

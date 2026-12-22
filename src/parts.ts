@@ -1,4 +1,4 @@
-import type { Category, Part, PlacedPart, Rotation } from './types';
+import type { Category, Part, PlacedPart, Robot, Rotation } from './types';
 
 /** The build grid size in cells. */
 export const COLS = 16;
@@ -49,10 +49,25 @@ export const PARTS: Part[] = [
   { id: 'beam-4', name: 'Short Beam (4 holes)', short: 'B4', category: 'structure', w: 2, h: 1, port: false, kit: 'V5 / IQ', note: 'Short building beam.' },
 ];
 
-export const PART_MAP: Record<string, Part> = Object.fromEntries(PARTS.map((p) => [p.id, p]));
+const PART_MAP: Record<string, Part> = Object.fromEntries(PARTS.map((p) => [p.id, p]));
 
 export function getPart(id: string): Part | undefined {
   return PART_MAP[id];
+}
+
+/** Counts of placed parts that exist in the library, plus motors and sensors. */
+export function robotCounts(robot: Robot): { parts: number; motors: number; sensors: number } {
+  let parts = 0;
+  let motors = 0;
+  let sensors = 0;
+  for (const p of robot.parts) {
+    const part = getPart(p.partId);
+    if (!part) continue;
+    parts += 1;
+    if (part.category === 'motor') motors += 1;
+    if (part.category === 'sensor') sensors += 1;
+  }
+  return { parts, motors, sensors };
 }
 
 /** Size in cells after rotation. A 90 or 270 degree turn swaps width and height. */
@@ -65,7 +80,7 @@ export function nextRotation(r: Rotation): Rotation {
 }
 
 /** True if the part fits on the grid and does not overlap another part. */
-export function canPlace(
+function canPlace(
   parts: PlacedPart[],
   partId: string,
   x: number,

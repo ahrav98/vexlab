@@ -74,13 +74,14 @@ export function saveChats(chats: Record<string, ChatMsg[]>): void {
   }
 }
 
-export type ContentPart = { type: 'text'; text: string } | { type: 'code'; lang: string; code: string };
+type ContentPart = { type: 'text'; text: string } | { type: 'code'; lang: string; code: string };
 
 /** Split a message into plain text and fenced code blocks. Handles LF and CRLF line endings. */
 export function splitCodeBlocks(content: string): ContentPart[] {
   const clean = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const parts: ContentPart[] = [];
-  const re = /```([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g;
+  // Allow spaces before and after the language name, for example "``` python".
+  const re = /```[ \t]*([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(clean)) !== null) {

@@ -21,7 +21,8 @@ function vexAiPlugin(getEnv: () => ReturnType<typeof readAiEnv>): Plugin {
 
 export default defineConfig(({ mode }) => {
   const fileEnv = loadEnv(mode, process.cwd(), '');
-  const getEnv = () => readAiEnv({ ...fileEnv, ...process.env });
+  // Process env wins over file values, but an empty process env value does not hide a real key in the file.
+  const getEnv = () => readAiEnv(process.env, fileEnv);
   return {
     plugins: [react(), vexAiPlugin(getEnv)],
     server: { host: '0.0.0.0', port: 3000 },
