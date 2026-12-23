@@ -2,6 +2,11 @@ export type Category = 'motor' | 'sensor' | 'control' | 'power' | 'motion' | 'st
 
 export type Rotation = 0 | 90 | 180 | 270;
 
+export type Platform = 'v5' | 'iq';
+
+/** The job of a motor on the robot. An empty role means auto (port order). */
+export type MotorRole = 'left' | 'right' | 'arm' | 'intake' | 'unused';
+
 export interface Part {
   id: string;
   name: string;
@@ -26,6 +31,19 @@ export interface PlacedPart {
   label: string;
   /** Port number as text, or empty when not connected. */
   port: string;
+  /** Motor role. Missing means auto (first motors by port become left, right, arm, intake). */
+  role?: MotorRole;
+}
+
+/** A generated VEXcode Python program saved with a robot. */
+export interface SavedProgram {
+  id: string;
+  name: string;
+  code: string;
+  platform: Platform;
+  /** The request or note that made this program. Empty for hand-saved code. */
+  request: string;
+  createdAt: number;
 }
 
 export interface Robot {
@@ -34,4 +52,5 @@ export interface Robot {
   parts: PlacedPart[];
   createdAt: number;
   updatedAt: number;
+  programs: SavedProgram[];
 }

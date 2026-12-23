@@ -468,6 +468,14 @@ const API_NOTES = `VEXcode Python facts (use these; do not invent others):
 - VEX V5 Python: Motor(Ports.PORTn, GearSetting.RATIO_18_1, False). Inertial(Ports.PORTn): calibrate(), heading(), rotation(), set_rotation(value, DEGREES), set_heading(value, DEGREES). Distance(Ports.PORTn): object_distance(MM), is_object_detected(). Optical(Ports.PORTn): color(), brightness(PERCENT), is_color_detected(Color.X). Bumper(brain.three_wire_port.a): pressing() (3-wire port A). DriveTrain(left, right, 319.19, 295, 40, MM, 1); SmartDrive(left, right, gyro, 319.19, 295, 40, MM, 1). drive_for(FORWARD, distance, MM or INCHES, speed, PERCENT); turn_for(RIGHT, degrees, DEGREES, speed, PERCENT); turn_to_heading(deg, DEGREES). wait(1, SECONDS) or wait(20, MSEC). motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT); motor.spin(FORWARD, 50, PERCENT); motor.stop(). brain.screen.print("text"). controller.buttonA.pressing().
 - VEX IQ (2nd gen) Python: Motor(Ports.PORTn, 1.0, False). Gyro(Ports.PORTn) for the IQ Gyro Sensor. Inertial() uses the sensor built into the IQ (2nd gen) Brain, or Inertial(Ports.PORTn) for an external one. DriveTrain(left, right, 200, 173, 76, MM, 1); SmartDrive(left, right, gyro, 200, 173, 76, MM, 1). motor.spin(FORWARD, 50, PERCENT) works on IQ too. Same drive_for / turn_for / wait methods.
 - Timers (V5 and IQ 2nd gen): brain.timer.time(MSEC or SECONDS), brain.timer.clear() resets it to 0, brain.timer.event(callback, delay_ms) calls a function after a delay. timer = Timer() makes a new timer with the same time() and clear() methods. The Brain timer starts at 0 when the project starts.
+- Controllers: V5: controller = Controller(PRIMARY) (or Controller(PARTNER)); axis1 = right stick sideways, axis2 = right stick up/down, axis3 = left stick up/down, axis4 = left stick sideways; controller.axisN.position() gives -100 to 100. V5 buttons: controller.buttonA.pressing(), buttonB, buttonX, buttonY, buttonUp, buttonDown, buttonLeft, buttonRight, buttonL1, buttonL2, buttonR1, buttonR2. V5 tank drive loop: left_motor.set_velocity(controller.axis3.position(), PERCENT); right_motor.set_velocity(controller.axis2.position(), PERCENT); left_motor.spin(FORWARD); right_motor.spin(FORWARD); wait(20, MSEC). IQ (2nd gen): controller = Controller() with no argument; axes are controller.axisA.position() (left stick up/down), axisB (left sideways), axisC (right sideways), axisD (right up/down); buttons are controller.buttonEUp, buttonEDown, buttonFUp, buttonFDown, buttonLUp, buttonLDown, buttonRUp, buttonRDown.pressing() (also buttonL3, buttonR3). IQ has no buttonA or buttonL1.
+- VEX V5 competition template: controller = Controller(PRIMARY); def autonomous(): ...; def driver_control(): ...; competition = Competition(driver_control, autonomous). Competition runs driver_control during driver control and autonomous during autonomous. The VEX IQ (2nd gen) Python API has no Competition class and no autonomous/driver-control split, so use Competition only on V5.
+- Motor.set_velocity(percent, PERCENT) and motor.spin(FORWARD, 50, PERCENT) are valid on V5 and IQ (2nd gen).
+- V5 Rotation Sensor: Rotation(Ports.PORTn), methods angle(DEGREES), position(DEGREES), velocity(VelocityUnits.RPM).
+- V5 GPS Sensor: Gps(Ports.PORTn) (the class is Gps, not GPS), methods x_position(MM), y_position(MM), heading(), set_origin(x, y, MM), calibrate().
+- V5 Vision Sensor: Vision(Ports.PORTn), take_snapshot(signature) returns a list of objects with .exists, .centerX, .centerY, .width, .height. Signatures are made with Signature(...) or Code(...).
+- IQ (2nd gen) Touch LED: Touchled(Ports.PORTn), methods set_color(Color.RED), set_brightness(0 to 100), pressing() (returns 1 or 0), on(), off().
+- The V5 Smart Motor (5.5W) uses the same Motor class in code as the 11W motor. Do not invent a different motor class for it.
 - Invent no classes, methods, or constants that are not in these facts. If a needed command is not listed, say so and point to the official VEX API docs, or solve it with the commands above.`;
 
 const COACH_PROMPT = `You are VEX Coach, the VEX Robotics expert inside the app VEX Lab. You help a student or hobbyist who is new to app development.
@@ -483,6 +491,7 @@ ${API_NOTES}`;
 const CODE_PROMPT = `You are VEX Lab Code Mode, an expert VEXcode Python programmer for VEX V5 and VEX IQ (2nd gen).
 Rules:
 - Use ONLY the parts and ports listed in the ROBOT section below. Write code for the target platform named there.
+- The ROBOT section lists each motor role (left drive, right drive, arm, intake, unused). Follow those roles: use the left and right drive motors for the drivetrain, the arm motor for arm moves, the intake motor for the intake, and do not use a motor marked unused.
 - If the request needs a part that is not on the robot, say so in one short line, then give the closest working program with the parts that exist.
 - Start your reply with ONE fenced Python code block (three backticks) containing a complete program, then a short "How it works" list of at most 5 bullets. No other preamble.
 - The program must be valid VEXcode Python: start with "from vex import *", then "brain = Brain()", then create each device with its constructor on its port.
@@ -492,6 +501,13 @@ Rules:
 - Keep motor speeds at 50% or lower unless the user asks to go faster. Keep the program short, commented, and readable.
 - If the user asks to change earlier code, apply the change and repeat the complete program.
 ${API_NOTES}`;
+
+const MATCH_PROMPT = `Match program rules (VEX V5 competition template):
+- Structure the program like this: create each device once at top level, then controller = Controller(PRIMARY), then def autonomous(): with the requested self-driving steps, then def driver_control(): with a tank drive loop, then competition = Competition(driver_control, autonomous).
+- In driver_control(), use a while True loop with wait(20, MSEC): left_motor.set_velocity(controller.axis3.position(), PERCENT); right_motor.set_velocity(controller.axis2.position(), PERCENT); left_motor.spin(FORWARD); right_motor.spin(FORWARD). Add extra button or arm control only if the user asks for it.
+- Keep autonomous() finite and short: do not put while True inside autonomous(). Put gyro.calibrate() at the start of autonomous() when the robot has a gyro.
+- Use only the drive motors for tank drive. Add arm, intake, or button controls only when the request asks for them.
+- Competition(driver_control, autonomous) works on VEX V5 only. Never write Competition for IQ.`;
 
 const BLEND_PLAN_PROMPT = `${COACH_PROMPT}
 For this reply you are the planning half of Blend Mode. Do NOT write the full program. Give a short plan as plain bullets (at most 6) for the code writer: which parts and ports to use, the steps in order, and one or two pitfalls to avoid.`;
@@ -510,11 +526,12 @@ Identify the parts you can clearly see. Use ONLY ids from this catalog:
 {{CATALOG}}
 
 Return ONLY JSON (no markdown, no extra text) in this shape:
-{"parts":[{"partId":"v5-motor","count":2,"confidence":"high"}]}
+{"parts":[{"partId":"v5-motor","count":2,"confidence":"high","box":[120,240,300,260]}]}
 Rules:
 - partId must be an exact catalog id.
 - count is how many separate items of that part you can see; use 1 if unsure.
 - confidence is "high", "medium", or "low". Use "low" when the photo is blurry or the part is hard to tell apart from a similar part.
+- box is your rough estimate of where that part is in the photo, as [x, y, width, height] on a 0 to 1000 scale. x and y are the top-left corner (x from the left, y from the top); width and height are the box size. If you see several of the same part, put one box around the group or the clearest one. Always give four numbers. The box only helps the user check the photo.
 - Ignore people, tools, field game elements, cables that are not parts, and anything that is not VEX hardware.
 - Maximum count for one part is 8. If you see no VEX parts, return {"parts":[]}.`;
 
@@ -676,11 +693,19 @@ async function handleChat(env: AiEnv, body: any) {
   }
 
   const robotBlock = `ROBOT (from the builder):\n${robotText}`;
+  const askedMatch = body?.match === true && (mode === 'code' || mode === 'blend');
+  const isV5Robot = /Target platform: VEXcode V5 Python/i.test(robotText);
+  const wantMatch = askedMatch && isV5Robot;
+  const matchExtra = wantMatch
+    ? `\n\n${MATCH_PROMPT}`
+    : askedMatch && !isV5Robot
+      ? '\n\nNOTE: The user asked for a match program, but this robot uses VEX IQ (2nd gen). VEX IQ Python has no Competition class. Write a normal IQ program and tell the user that match programs need V5.'
+      : '';
 
   try {
     if (mode === 'code') {
       const res = await askLlm(env, ['groq', 'gemini', 'openrouter'], {
-        system: `${CODE_PROMPT}\n\n${robotBlock}`,
+        system: `${CODE_PROMPT}\n\n${robotBlock}${matchExtra}`,
         messages,
         temperature: 0.3,
       });
@@ -698,12 +723,12 @@ async function handleChat(env: AiEnv, body: any) {
 
     // Blend: VEX Coach writes a plan, Code Mode writes the code from that plan.
     const plan = await askLlm(env, ['gemini', 'groq', 'openrouter'], {
-      system: `${BLEND_PLAN_PROMPT}\n\n${robotBlock}`,
+      system: `${BLEND_PLAN_PROMPT}\n\n${robotBlock}${matchExtra}`,
       messages,
       temperature: 0.4,
     });
     const code = await askLlm(env, ['groq', 'gemini', 'openrouter'], {
-      system: `${CODE_PROMPT}\n\n${robotBlock}`,
+      system: `${CODE_PROMPT}\n\n${robotBlock}${matchExtra}`,
       messages: [
         ...messages.slice(0, -1),
         {
@@ -765,7 +790,7 @@ function plainText(value: unknown): string {
 }
 
 /** Fix citation markers some models copy from search tools: 【1†L1-L7】 or 【1】 become [1]. */
-function cleanCitations(text: string): string {
+export function cleanCitations(text: string): string {
   // Do not touch runs of spaces: indentation in code examples must stay as it is.
   return text
     .replace(/【\s*(\d+)[^】]*】/g, '[$1]')
@@ -962,16 +987,21 @@ async function handleScan(env: AiEnv, body: any) {
   }
 
   const allowed = new Set(catalog.map((c) => c.id));
-  const counts = new Map<string, { partId: string; count: number; confidence: string }>();
+  const counts = new Map<string, { partId: string; count: number; confidence: string; region?: [number, number, number, number] }>();
   for (const raw of parsed.parts.slice(0, 40)) {
     if (!raw || typeof raw !== 'object') continue;
     const id = String((raw as any).partId || '');
     if (!allowed.has(id)) continue;
     const count = Math.max(1, Math.min(8, Math.round(Number((raw as any).count) || 1)));
     const conf = ['high', 'medium', 'low'].includes((raw as any).confidence) ? (raw as any).confidence : 'medium';
+    const region = parseScanBox((raw as any).box ?? (raw as any).region);
     const existing = counts.get(id);
-    if (existing) existing.count = Math.min(8, existing.count + count);
-    else counts.set(id, { partId: id, count, confidence: conf });
+    if (existing) {
+      existing.count = Math.min(8, existing.count + count);
+      if (!existing.region && region) existing.region = region;
+    } else {
+      counts.set(id, { partId: id, count, confidence: conf, ...(region ? { region } : {}) });
+    }
   }
   const parts = [...counts.values()];
   return {
@@ -980,6 +1010,19 @@ async function handleScan(env: AiEnv, body: any) {
     provider: used,
     note: parts.length === 0 ? 'No VEX parts were recognized in this photo. Try a closer, brighter photo.' : undefined,
   };
+}
+
+/** Read a rough part box [x, y, width, height] on a 0 to 1000 scale. */
+export function parseScanBox(value: unknown): [number, number, number, number] | undefined {
+  if (!Array.isArray(value) || value.length < 4) return undefined;
+  const nums = value.slice(0, 4).map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return undefined;
+  const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
+  const x = Math.round(clamp(nums[0], 0, 960));
+  const y = Math.round(clamp(nums[1], 0, 960));
+  const w = Math.round(clamp(nums[2], 40, 1000 - x));
+  const h = Math.round(clamp(nums[3], 40, 1000 - y));
+  return [x, y, w, h];
 }
 
 /* ------------------------------------------------------------------ */

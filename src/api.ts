@@ -20,6 +20,8 @@ export interface ScanItem {
   partId: string;
   count: number;
   confidence: string;
+  /** Rough box around the part in the photo: [x, y, width, height] on a 0 to 1000 scale. */
+  region?: [number, number, number, number];
 }
 
 interface ScanReply {
@@ -42,18 +44,24 @@ interface ChatReply {
 }
 
 const NETWORK_ERROR = 'The app could not reach the AI server. Check that the dev server is running, then try again.';
+const ABORTED_REPLY = { ok: false, code: 'aborted', error: 'The request was stopped.' };
+
+function isAbort(err: unknown): boolean {
+  return Boolean(err && typeof err === 'object' && (err as { name?: string }).name === 'AbortError');
+}
 
 /** POST JSON and return the fallback reply when the AI server cannot be reached (for example on static hosting). */
-async function postJson<T>(url: string, body: unknown, fallback: T): Promise<T> {
+async function postJson<T>(url: string, body: unknown, networkFallback: T, abortedFallback: T, signal?: AbortSignal): Promise<T> {
   try {
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
+      signal,
     });
     return (await res.json()) as T;
-  } catch {
-    return fallback;
+  } catch (err) {
+    return isAbort(err) ? abortedFallback : networkFallback;
   }
 }
 
@@ -70,17 +78,33 @@ export async function fetchAiStatus(): Promise<AiStatus | null> {
   }
 }
 
-export function aiChat(payload: {
-  mode: AiMode;
-  messages: ChatTurn[];
-  robotText: string;
-}): Promise<ChatReply> {
-  return postJson<ChatReply>('/api/ai/chat', payload, { ok: false, code: 'network', error: NETWORK_ERROR });
+export function aiChat(
+  payload: {
+    mode: AiMode;
+    messages: ChatTurn[];
+    robotText: string;
+    /** Ask for a VEX V5 competition program (autonomous + driver control). */
+    match?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<ChatReply> {
+  return postJson<ChatReply>(
+    '/api/ai/chat',
+    payload,
+    { ok: false, code: 'network', error: NETWORK_ERROR },
+    ABORTED_REPLY as ChatReply,
+    signal,
+  );
 }
 
 export function aiScan(payload: {
   image: string;
   catalog: { id: string; name: string; kit: string; note: string }[];
 }): Promise<ScanReply> {
-  return postJson<ScanReply>('/api/ai/scan', payload, { ok: false, code: 'network', error: NETWORK_ERROR });
+  return postJson<ScanReply>(
+    '/api/ai/scan',
+    payload,
+    { ok: false, code: 'network', error: NETWORK_ERROR },
+    { ok: false, code: 'aborted', error: 'The request was stopped.' },
+  );
 }

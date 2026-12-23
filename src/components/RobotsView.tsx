@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Robot } from '../types';
 import { getPart, robotCounts } from '../parts';
+import { TEMPLATES } from '../templates';
 
 interface Props {
   robots: Robot[];
@@ -8,12 +9,17 @@ interface Props {
   onOpen: (id: string) => void;
   onDelete: (id: string) => void;
   onNew: () => void;
+  onUseTemplate: (templateId: string) => void;
+  onBackup: () => void;
+  onRestore: (file: File) => void;
 }
 
 function summary(robot: Robot): string {
   const { parts, motors, sensors } = robotCounts(robot);
   const partsLabel = parts === 1 ? '1 part' : `${parts} parts`;
-  return `${partsLabel} · ${motors} ${motors === 1 ? 'motor' : 'motors'} · ${sensors} ${sensors === 1 ? 'sensor' : 'sensors'}`;
+  const programCount = robot.programs?.length ?? 0;
+  const programsLabel = programCount > 0 ? ` · ${programCount} ${programCount === 1 ? 'program' : 'programs'}` : '';
+  return `${partsLabel} · ${motors} ${motors === 1 ? 'motor' : 'motors'} · ${sensors} ${sensors === 1 ? 'sensor' : 'sensors'}${programsLabel}`;
 }
 
 function when(ts: number): string {
@@ -21,8 +27,9 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function RobotsView({ robots, currentId, onOpen, onDelete, onNew }: Props) {
+export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore }: Props) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement | null>(null);
   const sorted = [...robots].sort((a, b) => b.updatedAt - a.updatedAt);
 
   return (
@@ -30,12 +37,61 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew }: Props
       <div className="robots-head">
         <div>
           <h1>My robots</h1>
-          <p>Every robot is saved in this browser. Open one to keep building.</p>
+          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots and chats.</p>
         </div>
-        <button type="button" className="btn primary" onClick={onNew}>
-          + New robot
-        </button>
+        <div className="robots-head-actions">
+          <button type="button" className="btn" onClick={onBackup}>
+            Save backup
+          </button>
+          <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
+            Load backup
+          </button>
+          <button type="button" className="btn primary" onClick={onNew}>
+            + New robot
+          </button>
+          <input
+            ref={fileRef}
+            className="visually-hidden"
+            type="file"
+            accept=".json,application/json"
+            aria-label="Load backup file"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              if (file) onRestore(file);
+            }}
+          />
+        </div>
       </div>
+
+      <section className="templates-section" aria-label="Starter templates">
+        <div className="templates-head">
+          <h2>Start from a template</h2>
+          <p>Each template opens as a new robot in the Builder. Your robots stay as they are.</p>
+        </div>
+        <div className="template-grid">
+          {TEMPLATES.map((t) => (
+            <article key={t.id} className="template-card">
+              <h3>{t.name}</h3>
+              <p>{t.description}</p>
+              <div className="preview" aria-hidden="true">
+                {t.parts.slice(0, 9).map((tp, i) => {
+                  const part = getPart(tp.partId);
+                  if (!part) return null;
+                  return (
+                    <span key={`${tp.partId}-${i}`} className="preview-chip">
+                      {part.short}
+                    </span>
+                  );
+                })}
+              </div>
+              <button type="button" className="btn accent" onClick={() => onUseTemplate(t.id)}>
+                Use template
+              </button>
+            </article>
+          ))}
+        </div>
+      </section>
 
       <div className="robot-grid">
         {sorted.map((r) => {

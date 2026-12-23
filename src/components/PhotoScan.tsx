@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AiStatus, ScanItem } from '../api';
 import { aiScan } from '../api';
 import { CATEGORY_META, PARTS, getPart } from '../parts';
@@ -48,6 +48,64 @@ function readPhoto(file: File): Promise<string> {
   });
 }
 
+type Region = [number, number, number, number];
+
+function validRegion(region: ScanItem['region']): region is Region {
+  if (!Array.isArray(region) || region.length < 4) return false;
+  const [x, y, w, h] = region;
+  if (![x, y, w, h].every((n) => typeof n === 'number' && Number.isFinite(n))) return false;
+  return w > 0 && h > 0 && x < 1000 && y < 1000 && x + w > 0 && y + h > 0;
+}
+
+function loadImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('decode'));
+    img.src = src;
+  });
+}
+
+/** Cut a small thumbnail from the photo for a rough box on a 0 to 1000 scale. */
+function cropRegion(img: HTMLImageElement, region: Region): string | null {
+  try {
+    const nw = img.naturalWidth || img.width;
+    const nh = img.naturalHeight || img.height;
+    if (!nw || !nh) return null;
+    let x = (region[0] / 1000) * nw;
+    let y = (region[1] / 1000) * nh;
+    let w = (region[2] / 1000) * nw;
+    let h = (region[3] / 1000) * nh;
+    // Add a little padding around the box, then keep it inside the photo.
+    const padX = w * 0.08;
+    const padY = h * 0.08;
+    x -= padX;
+    y -= padY;
+    w += padX * 2;
+    h += padY * 2;
+    x = Math.max(0, Math.min(nw - 1, x));
+    y = Math.max(0, Math.min(nh - 1, y));
+    w = Math.max(1, Math.min(nw - x, w));
+    h = Math.max(1, Math.min(nh - y, h));
+    const scale = Math.min(120 / w, 90 / h, 1);
+    const cw = Math.max(1, Math.round(w * scale));
+    const ch = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, x, y, w, h, 0, 0, cw, ch);
+    return canvas.toDataURL('image/jpeg', 0.82);
+  } catch {
+    return null;
+  }
+}
+
 const CATALOG = PARTS.map((p) => ({ id: p.id, name: p.name, kit: p.kit, note: p.note }));
 
 export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, onBuild }: Props) {
@@ -57,12 +115,49 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
   const [note, setNote] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
   const [results, setResults] = useState<ScanItem[] | null>(null);
+  const [crops, setCrops] = useState<Record<string, string>>({});
   const [addId, setAddId] = useState('');
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
 
   const canScan = Boolean(status && status.modes.scan);
   const total = (results ?? []).reduce((sum, r) => sum + r.count, 0);
+
+  // Only recompute crops when the parts or their photo boxes change, not when a count changes.
+  const regionKey = (results ?? [])
+    .map((r) => `${r.partId}:${validRegion(r.region) ? r.region.join(',') : ''}`)
+    .join('|');
+
+  useEffect(() => {
+    if (!image || !results || results.length === 0) {
+      setCrops({});
+      return;
+    }
+    const wanted = results.filter((r): r is ScanItem & { region: Region } => validRegion(r.region));
+    if (wanted.length === 0) {
+      setCrops({});
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const img = await loadImage(image);
+        if (cancelled) return;
+        const next: Record<string, string> = {};
+        for (const r of wanted) {
+          const crop = cropRegion(img, r.region);
+          if (crop) next[r.partId] = crop;
+        }
+        if (!cancelled) setCrops(next);
+      } catch {
+        if (!cancelled) setCrops({});
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [regionKey, image]);
 
   async function onPick(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -273,6 +368,9 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
                 const meta = CATEGORY_META[part.category];
                 return (
                   <li key={r.partId} className="scan-row">
+                    {crops[r.partId] && (
+                      <img className="scan-crop" src={crops[r.partId]} alt={`Photo crop of ${part.name}`} />
+                    )}
                     <span className="badge" style={{ background: meta.color }}>
                       {part.short}
                     </span>

@@ -16,6 +16,8 @@ interface Props {
   messages: ChatMsg[];
   setMessages: (updater: (prev: ChatMsg[]) => ChatMsg[]) => void;
   onClearChat: () => void;
+  onSaveProgram: (code: string, request: string) => boolean;
+  onPreviewCode: (code: string) => void;
 }
 
 interface ModeInfo {
@@ -225,7 +227,15 @@ function RichText({ text }: { text: string }) {
   );
 }
 
-function MessageBody({ msg }: { msg: ChatMsg }) {
+interface MessageBodyProps {
+  msg: ChatMsg;
+  request: string;
+  onSave?: (code: string, request: string) => boolean;
+  onPreview?: (code: string) => void;
+  onRetry?: () => void;
+}
+
+function MessageBody({ msg, request, onSave, onPreview, onRetry }: MessageBodyProps) {
   if (msg.role === 'user') {
     return (
       <article className="msg user">
@@ -248,7 +258,13 @@ function MessageBody({ msg }: { msg: ChatMsg }) {
       <div className="msg-body">
         {parts.map((part, i) =>
           part.type === 'code' ? (
-            <CodeBlock key={i} code={part.code} lang={part.lang || 'python'} />
+            <CodeBlock
+              key={i}
+              code={part.code}
+              lang={part.lang || 'python'}
+              onSave={onSave ? (code) => onSave(code, request) : undefined}
+              onPreview={onPreview}
+            />
           ) : (
             <RichText key={i} text={part.text} />
           ),
@@ -264,24 +280,57 @@ function MessageBody({ msg }: { msg: ChatMsg }) {
           </div>
         )}
       </div>
+      {msg.error && onRetry && (
+        <button type="button" className="btn retry-btn" onClick={onRetry}>
+          Try again
+        </button>
+      )}
     </article>
   );
 }
 
-export function AiView({ robot, status, statusChecked, onRefreshStatus, messages, setMessages, onClearChat }: Props) {
+export function AiView({
+  robot,
+  status,
+  statusChecked,
+  onRefreshStatus,
+  messages,
+  setMessages,
+  onClearChat,
+  onSaveProgram,
+  onPreviewCode,
+}: Props) {
   const [mode, setMode] = useState<AiMode>('code');
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
+  const [matchMode, setMatchMode] = useState(false);
   const listRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const aliveRef = useRef(true);
+
+  const platform = robotPlatform(robot);
+  const isV5 = platform === 'v5';
 
   useEffect(() => {
     const el = listRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, busy, robot.id]);
 
-  function localAssistantReply(m: AiMode, text: string, aiNote?: string): ChatMsg {
-    const local = localGenerateCode(robot, text);
+  useEffect(() => {
+    if (!isV5) setMatchMode(false);
+  }, [isV5]);
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  function localAssistantReply(m: AiMode, text: string, aiNote?: string, match?: boolean): ChatMsg {
+    const local = localGenerateCode(robot, text, { match: Boolean(match) });
     const intro = aiNote
       ? m === 'blend'
         ? `**Blend Mode (built-in)**\n${aiNote} The built-in VEX generator made this plan and code instead.`
@@ -293,13 +342,14 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
     return { id: newId(), role: 'assistant', mode: m, content, ts: Date.now(), provider: 'builtin', local: true };
   }
 
-  async function send(textOverride?: string) {
+  async function send(textOverride?: string, base?: ChatMsg[]) {
     const text = (textOverride ?? input).trim();
     if (!text || busy) return;
     setInput('');
     const modeAtSend = mode;
+    const matchAtSend = matchMode && isV5 && (modeAtSend === 'code' || modeAtSend === 'blend');
     const userMsg: ChatMsg = { id: newId(), role: 'user', mode: modeAtSend, content: text, ts: Date.now() };
-    const history = [...messages, userMsg];
+    const history = [...(base ?? messages), userMsg];
     setMessages(() => history);
     setBusy(true);
     if (modeAtSend === 'code' || modeAtSend === 'blend') {
@@ -307,14 +357,22 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
       // or while the status is still loading (the server falls back cleanly if it has no key).
       const aiExpected = hasLlm(status) || !statusChecked;
       if (!aiExpected) {
-        setMessages((prev) => [...prev, localAssistantReply(modeAtSend, text)]);
+        setMessages((prev) => [...prev, localAssistantReply(modeAtSend, text, undefined, matchAtSend)]);
         setBusy(false);
         inputRef.current?.focus();
         return;
       }
     }
     const turns: ChatTurn[] = history.slice(-12).map((m) => ({ role: m.role, content: m.content }));
-    const res = await aiChat({ mode: modeAtSend, messages: turns, robotText: robotContext(robot) });
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const res = await aiChat(
+      { mode: modeAtSend, messages: turns, robotText: robotContext(robot), match: matchAtSend || undefined },
+      controller.signal,
+    );
+    abortRef.current = null;
+    // Leaving the AI view cancels the request. Do not add a fake "Stopped" reply for that.
+    if (!aliveRef.current) return;
     let reply: ChatMsg;
     if (res.ok && res.reply) {
       reply = {
@@ -327,10 +385,19 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
         model: res.model,
         sources: res.sources && res.sources.length ? res.sources : undefined,
       };
+    } else if (res.code === 'aborted') {
+      reply = {
+        id: newId(),
+        role: 'assistant',
+        mode: modeAtSend,
+        content: '**Stopped**\nYou stopped this reply before it finished.',
+        ts: Date.now(),
+        error: true,
+      };
     } else if (modeAtSend === 'code' || modeAtSend === 'blend') {
       // AI failed (limit used up, network, bad key): fall back to the built-in generator.
       const note = res.code !== 'no_provider' && res.error ? `The AI request failed: ${res.error}` : undefined;
-      reply = localAssistantReply(modeAtSend, text, note);
+      reply = localAssistantReply(modeAtSend, text, note, matchAtSend);
     } else {
       reply = {
         id: newId(),
@@ -346,9 +413,25 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
     inputRef.current?.focus();
   }
 
+  function stop() {
+    abortRef.current?.abort();
+  }
+
+  function retry(msgId: string) {
+    if (busy) return;
+    const idx = messages.findIndex((m) => m.id === msgId);
+    if (idx < 0) return;
+    const msg = messages[idx];
+    if (msg.role !== 'assistant' || !msg.error) return;
+    let u = idx - 1;
+    while (u >= 0 && messages[u].role !== 'user') u -= 1;
+    if (u < 0) return;
+    const base = messages.slice(0, u);
+    void send(messages[u].content, base);
+  }
+
   const info = MODE[mode];
   const chip = modeStatus(mode, status, statusChecked);
-  const platform = robotPlatform(robot);
 
   return (
     <main className="ai-view">
@@ -398,7 +481,26 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
               </div>
             </div>
           ) : (
-            messages.map((m) => <MessageBody key={m.id} msg={m} />)
+            messages.map((m, i) => {
+              let request = '';
+              for (let j = i - 1; j >= 0; j -= 1) {
+                if (messages[j].role === 'user') {
+                  request = messages[j].content;
+                  break;
+                }
+              }
+              const isLast = i === messages.length - 1;
+              return (
+                <MessageBody
+                  key={m.id}
+                  msg={m}
+                  request={request}
+                  onSave={onSaveProgram}
+                  onPreview={onPreviewCode}
+                  onRetry={m.error && isLast && !busy ? () => retry(m.id) : undefined}
+                />
+              );
+            })
           )}
           {busy && (
             <div className="msg assistant thinking" role="status">
@@ -411,6 +513,24 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
             </div>
           )}
         </div>
+
+        {(mode === 'code' || mode === 'blend') && (
+          <div className="ai-options">
+            {isV5 ? (
+              <label className="toggle-row">
+                <input
+                  type="checkbox"
+                  checked={matchMode}
+                  disabled={busy}
+                  onChange={(e) => setMatchMode(e.target.checked)}
+                />
+                <span>Match program: self-driving (autonomous) + driver control (V5 only)</span>
+              </label>
+            ) : (
+              <span className="toggle-note">Match programs need V5. This robot uses IQ, so Code Mode writes a normal IQ program.</span>
+            )}
+          </div>
+        )}
 
         <form
           className="ai-composer"
@@ -434,23 +554,34 @@ export function AiView({ robot, status, statusChecked, onRefreshStatus, messages
               }
             }}
           />
-          <button type="submit" className="btn primary ai-send" disabled={busy || !input.trim()}>
-            {busy ? 'Working…' : mode === 'code' || mode === 'blend' ? 'Generate' : 'Send'}
-          </button>
+          {busy ? (
+            <button type="button" className="btn ai-send" onClick={stop}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit" className="btn primary ai-send" disabled={!input.trim()}>
+              {mode === 'code' || mode === 'blend' ? 'Generate' : 'Send'}
+            </button>
+          )}
         </form>
-        <p className="ai-foot">Enter sends · Shift+Enter adds a new line · The robot context on the right is sent with each message.</p>
+        <p className="ai-foot">
+          Enter sends · Shift+Enter adds a new line · Stop cancels a reply · The robot context on the right is sent with each
+          message.
+        </p>
       </section>
 
       <aside className="panel ai-side" aria-label="AI context and setup">
         <div className="panel-head">
           <h2>Robot context</h2>
-          <p>Sent with every message, so answers use your real parts and ports.</p>
+          <p>Sent with every message, so answers use your real parts, ports, and motor roles.</p>
         </div>
         <pre className="ctx-box">{robotContext(robot)}</pre>
 
         <div className="panel-head">
           <h2>AI setup</h2>
-          <p>Keys stay on the server. Add them to <code className="inline-code">.env</code> or project secrets, then restart.</p>
+          <p>
+            Keys stay on the server. Add them to <code className="inline-code">.env</code> or project secrets, then restart.
+          </p>
         </div>
         <ul className="key-list">
           {SETUP_ROWS.map((row) => {

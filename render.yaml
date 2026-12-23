@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: vex-lab
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/ai/status
+    envVars:
+      - key: NODE_VERSION
+        value: 24.22.1
+      # Add these in the Render dashboard (Environment) or when Render asks for them.
+      # They are optional: the builder and built-in code generator work without keys.
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: EXA_API_KEY
+        sync: false

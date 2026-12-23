@@ -1,13 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import type { PlacedPart, Robot, Rotation } from './types';
-import { CELL, dims, getPart, firstFree, nearestFree, nextFreePort, nextRotation } from './parts';
-import { createRobot, loadState, newId, saveState } from './storage';
+import type { MotorRole, PlacedPart, Robot, Rotation } from './types';
+import { CELL, dims, firstFree, getPart, nearestFree, nextFreePort, nextRotation } from './parts';
+import { cloneRobot, createRobot, loadState, newId, saveState, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
+import { createHistory, recordHistory, redoHistory, undoHistory } from './history';
+import type { RobotHistory } from './history';
 import { fetchAiStatus } from './api';
 import type { AiStatus } from './api';
-import { loadChats, saveChats } from './clipboard';
+import { cleanChatList, copyText, loadChats, saveChats } from './clipboard';
 import type { ChatMsg } from './clipboard';
+import { robotPlatform } from './codegen';
+import { TEMPLATES, buildRobotFromTemplate, getTemplate } from './templates';
+import { buildBackup, buildShareLink, downloadText, parseBackup, parseShareHash } from './backup';
+import { buildTimeline, parseProgramPlan } from './simulator';
+import type { SimFrame } from './simulator';
 import { Library } from './components/Library';
 import { BuilderGrid } from './components/BuilderGrid';
 import { Scene3D } from './components/Scene3D';
@@ -15,6 +22,7 @@ import { Inspector } from './components/Inspector';
 import { RobotsView } from './components/RobotsView';
 import { AiView } from './components/AiView';
 import { PhotoScan } from './components/PhotoScan';
+import { ProgramsView } from './components/ProgramsView';
 
 type DragKind = 'new' | 'move';
 
@@ -45,11 +53,20 @@ interface Ghost {
   h: number;
 }
 
-type View = 'builder' | 'photo' | 'ai' | 'robots';
+type View = 'builder' | 'photo' | 'ai' | 'programs' | 'robots';
 type BuilderView = '2d' | '3d';
 
-function cloneRobot(robot: Robot): Robot {
-  return { ...robot, parts: robot.parts.map((p) => ({ ...p })) };
+interface ChangeOptions {
+  /** Typing changes with the same key in a short time undo as one step. */
+  mergeKey?: string;
+  /** Set false for changes that should not be in Undo (saved programs, chats). */
+  history?: boolean;
+}
+
+interface DryRunState {
+  frames: SimFrame[];
+  index: number;
+  playing: boolean;
 }
 
 export default function App() {
@@ -60,14 +77,20 @@ export default function App() {
   const [ghost, setGhost] = useState<Ghost | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [savedAt, setSavedAt] = useState<number>(() => Date.now());
+  const [saveOk, setSaveOk] = useState(true);
+  const [chatOk, setChatOk] = useState(true);
   const [chats, setChats] = useState<Record<string, ChatMsg[]>>(() => loadChats());
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [aiChecked, setAiChecked] = useState(false);
+  const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [dryRun, setDryRun] = useState<DryRunState | null>(null);
+  const [, setHistoryTick] = useState(0);
 
   const dragRef = useRef<DragInfo | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const toastTimer = useRef<number | null>(null);
   const firstSave = useRef(true);
+  const historiesRef = useRef<Map<string, RobotHistory>>(new Map());
 
   const robot = state.robots.find((r) => r.id === state.currentId) ?? state.robots[0];
   const robotRef = useRef(robot);
@@ -75,16 +98,18 @@ export default function App() {
 
   // Save every change to this browser.
   useEffect(() => {
-    saveState(state);
+    const ok = saveState(state);
+    setSaveOk(ok);
     if (firstSave.current) {
       firstSave.current = false;
-      return;
+      if (ok) return;
+    } else if (ok) {
+      setSavedAt(Date.now());
     }
-    setSavedAt(Date.now());
   }, [state]);
 
   useEffect(() => {
-    saveChats(chats);
+    setChatOk(saveChats(chats));
   }, [chats]);
 
   useEffect(() => {
@@ -105,6 +130,7 @@ export default function App() {
 
   function openView(next: View) {
     setView(next);
+    if (next !== 'builder') setDryRun(null);
     if (next === 'ai' || next === 'photo') void refreshAi();
   }
 
@@ -114,12 +140,64 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 3200);
   }
 
-  function changeCurrent(fn: (r: Robot) => Robot) {
+  // ----- History (undo and redo for the open robot) -----
+
+  function bumpHistory() {
+    setHistoryTick((t) => t + 1);
+  }
+
+  function historyFor(robotId: string): RobotHistory {
+    let h = historiesRef.current.get(robotId);
+    if (!h) {
+      h = createHistory();
+      historiesRef.current.set(robotId, h);
+    }
+    return h;
+  }
+
+  function pushHistory(before: Robot, opts?: ChangeOptions) {
+    if (opts?.history === false) return;
+    const h = historyFor(before.id);
+    recordHistory(h, before, { mergeKey: opts?.mergeKey });
+    bumpHistory();
+  }
+
+  function changeCurrent(fn: (r: Robot) => Robot, opts?: ChangeOptions) {
+    const before = robotRef.current;
+    pushHistory(before, opts);
+    const next = { ...fn(cloneRobot(before)), updatedAt: Date.now() };
+    robotRef.current = next;
     setState((s) => ({
       ...s,
-      robots: s.robots.map((r) => (r.id === s.currentId ? { ...fn(cloneRobot(r)), updatedAt: Date.now() } : r)),
+      robots: s.robots.map((r) => (r.id === before.id ? next : r)),
     }));
   }
+
+  function undo() {
+    const current = robotRef.current;
+    const h = historiesRef.current.get(current.id);
+    const restored = h ? undoHistory(h, current) : null;
+    if (!h || !restored) return;
+    robotRef.current = restored;
+    setState((s) => ({ ...s, currentId: current.id, robots: s.robots.map((r) => (r.id === current.id ? restored : r)) }));
+    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
+    setDryRun(null);
+    bumpHistory();
+  }
+
+  function redo() {
+    const current = robotRef.current;
+    const h = historiesRef.current.get(current.id);
+    const restored = h ? redoHistory(h, current) : null;
+    if (!h || !restored) return;
+    robotRef.current = restored;
+    setState((s) => ({ ...s, robots: s.robots.map((r) => (r.id === current.id ? restored : r)) }));
+    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
+    setDryRun(null);
+    bumpHistory();
+  }
+
+  // ----- Builder actions -----
 
   function addPlaced(partId: string, x: number, y: number, rotation: Rotation): string | null {
     const part = getPart(partId);
@@ -154,11 +232,14 @@ export default function App() {
     }));
   }
 
-  function updatePlaced(instanceId: string, patch: Partial<PlacedPart>) {
-    changeCurrent((r) => ({
-      ...r,
-      parts: r.parts.map((p) => (p.id === instanceId ? { ...p, ...patch } : p)),
-    }));
+  function updatePlaced(instanceId: string, patch: Partial<PlacedPart>, opts?: ChangeOptions) {
+    changeCurrent(
+      (r) => ({
+        ...r,
+        parts: r.parts.map((p) => (p.id === instanceId ? { ...p, ...patch } : p)),
+      }),
+      opts,
+    );
   }
 
   function rotatePlaced(instanceId: string) {
@@ -330,6 +411,170 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGhost]);
 
+  // ----- Keyboard shortcuts -----
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const typing = Boolean(
+        target &&
+          (target.tagName === 'INPUT' ||
+            target.tagName === 'TEXTAREA' ||
+            target.tagName === 'SELECT' ||
+            target.isContentEditable),
+      );
+      if (typing || shareUrl || view !== 'builder') return;
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && !e.altKey && key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if (mod && !e.altKey && key === 'y') {
+        e.preventDefault();
+        redo();
+        return;
+      }
+      if (mod || e.altKey) return;
+      if (e.key === 'Escape') {
+        setSelectedId(null);
+        return;
+      }
+      if (!selectedId) return;
+      const current = robotRef.current;
+      const sel = current.parts.find((p) => p.id === selectedId);
+      if (!sel) return;
+      if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault();
+        deletePlaced(selectedId);
+        return;
+      }
+      if (key === 'r') {
+        e.preventDefault();
+        rotatePlaced(selectedId);
+        return;
+      }
+      const arrows: Record<string, [number, number]> = {
+        ArrowLeft: [-1, 0],
+        ArrowRight: [1, 0],
+        ArrowUp: [0, -1],
+        ArrowDown: [0, 1],
+      };
+      const step = arrows[e.key];
+      if (step) {
+        e.preventDefault();
+        const wantX = sel.x + step[0];
+        const wantY = sel.y + step[1];
+        const pos = nearestFree(current.parts, sel.partId, sel.rotation, wantX, wantY, sel.id);
+        if (pos && pos.x === wantX && pos.y === wantY) {
+          movePlaced(sel.id, wantX, wantY);
+        } else {
+          showToast('No free space that way.');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, selectedId, shareUrl]);
+
+  // ----- Dry run playback -----
+
+  useEffect(() => {
+    if (!dryRun || !dryRun.playing) return;
+    const frame = dryRun.frames[dryRun.index];
+    if (!frame) return;
+    if (dryRun.index >= dryRun.frames.length - 1) {
+      setDryRun((d) => (d ? { ...d, playing: false } : d));
+      return;
+    }
+    const id = window.setTimeout(() => {
+      setDryRun((d) => {
+        if (!d || !d.playing) return d;
+        const next = Math.min(d.index + 1, d.frames.length - 1);
+        return { ...d, index: next, playing: next < d.frames.length - 1 };
+      });
+    }, frame.duration);
+    return () => window.clearTimeout(id);
+  }, [dryRun]);
+
+  // ----- Templates -----
+
+  function applyTemplate(templateId: string) {
+    const template = getTemplate(templateId);
+    if (!template) return;
+    setState((s) => {
+      const name = uniqueRobotName(template.name, s.robots.map((r) => r.name));
+      const fresh = buildRobotFromTemplate(template, name);
+      return { robots: [...s.robots, fresh], currentId: fresh.id };
+    });
+    setSelectedId(null);
+    setDryRun(null);
+    setShareUrl(null);
+    setView('builder');
+    setBuilderView('2d');
+    bumpHistory();
+    showToast(`Started "${template.name}" from a template.`);
+  }
+
+  // ----- Programs -----
+
+  function saveProgram(code: string, request: string): boolean {
+    const cur = robotRef.current;
+    const programs = cur.programs ?? [];
+    const clean = code.trim();
+    if (!clean) return false;
+    if (programs.some((p) => p.code.trim() === clean)) {
+      showToast('This code is already in Programs.');
+      return false;
+    }
+    if (programs.length >= 30) {
+      showToast('Programs is full (30). Delete one in Programs first.');
+      return false;
+    }
+    const names = new Set(programs.map((p) => p.name.trim().toLowerCase()));
+    let n = 1;
+    while (names.has(`program ${n}`)) n += 1;
+    const program = {
+      id: newId(),
+      name: `Program ${n}`,
+      code,
+      platform: robotPlatform(cur),
+      request: (request || '').replace(/\s+/g, ' ').trim().slice(0, 500),
+      createdAt: Date.now(),
+    };
+    changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
+    showToast(`Saved to Programs as "${program.name}".`);
+    return true;
+  }
+
+  function renameProgram(programId: string, name: string) {
+    changeCurrent(
+      (r) => ({ ...r, programs: (r.programs ?? []).map((p) => (p.id === programId ? { ...p, name: name.slice(0, 60) } : p)) }),
+      { history: false },
+    );
+  }
+
+  function deleteProgram(programId: string) {
+    changeCurrent((r) => ({ ...r, programs: (r.programs ?? []).filter((p) => p.id !== programId) }), { history: false });
+    showToast('Program deleted.');
+  }
+
+  function previewCode(code: string) {
+    const plan = parseProgramPlan(code);
+    const frames = buildTimeline(plan);
+    if (frames.length === 0) {
+      showToast('No fixed drive, turn, or motor steps to dry run. Sensor loops and joystick code are not simulated.');
+      return;
+    }
+    setShareUrl(null);
+    setBuilderView('2d');
+    setView('builder');
+    setDryRun({ frames, index: 0, playing: true });
+  }
+
   // ----- Photo scan -> grid -----
 
   function buildFromPhoto(items: { partId: string; count: number }[], replace: boolean): { added: number; skipped: number } {
@@ -366,8 +611,6 @@ export default function App() {
     if (added > 0) {
       changeCurrent((r) => ({ ...r, parts: working }));
       setSelectedId(null);
-    }
-    if (added > 0) {
       showToast(
         skipped > 0
           ? `Built ${added} part(s) on the grid. ${skipped} part(s) did not fit.`
@@ -395,16 +638,21 @@ export default function App() {
     const fresh = createRobot(name);
     setState((s) => ({ robots: [...s.robots, fresh], currentId: fresh.id }));
     setSelectedId(null);
+    setDryRun(null);
     setView('builder');
+    bumpHistory();
   }
 
   function openRobot(id: string) {
     setState((s) => ({ ...s, currentId: id }));
     setSelectedId(null);
+    setDryRun(null);
     setView('builder');
+    bumpHistory();
   }
 
   function deleteRobot(id: string) {
+    historiesRef.current.delete(id);
     setChats((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };
@@ -421,12 +669,125 @@ export default function App() {
       return { robots: remaining, currentId };
     });
     setSelectedId(null);
+    setDryRun(null);
+    bumpHistory();
   }
+
+  // ----- Backup and share -----
+
+  function saveBackup() {
+    const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats);
+    const stamp = new Date().toISOString().slice(0, 10);
+    downloadText(`vexlab-backup-${stamp}.json`, data, 'application/json');
+    showToast(`Backup saved with ${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}. Keep the file safe.`);
+  }
+
+  async function restoreBackup(file: File) {
+    if (file.size > 8_000_000) {
+      showToast('That backup file is too large. Use a VEX Lab backup under 8 MB.');
+      return;
+    }
+    let text = '';
+    try {
+      text = await file.text();
+    } catch {
+      showToast('The app could not read that file.');
+      return;
+    }
+    const parsed = parseBackup(text);
+    if (!parsed.ok) {
+      showToast(parsed.error);
+      return;
+    }
+    const names = state.robots.map((r) => r.name);
+    const nextChats: Record<string, ChatMsg[]> = { ...chats };
+    const added: Robot[] = [];
+    const now = Date.now();
+    for (const oldRobot of parsed.robots) {
+      const freshId = newId();
+      const name = uniqueRobotName(oldRobot.name, names);
+      names.push(name);
+      added.push({ ...cloneRobot(oldRobot), id: freshId, name, createdAt: now, updatedAt: now });
+      const oldChats = parsed.chats[oldRobot.id];
+      if (oldChats && oldChats.length > 0) nextChats[freshId] = cleanChatList(oldChats);
+    }
+    if (added.length === 0) {
+      showToast('This backup has no usable robots in it.');
+      return;
+    }
+    setChats(nextChats);
+    setState((s) => ({ robots: [...s.robots, ...added], currentId: added[0].id }));
+    setSelectedId(null);
+    setDryRun(null);
+    setView('builder');
+    bumpHistory();
+    showToast(`Added ${added.length} robot${added.length === 1 ? '' : 's'} from the backup.`);
+  }
+
+  function openShare() {
+    const url = buildShareLink(robotRef.current, window.location.href);
+    setShareUrl(url);
+  }
+
+  async function copyShareLink() {
+    if (!shareUrl) return;
+    const ok = await copyText(shareUrl);
+    showToast(ok ? 'Share link copied.' : 'Could not copy. Select the link and copy it by hand.');
+  }
+
+  useEffect(() => {
+    if (!shareUrl) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShareUrl(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shareUrl]);
+
+  // Open a robot from a share link (#share=...) once, then clean the address bar.
+  // Also listen for hash changes, so pasting a share link in the same tab works.
+  useEffect(() => {
+    function openShared() {
+      const hash = window.location.hash;
+      if (!hash.startsWith('#share=')) return;
+      const shared = parseShareHash(hash);
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      if (!shared) {
+        showToast('That share link is not valid or is incomplete. Ask for a new link.');
+        return;
+      }
+      setState((s) => {
+        const name = uniqueRobotName(shared.name, s.robots.map((r) => r.name));
+        const fresh: Robot = { ...shared, id: newId(), name, programs: [], createdAt: Date.now(), updatedAt: Date.now() };
+        return { robots: [...s.robots, fresh], currentId: fresh.id };
+      });
+      setSelectedId(null);
+      setDryRun(null);
+      setShareUrl(null);
+      setView('builder');
+      setBuilderView('2d');
+      bumpHistory();
+      showToast('Opened the shared robot as a new copy.');
+    }
+    openShared();
+    window.addEventListener('hashchange', openShared);
+    return () => window.removeEventListener('hashchange', openShared);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const selected = robot.parts.find((p) => p.id === selectedId) ?? null;
   const savedLabel = `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+  const storageOk = saveOk && chatOk;
   const ghostPart = ghost ? getPart(ghost.partId) : undefined;
   const robotChats = chats[robot.id] ?? [];
+  const currentHistory = historiesRef.current.get(robot.id);
+  const canUndo = Boolean(currentHistory && currentHistory.past.length > 0);
+  const canRedo = Boolean(currentHistory && currentHistory.future.length > 0);
+  const programCount = robot.programs?.length ?? 0;
+  const simFrame = dryRun ? dryRun.frames[dryRun.index] : null;
+  const simLast = dryRun ? dryRun.index >= dryRun.frames.length - 1 : false;
 
   return (
     <div className="app">
@@ -447,14 +808,22 @@ export default function App() {
             value={robot.name}
             maxLength={40}
             aria-label="Robot name"
-            onChange={(e) => changeCurrent((r) => ({ ...r, name: e.target.value }))}
+            onChange={(e) => changeCurrent((r) => ({ ...r, name: e.target.value }), { mergeKey: 'robot-name' })}
             onBlur={(e) => {
-              if (!e.target.value.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }));
+              if (!e.target.value.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
             }}
           />
-          <span className="saved" title="Your robot is saved in this browser">
+          <span
+            className={storageOk ? 'saved' : 'saved saved-error'}
+            role="status"
+            title={
+              storageOk
+                ? 'Your work is saved in this browser'
+                : 'Browser storage is full or blocked. Save a backup file in My robots.'
+            }
+          >
             <span className="saved-dot" aria-hidden="true" />
-            {savedLabel}
+            {storageOk ? savedLabel : 'Not saved · storage full'}
           </span>
         </div>
 
@@ -469,10 +838,20 @@ export default function App() {
             <button type="button" className={view === 'ai' ? 'tab active' : 'tab'} onClick={() => openView('ai')}>
               AI
             </button>
+            <button
+              type="button"
+              className={view === 'programs' ? 'tab active' : 'tab'}
+              onClick={() => openView('programs')}
+            >
+              Programs <span className="tab-count">{programCount}</span>
+            </button>
             <button type="button" className={view === 'robots' ? 'tab active' : 'tab'} onClick={() => openView('robots')}>
               My robots <span className="tab-count">{state.robots.length}</span>
             </button>
           </nav>
+          <button type="button" className="btn" onClick={openShare} title="Make a link that opens a copy of this robot">
+            Share
+          </button>
           <button type="button" className="btn primary" onClick={newRobot}>
             + New robot
           </button>
@@ -487,30 +866,95 @@ export default function App() {
               <span className="canvas-title">
                 Build area <span className="muted">· 16 × 12 grid</span>
               </span>
-              <div className="view-switch" role="group" aria-label="Builder view">
-                <button
-                  type="button"
-                  className={builderView === '2d' ? 'vs-btn active' : 'vs-btn'}
-                  aria-pressed={builderView === '2d'}
-                  onClick={() => setBuilderView('2d')}
-                >
-                  2D
-                </button>
-                <button
-                  type="button"
-                  className={builderView === '3d' ? 'vs-btn active' : 'vs-btn'}
-                  aria-pressed={builderView === '3d'}
-                  onClick={() => setBuilderView('3d')}
-                >
-                  3D
-                </button>
+              <div className="canvas-tools">
+                <div className="history-btns" role="group" aria-label="Undo and redo">
+                  <button type="button" className="vs-btn" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    className="vs-btn"
+                    onClick={redo}
+                    disabled={!canRedo}
+                    title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
+                  >
+                    Redo
+                  </button>
+                </div>
+                <div className="view-switch" role="group" aria-label="Builder view">
+                  <button
+                    type="button"
+                    className={builderView === '2d' ? 'vs-btn active' : 'vs-btn'}
+                    aria-pressed={builderView === '2d'}
+                    onClick={() => setBuilderView('2d')}
+                  >
+                    2D
+                  </button>
+                  <button
+                    type="button"
+                    className={builderView === '3d' ? 'vs-btn active' : 'vs-btn'}
+                    aria-pressed={builderView === '3d'}
+                    onClick={() => {
+                      setBuilderView('3d');
+                      setDryRun(null);
+                    }}
+                  >
+                    3D
+                  </button>
+                </div>
               </div>
             </div>
+
+            {dryRun && builderView === '2d' && simFrame && (
+              <div className="dryrun-bar" role="status" aria-live="polite">
+                <div className="dryrun-info">
+                  <span className="dryrun-tag">Dry run</span>
+                  <span className="dryrun-step">{simFrame.label}</span>
+                  <span className="dryrun-count">
+                    {dryRun.index === 0 ? 'Start' : `Step ${dryRun.index} of ${dryRun.frames.length - 1}`} · rough preview, 6
+                    in. per cell
+                  </span>
+                </div>
+                <div className="dryrun-actions">
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setDryRun((d) => (d ? { ...d, playing: !d.playing } : d))}
+                    disabled={simLast}
+                  >
+                    {dryRun.playing ? 'Pause' : 'Play'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => setDryRun((d) => (d ? { ...d, index: 0, playing: true } : d))}
+                  >
+                    Restart
+                  </button>
+                  <button type="button" className="btn" onClick={() => setDryRun(null)}>
+                    Close
+                  </button>
+                </div>
+              </div>
+            )}
+
             {builderView === '2d' ? (
               <BuilderGrid
                 gridRef={gridRef}
                 robot={robot}
                 selectedId={selectedId}
+                marker={
+                  dryRun && simFrame
+                    ? {
+                        x: simFrame.x,
+                        y: simFrame.y,
+                        heading: simFrame.heading,
+                        duration: dryRun.index === 0 ? 0 : simFrame.duration,
+                      }
+                    : null
+                }
+                templates={TEMPLATES.map((t) => ({ id: t.id, short: t.short }))}
+                onUseTemplate={applyTemplate}
                 onBackdropPointerDown={() => setSelectedId(null)}
                 onPartPointerDown={startMoveDrag}
                 onSelectPart={setSelectedId}
@@ -520,7 +964,7 @@ export default function App() {
             )}
             <p className="canvas-foot">
               {builderView === '2d'
-                ? 'Drag a part to move it. Select a part to change its name, port, or rotation. Parts cannot overlap.'
+                ? 'Drag a part to move it, or select it to edit its name, port, role, or rotation. Arrow keys move it, R turns it, Delete removes it, and Ctrl+Z undoes.'
                 : '3D view: tap or drag a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'}
             </p>
           </section>
@@ -528,8 +972,11 @@ export default function App() {
             robot={robot}
             selected={selected}
             onSelect={setSelectedId}
-            onRename={(label) => selected && updatePlaced(selected.id, { label })}
+            onRename={(label) => selected && updatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
             onPort={(port) => selected && updatePlaced(selected.id, { port })}
+            onRole={(role: MotorRole | '') =>
+              selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })
+            }
             onRotate={() => selected && rotatePlaced(selected.id)}
             onDelete={() => selected && deletePlaced(selected.id)}
           />
@@ -560,6 +1007,18 @@ export default function App() {
             setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []).slice(-80) }))
           }
           onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
+          onSaveProgram={saveProgram}
+          onPreviewCode={previewCode}
+        />
+      )}
+
+      {view === 'programs' && (
+        <ProgramsView
+          robot={robot}
+          onRename={renameProgram}
+          onDelete={deleteProgram}
+          onPreview={previewCode}
+          onGoAi={() => openView('ai')}
         />
       )}
 
@@ -570,6 +1029,9 @@ export default function App() {
           onOpen={openRobot}
           onDelete={deleteRobot}
           onNew={newRobot}
+          onUseTemplate={applyTemplate}
+          onBackup={saveBackup}
+          onRestore={(file) => void restoreBackup(file)}
         />
       )}
 
@@ -586,6 +1048,39 @@ export default function App() {
           }}
         >
           {ghostPart.short}
+        </div>
+      )}
+
+      {shareUrl && (
+        <div className="modal-backdrop" role="presentation" onClick={() => setShareUrl(null)}>
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="share-title"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h2 id="share-title">Share this robot</h2>
+            <p>
+              Anyone with this link can open a copy of <strong>{robot.name || 'Untitled Robot'}</strong>. The link stores the
+              build only. Chat and saved programs stay on this device. Nothing is uploaded.
+            </p>
+            <input
+              className="text-input share-input"
+              readOnly
+              value={shareUrl}
+              aria-label="Share link"
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <div className="modal-actions">
+              <button type="button" className="btn primary" onClick={() => void copyShareLink()}>
+                Copy link
+              </button>
+              <button type="button" className="btn" onClick={() => setShareUrl(null)}>
+                Close
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

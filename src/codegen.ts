@@ -1,12 +1,17 @@
-import { getPart } from './parts';
-import type { PlacedPart, Robot } from './types';
+import { getPart, partPlatform } from './parts';
+import { motorRoleLabel, portNumber, resolveMotorRoles } from './robotCheck';
+import type { MotorRole, Platform, PlacedPart, Robot } from './types';
 
-export type Platform = 'v5' | 'iq';
+export type { Platform } from './types';
 
 export function robotPlatform(robot: Robot): Platform {
-  const kits = robot.parts.map((p) => getPart(p.partId)?.kit || '');
-  if (kits.some((k) => k === 'V5')) return 'v5';
-  if (kits.some((k) => k.includes('IQ'))) return 'iq';
+  // Shared parts (wheels, beams, gears) fit both kits. Only kit-specific parts pick the platform.
+  const kinds = robot.parts.map((p) => {
+    const part = getPart(p.partId);
+    return part ? partPlatform(part) : null;
+  });
+  if (kinds.includes('v5')) return 'v5';
+  if (kinds.includes('iq')) return 'iq';
   return 'v5';
 }
 
@@ -17,6 +22,7 @@ export function platformName(p: Platform): string {
 /** Plain-text robot description for AI prompts and the context panel. */
 export function robotContext(robot: Robot): string {
   const platform = robotPlatform(robot);
+  const assignments = new Map(resolveMotorRoles(robot).map((a) => [a.placed.id, a]));
   const lines: string[] = [];
   lines.push(`Robot name: ${robot.name || 'Untitled Robot'}`);
   lines.push(`Target platform: ${platformName(platform)}`);
@@ -31,8 +37,13 @@ export function robotContext(robot: Robot): string {
     let port = '';
     if (part.port) port = p.port ? `port ${p.port}` : 'port not set';
     if (part.id === 'bumper') port = platform === 'v5' ? 'V5 3-wire port A' : '3-wire port (not supported by the generator)';
+    let role = '';
+    if (part.category === 'motor') {
+      const a = assignments.get(p.id);
+      if (a) role = `, role ${motorRoleLabel(a.role).toLowerCase()}${a.auto ? ' (auto)' : ''}`;
+    }
     const place = `col ${p.x + 1}, row ${p.y + 1}`;
-    lines.push(`- ${part.name} "${p.label}" (${part.category}, ${part.kit}) at ${place}${port ? `, ${port}` : ''}`);
+    lines.push(`- ${part.name} "${p.label}" (${part.category}, ${part.kit}) at ${place}${port ? `, ${port}` : ''}${role}`);
   }
   return lines.join('\n');
 }
@@ -48,6 +59,11 @@ export interface LocalCodeResult {
   platformName: string;
 }
 
+export interface LocalCodeOptions {
+  /** Write a VEX V5 competition program with autonomous() and driver_control(). */
+  match?: boolean;
+}
+
 interface Entry {
   placed: PlacedPart;
   part: NonNullable<ReturnType<typeof getPart>>;
@@ -59,8 +75,8 @@ interface Step {
 }
 
 const RESERVED = new Set([
-  'brain', 'gyro', 'distance_sensor', 'optical_sensor', 'bumper', 'drivetrain', 'controller',
-  'from', 'import', 'while', 'wait', 'color', 'true', 'false', 'none',
+  'brain', 'gyro', 'distance_sensor', 'optical_sensor', 'bumper', 'drivetrain', 'controller', 'competition',
+  'autonomous', 'driver_control', 'from', 'import', 'while', 'wait', 'color', 'true', 'false', 'none', 'primary',
 ]);
 
 function snake(label: string, fallback: string, used: Set<string>): string {
@@ -75,11 +91,6 @@ function snake(label: string, fallback: string, used: Set<string>): string {
   }
   used.add(name);
   return name;
-}
-
-function portNum(port: string): number {
-  const n = parseInt(port, 10);
-  return Number.isFinite(n) && n >= 1 && n <= 21 ? n : 0;
 }
 
 function clampSpeed(n: number): number {
@@ -116,7 +127,7 @@ function parseDegrees(clause: string): number | null {
   return null;
 }
 
-export function localGenerateCode(robot: Robot, request: string): LocalCodeResult {
+export function localGenerateCode(robot: Robot, request: string, options?: LocalCodeOptions): LocalCodeResult {
   const platform = robotPlatform(robot);
   const v5 = platform === 'v5';
   const entries: Entry[] = robot.parts
@@ -127,7 +138,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   const req = (request || '').trim();
   const reqLower = req.toLowerCase();
 
-  const sortByPort = (a: Entry, b: Entry) => (portNum(a.placed.port) || 99) - (portNum(b.placed.port) || 99);
+  const sortByPort = (a: Entry, b: Entry) => (portNumber(a.placed.port) || 99) - (portNumber(b.placed.port) || 99);
   const motors = entries.filter((x) => x.part.category === 'motor').sort(sortByPort);
   const gyro = entries.find((x) => x.part.id === (v5 ? 'v5-inertial' : 'iq-gyro')) || entries.find((x) => x.part.id === 'v5-inertial' || x.part.id === 'iq-gyro');
   const distance = entries.find((x) => x.part.id === 'v5-distance' || x.part.id === 'iq-distance');
@@ -139,7 +150,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   const portUse = new Map<number, string[]>();
   for (const e of entries) {
     if (!e.part.port) continue;
-    const n = portNum(e.placed.port);
+    const n = portNumber(e.placed.port);
     if (!n) {
       notes.push(`"${e.placed.label}" has no port set. The code uses Port 1. Set its port in the builder.`);
       continue;
@@ -157,7 +168,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   if (!v5 && bumper) notes.push('The Bumper Switch is not wired in IQ code by the generator. Use the V5 platform for bumper examples.');
 
   const portRef = (port: string): string => {
-    const n = portNum(port);
+    const n = portNumber(port);
     return `Ports.PORT${n || 1}`;
   };
   const motorCtor = (port: string, reverse: boolean): string =>
@@ -167,10 +178,30 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
 
   const used = new Set<string>(RESERVED);
   const motorNames: string[] = motors.map((e, i) => snake(e.placed.label, `motor_${i + 1}`, used));
-  const leftName = motorNames[0];
-  const rightName = motorNames[1];
-  const armName = motorNames[2];
-  const intakeName = motorNames[3];
+  const motorNameById = new Map<string, string>();
+  motors.forEach((e, i) => motorNameById.set(e.placed.id, motorNames[i]));
+
+  const assignments = resolveMotorRoles(robot);
+  const entryById = new Map(entries.map((e) => [e.placed.id, e]));
+  const roleEntry = (role: MotorRole): Entry | undefined => {
+    const a = assignments.find((x) => x.role === role);
+    return a ? entryById.get(a.placed.id) : undefined;
+  };
+  const nameOf = (e: Entry | undefined): string => (e ? motorNameById.get(e.placed.id) || '' : '');
+  const leftEntry = roleEntry('left');
+  const rightEntry = roleEntry('right');
+  const armEntry = roleEntry('arm');
+  const intakeEntry = roleEntry('intake');
+  const hasDrive = Boolean(leftEntry && rightEntry);
+  const leftName = nameOf(leftEntry);
+  const rightName = nameOf(rightEntry);
+  const armName = nameOf(armEntry);
+  const intakeName = nameOf(intakeEntry);
+  // A single motor drives directly only when its role is a drive role. An arm, intake, or
+  // unused motor must not be spun as a drive motor.
+  const singleRole = motors.length === 1 ? assignments.find((a) => a.placed.id === motors[0].placed.id)?.role : undefined;
+  const singleName = singleRole === 'left' || singleRole === 'right' ? motorNames[0] : '';
+  const singleRoleLabel = singleRole ? motorRoleLabel(singleRole).toLowerCase() : '';
   const bumpName = bumper && v5 ? 'bumper' : '';
 
   const speedMatch = reqLower.match(/(\d{1,3})\s*(?:%|percent)/);
@@ -191,8 +222,10 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   lines.push('');
   lines.push('brain = Brain()');
 
-  motors.forEach((e, i) => {
-    lines.push(`${motorNames[i]} = ${motorCtor(e.placed.port, i === 1)}${i === 1 ? '  # right side is reversed' : ''}`);
+  motors.forEach((e) => {
+    const name = motorNameById.get(e.placed.id) || snake('motor', 'motor', used);
+    const reversed = hasDrive && rightEntry?.placed.id === e.placed.id;
+    lines.push(`${name} = ${motorCtor(e.placed.port, reversed)}${reversed ? '  # right side is reversed' : ''}`);
   });
   if (gyro) {
     lines.push(v5 ? `gyro = Inertial(${portRef(gyro.placed.port)})` : `gyro = Gyro(${portRef(gyro.placed.port)})`);
@@ -202,7 +235,6 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
   if (bumpName) lines.push('bumper = Bumper(brain.three_wire_port.a)  # Bumper Switch in V5 3-wire port A');
   if (bumpName) notes.push('VEXcode V5: plug the Bumper Switch into 3-wire port A (or change brain.three_wire_port.a in the code).');
 
-  const hasDrive = motors.length >= 2;
   if (hasDrive) {
     if (gyro) {
       lines.push(
@@ -219,10 +251,12 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
     }
   }
 
-  if (motors.length > 4) {
-    notes.push(`${motors.length - 4} extra motor(s) are created in the code but not used by this request.`);
+  const unusedMotors = assignments.filter((a) => a.role === 'unused');
+  if (unusedMotors.length > 0) {
+    notes.push(`${unusedMotors.length} motor(s) have no role in the code. Set motor roles in the Builder if you want them used.`);
   }
-  if (motors.length === 1) notes.push('Only one motor is on the robot, so the code spins that motor directly instead of using a drivetrain.');
+  if (singleName) notes.push('Only one motor is on the robot, so the code spins that motor directly instead of using a drivetrain.');
+  else if (motors.length === 1) notes.push(`The only motor is set to ${singleRoleLabel}. It is not used for driving.`);
   if (motors.length === 0) notes.push('No motors are on the grid. Add motors in the Builder to get driving code.');
 
   const steps: Step[] = [];
@@ -242,7 +276,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
 
   const addStop = (): Step | null => {
     if (hasDrive) return { code: 'drivetrain.stop()', desc: 'Stop the drivetrain.' };
-    if (motors.length === 1) return { code: `${motorNames[0]}.stop()`, desc: `Stop ${motorNames[0]}.` };
+    if (singleName) return { code: `${singleName}.stop()`, desc: `Stop ${singleName}.` };
     return null;
   };
 
@@ -282,8 +316,15 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       continue;
     }
 
+    const needDriveNote = 'The request needs a left and right drive motor. Set motor roles in the Builder, or use a robot with two motors.';
+    const driveNeed = (): string =>
+      motors.length === 1 && !singleName
+        ? `The only motor is set to ${singleRoleLabel}, so it cannot drive the robot. Set its role to Left drive or Right drive, or add a second drive motor.`
+        : needDriveNote;
+
     // Distance sensor: drive until an object is close.
-    const wantsDistanceStop = Boolean(distance) && untilStopClause;
+    // A bumper or optical request must not be taken over by a Distance Sensor on the same robot.
+    const wantsDistanceStop = Boolean(distance) && untilStopClause && !mentionsBumper && !mentionsOptical && !bumperClause;
     if (wantsDistanceStop && distance) {
       let stopMm = 200;
       const dmm = clause.match(/(\d+(?:\.\d+)?)\s*(mm|cm|inches|inch|in\b)/i);
@@ -293,23 +334,32 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         stopMm = u === 'cm' ? n * 10 : u === 'mm' ? n : n * 25.4;
       }
       stopMm = Math.round(stopMm);
-      const inner = hasDrive
-        ? [
+      if (hasDrive) {
+        steps.push({
+          code: [
             `while distance_sensor.object_distance(MM) > ${stopMm}:`,
             `    drivetrain.drive(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
             '    wait(20, MSEC)',
             'drivetrain.stop()',
-          ].join('\n')
-        : [
-            `while distance_sensor.object_distance(MM) > ${stopMm}:`,
-            `    ${motorNames[0]}.spin(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
-            '    wait(20, MSEC)',
-            `${motorNames[0]}.stop()`,
-          ].join('\n');
-      if (motors.length > 0) {
-        steps.push({ code: inner, desc: `Drive forward until an object is closer than ${stopMm} mm, then stop.` });
+          ].join('\n'),
+          desc: `Drive forward until an object is closer than ${stopMm} mm, then stop.`,
+        });
         continue;
       }
+      if (singleName) {
+        steps.push({
+          code: [
+            `while distance_sensor.object_distance(MM) > ${stopMm}:`,
+            `    ${singleName}.spin(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
+            '    wait(20, MSEC)',
+            `${singleName}.stop()`,
+          ].join('\n'),
+          desc: `Spin the motor until an object is closer than ${stopMm} mm, then stop.`,
+        });
+        continue;
+      }
+      if (motors.length > 0) addMissing('drive', driveNeed());
+      continue;
     }
 
     // Bumper: drive until pressed.
@@ -324,12 +374,31 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
           ].join('\n'),
           desc: 'Drive forward until the Bumper Switch is pressed, then stop.',
         });
+      } else if (singleName) {
+        steps.push({
+          code: [
+            'while not bumper.pressing():',
+            `    ${singleName}.spin(FORWARD, ${askedSpeed ?? 40}, PERCENT)`,
+            '    wait(20, MSEC)',
+            `${singleName}.stop()`,
+          ].join('\n'),
+          desc: 'Spin the single motor until the Bumper Switch is pressed, then stop.',
+        });
+      } else if (motors.length > 0) {
+        addMissing('drive', driveNeed());
       }
       continue;
     }
     if (mentionsBumper) {
-      if (!bumper) addMissing('bumper', 'The request needs a Bumper Switch, but none is on the grid.');
-      // On IQ, a Bumper Switch is not wired by the generator (see the note above). Skip the clause.
+      if (!bumper) {
+        addMissing('bumper', 'The request needs a Bumper Switch, but none is on the grid.');
+      } else if (!v5) {
+        // IQ code from the generator cannot read the Bumper Switch. Never fall back to a demo drive.
+        addMissing(
+          'bumper',
+          'VEX IQ code from the generator does not support the Bumper Switch. Use V5, or add the bumper code by hand. No bumper step was written.',
+        );
+      }
       if (bumper || /(until|press|pressed|hit|bump)/.test(clause)) continue;
     }
 
@@ -353,9 +422,11 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         });
         continue;
       }
+      if (motors.length > 0) addMissing('drive', driveNeed());
+      continue;
     }
 
-    // Arm or lift motor (third motor).
+    // Arm or lift motor.
     if (hasArmWord) {
       if (armName) {
         const dir = /(lower|down|drop|reverse|back)/.test(clause) ? 'REVERSE' : 'FORWARD';
@@ -365,12 +436,12 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
           desc: `Turn the arm motor (${armName}) ${dir === 'FORWARD' ? 'up' : 'down'} for ${deg} degrees.`,
         });
       } else {
-        addMissing('arm', 'The request needs an arm motor (a third motor), but the robot has none. No arm step was written.');
+        addMissing('arm', 'The request needs an arm motor, but no motor has the Arm / lift role. Add a motor or set a motor role to Arm / lift in the Builder. No arm step was written.');
       }
       if (!hasDriveWord) continue;
     }
 
-    // Intake or roller motor (fourth motor).
+    // Intake or roller motor.
     if (hasIntakeWord) {
       if (intakeName) {
         const dir = /(eject|release|reverse|out|spit)/.test(clause) ? 'REVERSE' : 'FORWARD';
@@ -379,7 +450,7 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
           desc: `Spin the intake motor (${intakeName}) ${dir === 'FORWARD' ? 'to collect' : 'in reverse'} for two turns.`,
         });
       } else {
-        addMissing('intake', 'The request needs an intake motor (a fourth motor), but the robot has none. No intake step was written.');
+        addMissing('intake', 'The request needs an intake motor, but no motor has the Intake / roller role. Add a motor or set a motor role to Intake / roller in the Builder. No intake step was written.');
       }
       if (!hasDriveWord) continue;
     }
@@ -393,12 +464,16 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
           code: `drivetrain.turn_for(${dir}, ${deg}, DEGREES, ${speed}, PERCENT)`,
           desc: `Turn ${dir.toLowerCase()} ${deg} degrees${gyro ? ' (the gyro keeps the turn accurate)' : ''}.`,
         });
-      } else if (motors.length === 1) {
+      } else if (singleName) {
         const singleDeg = cDeg ?? 360;
         steps.push({
-          code: `${motorNames[0]}.spin_for(${dir === 'LEFT' ? 'REVERSE' : 'FORWARD'}, ${singleDeg}, DEGREES, ${speed}, PERCENT)`,
+          code: `${singleName}.spin_for(${dir === 'LEFT' ? 'REVERSE' : 'FORWARD'}, ${singleDeg}, DEGREES, ${speed}, PERCENT)`,
           desc: `Spin the single motor for ${singleDeg} degrees.`,
         });
+      } else if (motors.length === 1 && singleRole) {
+        addMissing('turn', `The only motor is set to ${singleRoleLabel}, so the robot cannot turn. Turning needs two drive motors, one on each side.`);
+      } else if (motors.length > 1) {
+        addMissing('turn', 'Turning needs two drive motors (one left, one right). Set motor roles in the Builder.');
       } else {
         addMissing('turn', 'Turning needs two drive motors (one on each side). The robot has fewer than two.');
       }
@@ -414,11 +489,14 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
           code: `drivetrain.drive_for(${dir}, ${dist.value}, ${dist.unit}, ${speed}, PERCENT)`,
           desc: `Drive ${dir.toLowerCase()} ${dist.value} ${dist.unit === 'MM' ? 'mm' : 'inches'}.`,
         });
-      } else {
+      } else if (singleName) {
         steps.push({
-          code: `${motorNames[0]}.spin_for(${dir}, 360, DEGREES, ${speed}, PERCENT)`,
+          code: `${singleName}.spin_for(${dir}, 360, DEGREES, ${speed}, PERCENT)`,
           desc: `Spin the single motor ${dir.toLowerCase()} for one full turn.`,
         });
+      } else {
+        addMissing('drive', driveNeed());
+        continue;
       }
       continue;
     }
@@ -428,6 +506,12 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
       const stop = addStop();
       if (stop) steps.push(stop);
     }
+  }
+
+  const wantsMatch = options?.match === true;
+  const match = wantsMatch && v5;
+  if (wantsMatch && !v5) {
+    notes.push('Match programs use the V5 Competition template. The VEX IQ API has no Competition class, so this is a normal IQ program.');
   }
 
   // No clear action: give a safe default routine. If the request named a part that is
@@ -455,14 +539,14 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
         code: `drivetrain.drive_for(FORWARD, 300, MM, 50, PERCENT)`,
         desc: 'Drive forward another 300 mm.',
       });
-    } else if (motors.length === 1) {
+    } else if (singleName) {
       steps.push({
-        code: `${motorNames[0]}.spin_for(FORWARD, 360, DEGREES, 40, PERCENT)`,
+        code: `${singleName}.spin_for(FORWARD, 360, DEGREES, 40, PERCENT)`,
         desc: 'Spin the motor forward one full turn.',
       });
       steps.push({ code: 'wait(0.5, SECONDS)', desc: 'Wait half a second.' });
       steps.push({
-        code: `${motorNames[0]}.spin_for(REVERSE, 360, DEGREES, 40, PERCENT)`,
+        code: `${singleName}.spin_for(REVERSE, 360, DEGREES, 40, PERCENT)`,
         desc: 'Spin the motor back one full turn.',
       });
       notes.push('The request did not name a clear action, so the code runs a simple motor test. Describe what the robot should do for a custom program.');
@@ -475,27 +559,67 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
     }
   }
 
-  const loop = /\b(forever|loop|repeat|again|continuous|nonstop|non-stop|keep going)\b/.test(reqLower);
+  const askedLoop = /\b(forever|loop|repeat|again|continuous|nonstop|non-stop|keep going)\b/.test(reqLower);
+  const wrapLoop = askedLoop && !match;
+  if (askedLoop && match && !noMotion) {
+    notes.push('The loop was skipped because autonomous code must finish. Put repeating driver moves in driver_control().');
+  }
+
   const indent = (code: string, spaces: number): string =>
     code
       .split('\n')
       .map((l) => ' '.repeat(spaces) + l)
       .join('\n');
 
-  if (gyro) {
-    lines.push('');
-    lines.push('gyro.calibrate()  # Keep the robot still during calibration.');
-  }
+  const body = steps.map((s) => s.code).join('\n');
+  const doneLine = motors.length > 0 && !noMotion ? 'brain.screen.print("Done")' : '';
 
-  lines.push('');
-  if (loop && steps.length > 0 && !noMotion) {
-    lines.push('while True:');
-    lines.push(indent(steps.map((s) => s.code).join('\n'), 4));
-    lines.push('    wait(0.5, SECONDS)');
+  if (match) {
+    lines.push('');
+    lines.push('controller = Controller(PRIMARY)');
+    lines.push('');
+    lines.push('def autonomous():');
+    if (gyro) lines.push('    gyro.calibrate()  # Keep the robot still during calibration.');
+    lines.push(indent(body || 'pass', 4));
+    if (doneLine) lines.push(`    ${doneLine}`);
+    lines.push('');
+    lines.push('def driver_control():');
+    if (hasDrive) {
+      const driver = [
+        'while True:',
+        `    ${leftName}.set_velocity(controller.axis3.position(), PERCENT)`,
+        `    ${rightName}.set_velocity(controller.axis2.position(), PERCENT)`,
+        `    ${leftName}.spin(FORWARD)`,
+        `    ${rightName}.spin(FORWARD)`,
+        '    wait(20, MSEC)',
+      ].join('\n');
+      lines.push(indent(driver, 4));
+    } else if (singleName) {
+      const driver = [
+        'while True:',
+        `    ${singleName}.set_velocity(controller.axis3.position(), PERCENT)`,
+        `    ${singleName}.spin(FORWARD)`,
+        '    wait(20, MSEC)',
+      ].join('\n');
+      lines.push(indent(driver, 4));
+    } else {
+      lines.push(indent(['while True:', '    wait(20, MSEC)'].join('\n'), 4));
+    }
+    lines.push('');
+    lines.push('competition = Competition(driver_control, autonomous)');
   } else {
-    lines.push(steps.map((s) => s.code).join('\n'));
-    if (motors.length > 0 && !noMotion) {
-      lines.push('brain.screen.print("Done")');
+    if (gyro) {
+      lines.push('');
+      lines.push('gyro.calibrate()  # Keep the robot still during calibration.');
+    }
+    lines.push('');
+    if (wrapLoop && steps.length > 0 && !noMotion) {
+      lines.push('while True:');
+      lines.push(indent(body, 4));
+      lines.push('    wait(0.5, SECONDS)');
+    } else {
+      lines.push(body);
+      if (doneLine) lines.push(doneLine);
     }
   }
 
@@ -503,15 +627,20 @@ export function localGenerateCode(robot: Robot, request: string): LocalCodeResul
 
   const explanation: string[] = [];
   explanation.push(`**Target:** ${platformName(platform)}`);
-  const robotParts = robot.parts.length === 0 ? 'none' : `${robot.parts.length} part(s)`;
+  const robotParts = entries.length === 0 ? 'none' : `${entries.length} part(s)`;
   explanation.push(`**Robot:** ${robot.name || 'Untitled Robot'} (${robotParts})`);
   explanation.push(`**How it works**\n${steps.map((s) => `- ${s.desc}`).join('\n')}`);
+  if (match) {
+    explanation.push(
+      '**Match program (VEX V5)**\n`autonomous()` runs the steps above. `driver_control()` drives with both sticks (axis 3 for the left motor, axis 2 for the right motor). `competition = Competition(driver_control, autonomous)` starts both parts at a match.',
+    );
+  }
   if (noMotion) {
     explanation.push(
       '**No motion code was written**\nThe request needs a part that is not on the grid. Add the part in the Builder, then ask again. No motor commands were generated, so the robot will not move by mistake.',
     );
   }
-  if (loop && !noMotion) explanation.push('- The program repeats forever because the request asked for a loop.');
+  if (askedLoop && !match && !noMotion) explanation.push('- The program repeats forever because the request asked for a loop.');
   if (notes.length > 0) explanation.push(`**Notes**\n${notes.map((n) => `- ${n}`).join('\n')}`);
 
   return { code, explanation: explanation.join('\n\n'), platform, platformName: platformName(platform) };

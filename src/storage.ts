@@ -1,4 +1,6 @@
-import type { Robot } from './types';
+import { COLS, ROWS, PORT_COUNT, dims, getPart, nearestFree, partPlatform } from './parts';
+import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
+import type { PlacedPart } from './types';
 
 const KEY = 'vexlab.v1';
 
@@ -14,13 +16,135 @@ export function newId(): string {
 
 export function createRobot(name: string): Robot {
   const now = Date.now();
-  return { id: newId(), name, parts: [], createdAt: now, updatedAt: now };
+  return { id: newId(), name, parts: [], createdAt: now, updatedAt: now, programs: [] };
 }
 
-function isRobot(value: unknown): value is Robot {
-  if (!value || typeof value !== 'object') return false;
+const ROTATIONS: Rotation[] = [0, 90, 180, 270];
+const ROLES: MotorRole[] = ['left', 'right', 'arm', 'intake', 'unused'];
+const PLATFORMS: Platform[] = ['v5', 'iq'];
+
+function normalizePart(raw: unknown): PlacedPart | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<PlacedPart> & { role?: unknown; rotation?: unknown; port?: unknown; x?: unknown; y?: unknown };
+  if (typeof r.partId !== 'string') return null;
+  const part = getPart(r.partId);
+  if (!part) return null;
+
+  const rotNum = Number(r.rotation);
+  const rotation: Rotation = ROTATIONS.includes(rotNum as Rotation) ? (rotNum as Rotation) : 0;
+  const d = dims(part, rotation);
+  let x = Math.round(Number(r.x));
+  let y = Math.round(Number(r.y));
+  if (!Number.isFinite(x)) x = 0;
+  if (!Number.isFinite(y)) y = 0;
+  x = Math.max(0, Math.min(COLS - d.w, x));
+  y = Math.max(0, Math.min(ROWS - d.h, y));
+
+  const label = typeof r.label === 'string' && r.label.trim() ? r.label.trim().slice(0, 40) : part.name;
+  let port = '';
+  if (part.port) {
+    const portText = typeof r.port === 'string' ? r.port.trim() : typeof r.port === 'number' ? String(r.port) : '';
+    const n = parseInt(portText, 10);
+    port = Number.isInteger(n) && n >= 1 && n <= PORT_COUNT && String(n) === portText ? String(n) : '';
+  }
+  const role = part.category === 'motor' && typeof r.role === 'string' && ROLES.includes(r.role as MotorRole) ? (r.role as MotorRole) : undefined;
+
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
+    partId: r.partId,
+    x,
+    y,
+    rotation,
+    label,
+    port,
+    ...(role ? { role } : {}),
+  };
+}
+
+function normalizeProgram(raw: unknown, platform: Platform): SavedProgram | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Partial<SavedProgram>;
+  if (typeof r.code !== 'string' || !r.code.trim()) return null;
+  const p: Platform = typeof r.platform === 'string' && PLATFORMS.includes(r.platform as Platform) ? (r.platform as Platform) : platform;
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
+    name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 60) : 'Program',
+    code: r.code.slice(0, 30000),
+    platform: p,
+    request: typeof r.request === 'string' ? r.request.slice(0, 500) : '',
+    createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : Date.now(),
+  };
+}
+
+function guessPlatform(parts: PlacedPart[]): Platform {
+  const kinds = parts.map((p) => {
+    const part = getPart(p.partId);
+    return part ? partPlatform(part) : null;
+  });
+  return kinds.includes('v5') ? 'v5' : kinds.includes('iq') ? 'iq' : 'v5';
+}
+
+/**
+ * Check and clean untrusted robot data (from a backup file, a share link, or old browser data).
+ * Unknown parts are dropped, bad values are fixed, and overlapping parts move to a free spot.
+ */
+export function normalizeRobot(value: unknown): Robot | null {
+  if (!value || typeof value !== 'object') return null;
   const r = value as Partial<Robot>;
-  return typeof r.id === 'string' && typeof r.name === 'string' && Array.isArray(r.parts);
+  if (!Array.isArray(r.parts)) return null;
+
+  const rawParts = r.parts.slice(0, 200);
+  const usedIds = new Set<string>();
+  const parts: PlacedPart[] = [];
+  for (const raw of rawParts) {
+    const p = normalizePart(raw);
+    if (!p) continue;
+    if (usedIds.has(p.id)) p.id = newId();
+    usedIds.add(p.id);
+    const pos = nearestFree(parts, p.partId, p.rotation, p.x, p.y);
+    if (!pos) continue;
+    parts.push({ ...p, x: pos.x, y: pos.y });
+  }
+
+  const now = Date.now();
+  const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 40) : 'Untitled Robot';
+  const platform = guessPlatform(parts);
+  const programsRaw = Array.isArray(r.programs) ? r.programs.slice(0, 30) : [];
+  const programs = programsRaw
+    .map((p) => normalizeProgram(p, platform))
+    .filter((p): p is SavedProgram => Boolean(p));
+  const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : now;
+  const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : createdAt;
+
+  return {
+    id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
+    name,
+    parts,
+    createdAt,
+    updatedAt,
+    programs,
+  };
+}
+
+/** Make a robot name that no other robot uses, for example "Robot 2 (2)". */
+export function uniqueRobotName(base: string, existing: Iterable<string>): string {
+  const clean = (base || '').trim().slice(0, 40) || 'Untitled Robot';
+  const used = new Set(Array.from(existing, (n) => n.trim().toLowerCase()));
+  if (!used.has(clean.toLowerCase())) return clean;
+  for (let i = 2; i < 1000; i += 1) {
+    const suffix = ` (${i})`;
+    const candidate = clean.slice(0, 40 - suffix.length).trimEnd() + suffix;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+  return clean;
+}
+
+export function cloneRobot(robot: Robot): Robot {
+  return {
+    ...robot,
+    parts: robot.parts.map((p) => ({ ...p })),
+    programs: (robot.programs || []).map((p) => ({ ...p })),
+  };
 }
 
 export function loadState(): AppState {
@@ -28,7 +152,16 @@ export function loadState(): AppState {
     const raw = localStorage.getItem(KEY);
     if (raw) {
       const data = JSON.parse(raw) as Partial<AppState>;
-      const robots = Array.isArray(data.robots) ? data.robots.filter(isRobot) : [];
+      const robotList = Array.isArray(data.robots) ? data.robots : [];
+      const robots: Robot[] = [];
+      const ids = new Set<string>();
+      for (const item of robotList) {
+        const r = normalizeRobot(item);
+        if (!r) continue;
+        if (ids.has(r.id)) r.id = newId();
+        ids.add(r.id);
+        robots.push(r);
+      }
       if (robots.length > 0) {
         const currentId = robots.some((r) => r.id === data.currentId) ? (data.currentId as string) : robots[0].id;
         return { robots, currentId };
@@ -41,10 +174,13 @@ export function loadState(): AppState {
   return { robots: [first], currentId: first.id };
 }
 
-export function saveState(state: AppState): void {
+/** Save all robots to this browser. Returns false when storage is full or blocked. */
+export function saveState(state: AppState): boolean {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
+    return true;
   } catch {
     // Storage may be full or blocked. The app still works for this session.
+    return false;
   }
 }

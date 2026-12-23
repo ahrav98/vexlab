@@ -1,0 +1,148 @@
+import { cleanChatList } from './clipboard';
+import type { ChatMsg } from './clipboard';
+import { normalizeRobot } from './storage';
+import type { AppState } from './storage';
+import type { Robot } from './types';
+
+export const BACKUP_APP = 'VEX Lab';
+export const BACKUP_VERSION = 1;
+
+/** Make a backup file with all robots and chats. */
+export function buildBackup(state: AppState, chats: Record<string, ChatMsg[]>): string {
+  return JSON.stringify(
+    {
+      app: BACKUP_APP,
+      version: BACKUP_VERSION,
+      exportedAt: new Date().toISOString(),
+      robots: state.robots,
+      chats,
+    },
+    null,
+    2,
+  );
+}
+
+export type BackupResult =
+  | { ok: true; robots: Robot[]; chats: Record<string, ChatMsg[]> }
+  | { ok: false; error: string };
+
+/** Read a backup file and check every robot and chat message. */
+export function parseBackup(text: string): BackupResult {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'That file is not a VEX Lab backup. It is not valid JSON.' };
+  }
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: 'That file is not a VEX Lab backup.' };
+  }
+  const raw = data as { version?: unknown; robots?: unknown; chats?: unknown };
+  if (typeof raw.version === 'number' && raw.version > BACKUP_VERSION) {
+    return { ok: false, error: 'That backup came from a newer version of VEX Lab. Update the app and try again.' };
+  }
+  if (!Array.isArray(raw.robots)) {
+    return { ok: false, error: 'That file is not a VEX Lab backup. It has no robot list.' };
+  }
+  const robots: Robot[] = [];
+  for (const item of raw.robots.slice(0, 200)) {
+    const robot = normalizeRobot(item);
+    if (robot) robots.push(robot);
+  }
+  if (robots.length === 0) {
+    return { ok: false, error: 'This backup has no usable robots in it.' };
+  }
+  const chats: Record<string, ChatMsg[]> = {};
+  if (raw.chats && typeof raw.chats === 'object') {
+    for (const [robotId, list] of Object.entries(raw.chats as Record<string, unknown>)) {
+      if (typeof robotId !== 'string' || !robotId) continue;
+      const cleaned = cleanChatList(list);
+      if (cleaned.length > 0) chats[robotId] = cleaned;
+    }
+  }
+  return { ok: true, robots, chats };
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function fromBase64Url(text: string): Uint8Array {
+  const clean = text.replace(/-/g, '+').replace(/_/g, '/');
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  const bin = atob(padded);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+  return bytes;
+}
+
+/** Pack a robot into a short text for a share link. Saved programs and chat stay private. */
+export function encodeShareRobot(robot: Robot): string {
+  const payload = {
+    v: 1,
+    robot: {
+      name: robot.name,
+      parts: robot.parts.map((p) => ({
+        partId: p.partId,
+        x: p.x,
+        y: p.y,
+        rotation: p.rotation,
+        label: p.label,
+        port: p.port,
+        ...(p.role ? { role: p.role } : {}),
+      })),
+    },
+  };
+  return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+}
+
+/** Build a link that opens a copy of the robot, for example https://host/#share=... */
+export function buildShareLink(robot: Robot, base?: string): string {
+  const rawBase =
+    base ?? (typeof location !== 'undefined' ? location.origin + location.pathname : 'https://vexlab.local/');
+  const cleanBase = rawBase.split('#')[0];
+  return `${cleanBase}#share=${encodeShareRobot(robot)}`;
+}
+
+/** Read a shared robot from a link hash such as "#share=...". Returns null when the data is bad. */
+export function parseShareHash(hash: string): Robot | null {
+  if (!hash) return null;
+  const clean = hash.startsWith('#') ? hash.slice(1) : hash;
+  if (!clean.startsWith('share=')) return null;
+  const token = clean.slice('share='.length);
+  if (!token || token.length > 200000) return null;
+  try {
+    const bytes = fromBase64Url(token);
+    const data = JSON.parse(new TextDecoder().decode(bytes)) as { v?: unknown; robot?: unknown };
+    if (!data || typeof data !== 'object' || !data.robot) return null;
+    return normalizeRobot(data.robot);
+  } catch {
+    return null;
+  }
+}
+
+/** Make a safe file name from a robot or program name. */
+export function safeFilename(name: string, fallback: string): string {
+  const clean = (name || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return clean || fallback;
+}
+
+/** Save text as a file in the browser. */
+export function downloadText(filename: string, text: string, mime = 'text/plain'): void {
+  const blob = new Blob([text], { type: `${mime};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}

@@ -1,0 +1,188 @@
+import { createServer } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { createReadStream, existsSync, statSync } from 'node:fs';
+import { extname, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createAiHandler, readAiEnv } from './ai.ts';
+
+/**
+ * VEX Lab production server.
+ * Serves the built app from dist/ and the AI API at /api/ai/*.
+ * Run with: npm start  (or: node --env-file-if-exists=.env server/serve.ts)
+ * API keys stay on the server and are never sent to the browser.
+ */
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = '0.0.0.0';
+const DIST = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
+
+const MIME: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.woff': 'font/woff',
+  '.txt': 'text/plain; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+};
+
+function contentType(file: string): string {
+  return MIME[extname(file).toLowerCase()] || 'application/octet-stream';
+}
+
+function sendText(res: ServerResponse, status: number, text: string): void {
+  res.statusCode = status;
+  res.setHeader('content-type', 'text/plain; charset=utf-8');
+  res.setHeader('cache-control', 'no-store');
+  res.setHeader('x-content-type-options', 'nosniff');
+  res.end(text);
+}
+
+function cacheHeader(pathname: string): string {
+  if (pathname.startsWith('/assets/')) return 'public, max-age=31536000, immutable';
+  if (pathname === '/sw.js' || pathname === '/manifest.webmanifest' || pathname === '/index.html' || pathname === '/') {
+    return 'no-cache';
+  }
+  if (pathname.startsWith('/icons/')) return 'public, max-age=86400';
+  return 'public, max-age=3600';
+}
+
+function insideDist(file: string): boolean {
+  return file === DIST || file.startsWith(DIST + sep);
+}
+
+function sendFile(req: IncomingMessage, res: ServerResponse, file: string, pathname: string): void {
+  let size: number;
+  try {
+    const info = statSync(file);
+    if (!info.isFile()) throw new Error('not a file');
+    size = info.size;
+  } catch {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+  res.statusCode = 200;
+  res.setHeader('content-type', contentType(file));
+  res.setHeader('content-length', String(size));
+  res.setHeader('cache-control', cacheHeader(pathname));
+  res.setHeader('x-content-type-options', 'nosniff');
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
+  }
+  const stream = createReadStream(file);
+  stream.on('error', () => {
+    if (!res.headersSent) sendText(res, 500, 'Could not read that file.');
+    else res.destroy();
+  });
+  stream.pipe(res);
+}
+
+function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string): void {
+  if (!existsSync(DIST)) {
+    sendText(res, 503, 'The app is not built yet. Run "npm run build", then start the server again.');
+    return;
+  }
+
+  // Map a URL path to a file inside dist/.
+  let file: string;
+  try {
+    const rel = pathname === '/' ? '/index.html' : pathname;
+    file = resolve(DIST, `.${rel}`);
+  } catch {
+    sendText(res, 400, 'Bad request');
+    return;
+  }
+  if (!insideDist(file)) {
+    sendText(res, 403, 'Forbidden');
+    return;
+  }
+
+  if (existsSync(file) && statSync(file).isFile()) {
+    sendFile(req, res, file, pathname);
+    return;
+  }
+
+  // A missing file with an extension is a real 404. Other paths are app routes: serve index.html.
+  const looksLikeFile = extname(pathname) !== '' && pathname !== '/';
+  if (looksLikeFile) {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+
+  const index = resolve(DIST, 'index.html');
+  if (!existsSync(index)) {
+    sendText(res, 503, 'The app is not built yet. Run "npm run build", then start the server again.');
+    return;
+  }
+  sendFile(req, res, index, '/index.html');
+}
+
+const aiHandler = createAiHandler(() => readAiEnv(process.env));
+
+const server = createServer((req, res) => {
+  const rawUrl = req.url || '/';
+  let pathname: string;
+  try {
+    pathname = decodeURIComponent(new URL(rawUrl, 'http://localhost').pathname);
+  } catch {
+    sendText(res, 400, 'Bad request');
+    return;
+  }
+  if (pathname.includes('\0')) {
+    sendText(res, 400, 'Bad request');
+    return;
+  }
+
+  // The AI handler expects paths relative to /api/ai, the same way Vite mounts it in dev.
+  if (pathname === '/api/ai' || pathname.startsWith('/api/ai/')) {
+    const queryAt = rawUrl.indexOf('?');
+    const query = queryAt >= 0 ? rawUrl.slice(queryAt) : '';
+    const rest = pathname === '/api/ai' ? '' : pathname.slice('/api/ai'.length);
+    req.url = (rest || '/') + query;
+    aiHandler(req, res);
+    return;
+  }
+
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    res.statusCode = 405;
+    res.setHeader('allow', 'GET, HEAD');
+    res.setHeader('content-type', 'text/plain; charset=utf-8');
+    res.end('Method not allowed');
+    return;
+  }
+
+  serveStatic(req, res, pathname);
+});
+
+server.on('error', (err: NodeJS.ErrnoException) => {
+  if (err.code === 'EADDRINUSE') {
+    console.error(`Port ${PORT} is already in use. Stop the other server or set PORT to a free port.`);
+  } else {
+    console.error('VEX Lab server error:', err.message);
+  }
+  process.exit(1);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`VEX Lab is running at http://localhost:${PORT}`);
+  const keys = readAiEnv(process.env);
+  const on = [keys.gemini && 'Gemini', keys.groq && 'Groq', keys.openrouter && 'OpenRouter', keys.exa && 'Exa'].filter(Boolean);
+  console.log(on.length ? `AI keys found: ${on.join(', ')}` : 'No AI keys set. The builder and built-in generator still work.');
+});
+
+function shutdown(): void {
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 4000).unref();
+}
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

@@ -22,10 +22,11 @@ export const CATEGORY_META: Record<Category, { label: string; color: string }> =
 export const PARTS: Part[] = [
   // Brain
   { id: 'v5-brain', name: 'V5 Robot Brain', short: 'BR', category: 'control', w: 4, h: 3, port: false, kit: 'V5', note: 'The controller for your robot.' },
-  { id: 'iq-brain', name: 'IQ Robot Brain', short: 'BR', category: 'control', w: 4, h: 3, port: false, kit: 'IQ 2nd gen', note: 'The controller for your robot.' },
+  { id: 'iq-brain', name: 'IQ Robot Brain', short: 'BR', category: 'control', w: 4, h: 3, port: false, kit: 'IQ 2nd gen', note: 'The controller for your robot. It has a built-in battery.' },
 
   // Motors
-  { id: 'v5-motor', name: 'V5 Smart Motor', short: 'MT', category: 'motor', w: 2, h: 2, port: true, kit: 'V5', note: 'Drives wheels, arms, and lifts.' },
+  { id: 'v5-motor', name: 'V5 Smart Motor', short: 'MT', category: 'motor', w: 2, h: 2, port: true, kit: 'V5', note: 'Drives wheels, arms, and lifts. 11W.' },
+  { id: 'v5-motor-55w', name: 'V5 Smart Motor (5.5W)', short: 'M5', category: 'motor', w: 2, h: 2, port: true, kit: 'V5', note: 'Smaller motor for light arms and intakes.' },
   { id: 'iq-motor', name: 'IQ Smart Motor', short: 'MT', category: 'motor', w: 2, h: 2, port: true, kit: 'IQ 2nd gen', note: 'Drives wheels, arms, and lifts.' },
 
   // Sensors
@@ -35,6 +36,10 @@ export const PARTS: Part[] = [
   { id: 'iq-distance', name: 'IQ Distance Sensor', short: 'DS', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'Measures distance to an object.' },
   { id: 'v5-optical', name: 'V5 Optical Sensor', short: 'OP', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Detects color and light.' },
   { id: 'iq-optical', name: 'IQ Optical Sensor', short: 'OP', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'Detects color and light.' },
+  { id: 'v5-rotation', name: 'V5 Rotation Sensor', short: 'RO', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Measures how far a shaft turns.' },
+  { id: 'v5-gps', name: 'V5 GPS Sensor', short: 'GP', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Finds the robot position and heading on the field.' },
+  { id: 'v5-vision', name: 'V5 Vision Sensor', short: 'VS', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Detects colors and simple objects with a camera.' },
+  { id: 'iq-touch', name: 'IQ Touch LED', short: 'TL', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'A light and touch button you can program.' },
   { id: 'bumper', name: 'Bumper Switch', short: 'BM', category: 'sensor', w: 2, h: 1, port: true, kit: 'V5 / IQ', note: 'Detects a press or touch.' },
 
   // Power
@@ -42,9 +47,13 @@ export const PARTS: Part[] = [
 
   // Motion
   { id: 'wheel', name: 'Wheel', short: 'WH', category: 'motion', w: 2, h: 2, port: false, kit: 'V5 / IQ', note: 'A wheel for the drivetrain.' },
+  { id: 'omni-wheel', name: 'Omni Wheel', short: 'OW', category: 'motion', w: 2, h: 2, port: false, kit: 'V5 / IQ', note: 'Wheel with rollers that can slide sideways.' },
+  { id: 'mecanum-wheel', name: 'Mecanum Wheel', short: 'MW', category: 'motion', w: 2, h: 2, port: false, kit: 'V5 / IQ', note: 'Wheel with angled rollers for strafing.' },
   { id: 'gear', name: 'Gear', short: 'GR', category: 'motion', w: 1, h: 1, port: false, kit: 'V5 / IQ', note: 'Changes speed and force.' },
+  { id: 'sprocket', name: 'Sprocket', short: 'SP', category: 'motion', w: 1, h: 1, port: false, kit: 'V5 / IQ', note: 'Sends power through chain to another sprocket.' },
 
   // Structure
+  { id: 'beam-16', name: 'Beam (16 holes)', short: 'B16', category: 'structure', w: 8, h: 1, port: false, kit: 'V5 / IQ', note: 'Extra-long building beam.' },
   { id: 'beam-8', name: 'Long Beam (8 holes)', short: 'B8', category: 'structure', w: 4, h: 1, port: false, kit: 'V5 / IQ', note: 'Long building beam.' },
   { id: 'beam-4', name: 'Short Beam (4 holes)', short: 'B4', category: 'structure', w: 2, h: 1, port: false, kit: 'V5 / IQ', note: 'Short building beam.' },
 ];
@@ -53,6 +62,25 @@ const PART_MAP: Record<string, Part> = Object.fromEntries(PARTS.map((p) => [p.id
 
 export function getPart(id: string): Part | undefined {
   return PART_MAP[id];
+}
+
+/** Kit that only this part belongs to. Shared parts such as wheels return null. */
+export function partPlatform(part: Part): 'v5' | 'iq' | null {
+  const v5 = part.kit.includes('V5');
+  const iq = part.kit.includes('IQ');
+  if (v5 && iq) return null;
+  if (v5) return 'v5';
+  if (iq) return 'iq';
+  return null;
+}
+
+export type KitFilter = 'all' | 'v5' | 'iq';
+
+/** True if a part belongs to the selected kit filter. Shared parts such as wheels fit both kits. */
+export function partFitsKit(part: Part, filter: KitFilter): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'v5') return part.kit.includes('V5');
+  return part.kit.includes('IQ');
 }
 
 /** Counts of placed parts that exist in the library, plus motors and sensors. */

@@ -2,16 +2,39 @@ import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Robot } from '../types';
 import { CATEGORY_META, CELL, COLS, ROWS, dims, getPart } from '../parts';
 
+export interface GridMarker {
+  /** Center in grid cells. */
+  x: number;
+  y: number;
+  /** Degrees. 0 points up, positive turns right. */
+  heading: number;
+  /** CSS move time in milliseconds. */
+  duration: number;
+}
+
 interface Props {
   gridRef: RefObject<HTMLDivElement | null>;
   robot: Robot;
   selectedId: string | null;
+  marker?: GridMarker | null;
+  templates?: { id: string; short: string }[];
+  onUseTemplate?: (id: string) => void;
   onBackdropPointerDown: () => void;
   onPartPointerDown: (instanceId: string, e: ReactPointerEvent<HTMLElement>) => void;
   onSelectPart: (instanceId: string) => void;
 }
 
-export function BuilderGrid({ gridRef, robot, selectedId, onBackdropPointerDown, onPartPointerDown, onSelectPart }: Props) {
+export function BuilderGrid({
+  gridRef,
+  robot,
+  selectedId,
+  marker,
+  templates,
+  onUseTemplate,
+  onBackdropPointerDown,
+  onPartPointerDown,
+  onSelectPart,
+}: Props) {
   return (
     <div className="canvas-scroll">
       <div
@@ -28,6 +51,18 @@ export function BuilderGrid({ gridRef, robot, selectedId, onBackdropPointerDown,
           <div className="grid-hint">
             <strong>Empty build area</strong>
             <span>Drag a part from the library and drop it here. On a phone, tap a part.</span>
+            {templates && templates.length > 0 && onUseTemplate && (
+              <div className="grid-templates">
+                <span className="grid-templates-label">Or start from a template:</span>
+                <div className="grid-template-btns">
+                  {templates.map((t) => (
+                    <button key={t.id} type="button" className="chip" onClick={() => onUseTemplate(t.id)}>
+                      {t.short}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -61,11 +96,26 @@ export function BuilderGrid({ gridRef, robot, selectedId, onBackdropPointerDown,
               }}
             >
               <span className="placed-short">{part.short}</span>
-              {w >= 3 && <span className="placed-label">{p.label}</span>}
+              {w >= 3 && h >= 2 && <span className="placed-label">{p.label}</span>}
               {p.port && <span className="placed-port">P{p.port}</span>}
             </div>
           );
         })}
+
+        {marker && (
+          <div
+            className="sim-marker"
+            aria-hidden="true"
+            style={{
+              left: marker.x * CELL,
+              top: marker.y * CELL,
+              transform: `translate(-50%, -50%) rotate(${marker.heading}deg)`,
+              transitionDuration: `${marker.duration}ms`,
+            }}
+          >
+            <span className="sim-heading" />
+          </div>
+        )}
       </div>
     </div>
   );

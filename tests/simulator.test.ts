@@ -1,0 +1,216 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  buildTimeline,
+  parseProgramPlan,
+  SIM_INCHES_PER_CELL,
+  SIM_START_X,
+  SIM_START_Y,
+} from '../src/simulator.ts';
+import type { PlanStep } from '../src/simulator.ts';
+
+function close(actual: number, expected: number, msg?: string): void {
+  assert.ok(Math.abs(actual - expected) < 0.05, msg ?? `expected ${actual} to be close to ${expected}`);
+}
+
+test('parseProgramPlan reads drives, turns, heading, motors, and waits', () => {
+  const code = [
+    '# drivetrain.drive_for(FORWARD, 99, INCHES)',
+    'drivetrain.drive_for(FORWARD, 24, INCHES, 50, PERCENT)',
+    'drivetrain.turn_for(RIGHT, 90, DEGREES, 50, PERCENT)',
+    'drivetrain.drive_for(REVERSE, 304.8, MM, 50, PERCENT)',
+    'drivetrain.turn_for(LEFT, 45, DEGREES)',
+    'arm_motor.spin_for(FORWARD, 90, DEGREES, 50, PERCENT)',
+    'intake_motor.spin_for(REVERSE, 720, DEGREES, 50, PERCENT)',
+    'motor_x.spin_for(FORWARD, 180, DEGREES)',
+    'wait(1, SECONDS)',
+    'wait(500, MSEC)',
+  ].join('\n');
+  const plan = parseProgramPlan(code);
+  assert.equal(plan.length, 9);
+
+  const [s0, s1, s2, s3, s4, s5, s6, s7, s8] = plan;
+  assert.deepEqual(s0, { kind: 'drive', direction: 'forward', inches: 24, label: 'Drive forward 24 in.' });
+  assert.deepEqual(s1, { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' });
+  assert.equal(s2.kind, 'drive');
+  if (s2.kind === 'drive') {
+    assert.equal(s2.direction, 'backward');
+    close(s2.inches, 12);
+    assert.equal(s2.label, 'Drive backward 12 in.');
+  }
+  assert.deepEqual(s3, { kind: 'turn', direction: 'left', degrees: 45, label: 'Turn left 45°' });
+  assert.deepEqual(s4, { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' });
+  assert.deepEqual(s5, { kind: 'motor', name: 'intake_motor', direction: 'reverse', degrees: 720, label: 'Intake ejects (720°)' });
+  assert.deepEqual(s6, { kind: 'motor', name: 'motor_x', direction: 'forward', degrees: 180, label: 'motor_x spins forward 180°' });
+  assert.deepEqual(s7, { kind: 'wait', seconds: 1, label: 'Wait 1 s' });
+  assert.deepEqual(s8, { kind: 'wait', seconds: 0.5, label: 'Wait 0.5 s' });
+});
+
+test('parseProgramPlan reads turn_to_heading and normalizes degrees', () => {
+  const plan = parseProgramPlan('drivetrain.turn_to_heading(-90, DEGREES, 50, PERCENT)');
+  assert.equal(plan.length, 1);
+  assert.equal(plan[0].kind, 'heading');
+  if (plan[0].kind === 'heading') {
+    assert.equal(plan[0].degrees, 270);
+    assert.equal(plan[0].label, 'Turn to heading 270°');
+  }
+  const plan2 = parseProgramPlan('drivetrain.turn_to_heading(450, DEGREES)');
+  assert.equal(plan2[0].kind, 'heading');
+  if (plan2[0].kind === 'heading') assert.equal(plan2[0].degrees, 90);
+});
+
+test('parseProgramPlan handles CRLF, missing units, and spin_for limits', () => {
+  const crlf = 'drivetrain.drive_for(FORWARD, 6, INCHES)\r\ndrivetrain.turn_for(RIGHT, 30, DEGREES)\r\nwait(2, SECONDS)\r\n';
+  const plan = parseProgramPlan(crlf);
+  assert.equal(plan.length, 3);
+  assert.equal(plan[0].kind, 'drive');
+  if (plan[0].kind === 'drive') assert.equal(plan[0].inches, 6);
+  assert.equal(plan[1].kind, 'turn');
+  if (plan[1].kind === 'turn') assert.equal(plan[1].degrees, 30);
+
+  const huge = parseProgramPlan('arm.spin_for(FORWARD, 999999, DEGREES)');
+  assert.equal(huge.length, 1);
+  if (huge[0].kind === 'motor') assert.equal(huge[0].degrees, 10000);
+
+  const longDrive = parseProgramPlan('drivetrain.drive_for(FORWARD, 1000, INCHES)');
+  if (longDrive[0].kind === 'drive') assert.equal(longDrive[0].inches, 240);
+});
+
+test('parseProgramPlan ignores joystick loops, sensor loops, and drivetrain spin_for', () => {
+  const code = [
+    'while True:',
+    '    left_motor.set_velocity(controller.axis3.position(), PERCENT)',
+    '    left_motor.spin(FORWARD)',
+    'drivetrain.drive(FORWARD, 40, PERCENT)',
+    'while distance_sensor.object_distance(MM) > 200:',
+    '    drivetrain.drive(FORWARD, 40, PERCENT)',
+    'drivetrain.spin_for(FORWARD, 90, DEGREES)',
+    'left_motor.spin(FORWARD, 50, PERCENT)',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(code), []);
+  assert.deepEqual(parseProgramPlan(''), []);
+});
+
+test('parseProgramPlan stops after 40 steps', () => {
+  const many = Array.from({ length: 60 }, () => 'drivetrain.drive_for(FORWARD, 6, INCHES)').join('\n');
+  assert.equal(parseProgramPlan(many).length, 40);
+});
+
+test('parseProgramPlan ignores zero waits and zero drives', () => {
+  assert.deepEqual(parseProgramPlan('wait(0, SECONDS)'), []);
+  assert.deepEqual(parseProgramPlan('drivetrain.drive_for(FORWARD, 0, INCHES)'), []);
+});
+
+test('parseProgramPlan ignores tiny loop waits like wait(20, MSEC)', () => {
+  assert.deepEqual(parseProgramPlan('while True:\n    wait(20, MSEC)'), []);
+  assert.deepEqual(parseProgramPlan('wait(5, MS)'), []);
+});
+
+test('buildTimeline returns an empty list for an empty plan', () => {
+  assert.deepEqual(buildTimeline([]), []);
+});
+
+test('buildTimeline moves forward up the grid and keeps heading 0', () => {
+  assert.equal(SIM_INCHES_PER_CELL, 6);
+  const plan: PlanStep[] = [{ kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.' }];
+  const frames = buildTimeline(plan);
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].x, SIM_START_X);
+  assert.equal(frames[0].y, SIM_START_Y);
+  assert.equal(frames[0].heading, 0);
+  assert.equal(frames[0].label, 'Start position');
+  assert.equal(frames[1].x, 8);
+  assert.equal(frames[1].y, 8);
+  assert.equal(frames[1].heading, 0);
+  assert.equal(frames[1].label, 'Drive forward 12 in.');
+  assert.ok(frames[1].duration > 0 && Number.isFinite(frames[1].duration));
+  assert.ok(frames.every((f) => Number.isFinite(f.duration) && f.duration > 0));
+});
+
+test('buildTimeline turns right before moving and moves along the new heading', () => {
+  const plan: PlanStep[] = [
+    { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' },
+    { kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.' },
+  ];
+  const frames = buildTimeline(plan);
+  assert.equal(frames.length, 3);
+  close(frames[1].heading, 90);
+  assert.equal(frames[1].x, 8);
+  assert.equal(frames[1].y, 10);
+  close(frames[2].heading, 90);
+  close(frames[2].x, 10);
+  close(frames[2].y, 10);
+  close(frames[2].x, frames[1].x + 2);
+  close(frames[2].y, frames[1].y);
+});
+
+test('buildTimeline left turns subtract heading and backward drives move opposite', () => {
+  const turnLeft: PlanStep[] = [{ kind: 'turn', direction: 'left', degrees: 90, label: 'Turn left 90°' }];
+  const turned = buildTimeline(turnLeft);
+  close(turned[1].heading, -90);
+
+  const back: PlanStep[] = [{ kind: 'drive', direction: 'backward', inches: 6, label: 'Drive backward 6 in.' }];
+  const frames = buildTimeline(back);
+  close(frames[1].x, 8);
+  close(frames[1].y, 11);
+});
+
+test('buildTimeline clamps at the grid edge and says so', () => {
+  const plan: PlanStep[] = [{ kind: 'drive', direction: 'forward', inches: 240, label: 'Drive forward 240 in.' }];
+  const frames = buildTimeline(plan);
+  assert.equal(frames[1].y, 0.8);
+  assert.equal(frames[1].x, 8);
+  assert.match(frames[1].label, /at the grid edge/);
+  assert.ok(frames[1].duration <= 1500);
+});
+
+test('buildTimeline heading steps take the short way around', () => {
+  const one: PlanStep[] = [{ kind: 'heading', degrees: 270, label: 'Turn to heading 270°' }];
+  const f1 = buildTimeline(one);
+  close(f1[1].heading, -90);
+  close(f1[1].x, 8);
+  close(f1[1].y, 10);
+
+  const two: PlanStep[] = [
+    { kind: 'heading', degrees: 270, label: 'Turn to heading 270°' },
+    { kind: 'heading', degrees: 90, label: 'Turn to heading 90°' },
+  ];
+  const f2 = buildTimeline(two);
+  close(f2[2].heading, 90);
+});
+
+test('buildTimeline keeps position for motor and wait steps and clamps waits', () => {
+  const plan: PlanStep[] = [
+    { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' },
+    { kind: 'wait', seconds: 0.1, label: 'Wait 0.1 s' },
+    { kind: 'wait', seconds: 10, label: 'Wait 10 s' },
+  ];
+  const frames = buildTimeline(plan);
+  assert.equal(frames.length, 4);
+  assert.equal(frames[1].x, 8);
+  assert.equal(frames[1].y, 10);
+  assert.equal(frames[1].label, 'Arm up 90°');
+  assert.equal(frames[1].duration, 700);
+  assert.equal(frames[2].duration, 350);
+  assert.equal(frames[3].duration, 1600);
+  assert.equal(frames[3].x, 8);
+  assert.equal(frames[3].y, 10);
+});
+
+test('buildTimeline length is steps plus one and all values are finite', () => {
+  const plan: PlanStep[] = [
+    { kind: 'drive', direction: 'forward', inches: 24, label: 'a' },
+    { kind: 'turn', direction: 'right', degrees: 90, label: 'b' },
+    { kind: 'drive', direction: 'forward', inches: 12, label: 'c' },
+    { kind: 'wait', seconds: 1, label: 'd' },
+  ];
+  const frames = buildTimeline(plan);
+  assert.equal(frames.length, plan.length + 1);
+  for (const f of frames) {
+    assert.ok(Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.heading));
+    assert.ok(Number.isFinite(f.duration) && f.duration > 0);
+    assert.ok(f.x >= 0.8 && f.x <= 15.2);
+    assert.ok(f.y >= 0.8 && f.y <= 11.2);
+    assert.equal(typeof f.label, 'string');
+  }
+});

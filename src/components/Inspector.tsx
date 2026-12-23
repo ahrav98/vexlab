@@ -1,5 +1,7 @@
-import type { PlacedPart, Robot } from '../types';
+import type { MotorRole, PlacedPart, Robot } from '../types';
 import { CATEGORY_META, PORT_COUNT, getPart, robotCounts } from '../parts';
+import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
+import { RobotCheck } from './RobotCheck';
 
 interface Props {
   robot: Robot;
@@ -7,15 +9,17 @@ interface Props {
   onSelect: (id: string) => void;
   onRename: (label: string) => void;
   onPort: (port: string) => void;
+  onRole: (role: MotorRole | '') => void;
   onRotate: () => void;
   onDelete: () => void;
 }
 
-export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotate, onDelete }: Props) {
+export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole, onRotate, onDelete }: Props) {
   const part = selected ? getPart(selected.partId) : undefined;
 
   if (selected && part) {
     const color = CATEGORY_META[part.category].color;
+    const resolved = part.category === 'motor' ? resolveMotorRoles(robot).find((a) => a.placed.id === selected.id) : undefined;
     return (
       <aside className="panel inspector" aria-label="Selected part">
         <div className="panel-head">
@@ -62,6 +66,30 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotat
           </label>
         )}
 
+        {part.category === 'motor' && (
+          <label className="field">
+            <span className="field-label">Motor role</span>
+            <select
+              className="select-input"
+              value={selected.role ?? ''}
+              onChange={(e) => onRole(e.target.value as MotorRole | '')}
+            >
+              <option value="">Auto</option>
+              {MOTOR_ROLES.filter((r) => r !== 'unused').map((r) => (
+                <option key={r} value={r}>
+                  {motorRoleLabel(r)}
+                </option>
+              ))}
+              <option value="unused">Unused</option>
+            </select>
+            <span className="field-hint">
+              {resolved
+                ? `Used as: ${motorRoleLabel(resolved.role).toLowerCase()}${resolved.auto ? ' (auto)' : ''}. Auto fills left, right, arm, then intake by port order.`
+                : 'Auto fills left, right, arm, then intake by port order.'}
+            </span>
+          </label>
+        )}
+
         <div className="field">
           <span className="field-label">Rotation</span>
           <div className="row">
@@ -74,6 +102,8 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotat
         <button type="button" className="btn danger" onClick={onDelete}>
           Remove part
         </button>
+
+        <RobotCheck robot={robot} onSelect={onSelect} />
       </aside>
     );
   }
@@ -104,6 +134,8 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRotat
           <span className="stat-label">Sensors</span>
         </div>
       </div>
+
+      <RobotCheck robot={robot} onSelect={onSelect} />
 
       {placed.length === 0 ? (
         <p className="empty-note">No parts yet. Your placed parts will show up here as a list.</p>

@@ -99,6 +99,17 @@ function buildModel(part: Part, pal: Palette): { group: THREE.Group; topY: numbe
       topY = 1.02;
       break;
     }
+    case 'v5-motor-55w': {
+      // Slimmer motor for light arms and intakes.
+      addBox(g, 1.26, 0.66, 1.02, pal.motor, 0, 0.37, -0.18);
+      addBox(g, 1.26, 0.07, 0.12, pal.controlDark, 0, 0.13, 0.3);
+      addCyl(g, 0.42, 0.22, pal.steel, 0, 0.42, 0.4, HALF_PI);
+      addCyl(g, 0.09, 0.32, pal.steel, 0, 0.42, 0.64, HALF_PI, 0, 18);
+      addCyl(g, 0.25, 0.05, pal.dark, 0, 0.42, 0.52, HALF_PI);
+      addBox(g, 0.12, 0.05, 0.09, pal.glow, 0.36, 0.73, -0.42);
+      topY = 0.84;
+      break;
+    }
     case 'v5-inertial':
     case 'iq-gyro': {
       addBox(g, 0.78, 0.34, 0.78, pal.sensor, 0, 0.17, 0);
@@ -125,6 +136,46 @@ function buildModel(part: Part, pal: Palette): { group: THREE.Group; topY: numbe
       topY = 0.54;
       break;
     }
+    case 'v5-rotation': {
+      addBox(g, 0.78, 0.32, 0.78, pal.sensor, 0, 0.16, 0);
+      addBox(g, 0.62, 0.06, 0.62, pal.dark, 0, 0.35, 0);
+      addCyl(g, 0.27, 0.09, pal.steel, 0, 0.41, 0, 0, 0, 24);
+      addCyl(g, 0.18, 0.05, pal.white, 0, 0.46, 0, 0, 0, 20);
+      addCyl(g, 0.11, 0.06, pal.hole, 0, 0.48, 0, 0, 0, 20);
+      addBox(g, 0.1, 0.04, 0.06, pal.glow, 0.28, 0.35, 0.28);
+      topY = 0.52;
+      break;
+    }
+    case 'v5-gps': {
+      addBox(g, 0.78, 0.3, 0.78, pal.sensor, 0, 0.15, 0);
+      addBox(g, 0.52, 0.1, 0.52, pal.dark, 0, 0.35, 0);
+      addCyl(g, 0.24, 0.1, pal.steel, 0, 0.42, 0, 0, 0, 24);
+      addCyl(g, 0.2, 0.1, pal.glow, 0, 0.5, 0, 0, 0, 24);
+      addCyl(g, 0.07, 0.18, pal.steel, 0.26, 0.5, 0.26, 0, 0, 14);
+      topY = 0.66;
+      break;
+    }
+    case 'v5-vision': {
+      addBox(g, 0.78, 0.4, 0.78, pal.sensor, 0, 0.2, -0.04);
+      addBox(g, 0.62, 0.06, 0.66, pal.dark, 0, 0.42, -0.04);
+      // Camera lens on the front face.
+      addCyl(g, 0.23, 0.1, pal.dark, 0, 0.26, 0.36, HALF_PI, 0, 28);
+      addCyl(g, 0.17, 0.07, pal.steel, 0, 0.26, 0.42, HALF_PI, 0, 24);
+      addCyl(g, 0.1, 0.05, pal.glow, 0, 0.26, 0.46, HALF_PI, 0, 20);
+      addCyl(g, 0.045, 0.04, pal.hole, 0, 0.26, 0.48, HALF_PI, 0, 14);
+      addBox(g, 0.12, 0.05, 0.06, pal.glow, 0.26, 0.45, 0.24);
+      topY = 0.5;
+      break;
+    }
+    case 'iq-touch': {
+      addBox(g, 0.74, 0.26, 0.74, pal.dark, 0, 0.13, 0);
+      addBox(g, 0.62, 0.08, 0.62, pal.sensor, 0, 0.3, 0);
+      addCyl(g, 0.3, 0.08, pal.steel, 0, 0.37, 0, 0, 0, 28);
+      addCyl(g, 0.24, 0.16, pal.glow, 0, 0.45, 0, 0, 0, 28);
+      addCyl(g, 0.12, 0.05, pal.white, 0, 0.55, 0, 0, 0, 20);
+      topY = 0.6;
+      break;
+    }
     case 'bumper': {
       addBox(g, 1.8, 0.3, 0.72, pal.dark, 0, 0.15, 0);
       addBox(g, 1.05, 0.16, 0.44, pal.red, 0, 0.37, 0);
@@ -147,6 +198,31 @@ function buildModel(part: Part, pal: Palette): { group: THREE.Group; topY: numbe
       topY = 1.88;
       break;
     }
+    case 'omni-wheel': {
+      addCyl(g, 0.86, 0.42, pal.tire, 0, 0.92, 0, 0, HALF_PI, 36);
+      addCyl(g, 0.5, 0.46, pal.motion, 0, 0.92, 0, 0, HALF_PI, 24);
+      addCyl(g, 0.2, 0.52, pal.steel, 0, 0.92, 0, 0, HALF_PI, 18);
+      // Small rollers around the rim, axis along the wheel axle.
+      for (let i = 0; i < 12; i += 1) {
+        const a = (i / 12) * Math.PI * 2;
+        addCyl(g, 0.14, 0.56, pal.steel, 0, 0.92 + Math.cos(a) * 0.82, Math.sin(a) * 0.82, 0, HALF_PI, 14);
+      }
+      topY = 1.78;
+      break;
+    }
+    case 'mecanum-wheel': {
+      addCyl(g, 0.82, 0.34, pal.tire, 0, 0.92, 0, 0, HALF_PI, 36);
+      addCyl(g, 0.48, 0.44, pal.motion, 0, 0.92, 0, 0, HALF_PI, 24);
+      addCyl(g, 0.2, 0.52, pal.steel, 0, 0.92, 0, 0, HALF_PI, 18);
+      // Angled rollers around the rim for strafing.
+      for (let i = 0; i < 8; i += 1) {
+        const a = (i / 8) * Math.PI * 2;
+        const roller = addCyl(g, 0.16, 0.58, pal.white, 0, 0.92 + Math.cos(a) * 0.74, Math.sin(a) * 0.74, 0, HALF_PI, 16);
+        roller.rotation.set(0, 0.65, HALF_PI);
+      }
+      topY = 1.78;
+      break;
+    }
     case 'gear': {
       addCyl(g, 0.44, 0.14, pal.motion, 0, 0.07, 0, 0, 0, 28);
       for (let i = 0; i < 10; i += 1) {
@@ -158,6 +234,20 @@ function buildModel(part: Part, pal: Palette): { group: THREE.Group; topY: numbe
       topY = 0.22;
       break;
     }
+    case 'sprocket': {
+      addCyl(g, 0.4, 0.12, pal.dark, 0, 0.06, 0, 0, 0, 28);
+      addCyl(g, 0.36, 0.1, pal.motion, 0, 0.13, 0, 0, 0, 28);
+      for (let i = 0; i < 12; i += 1) {
+        const a = (i / 12) * Math.PI * 2;
+        const tooth = addBox(g, 0.12, 0.12, 0.11, pal.motion, Math.cos(a) * 0.43, 0.13, Math.sin(a) * 0.43);
+        tooth.rotation.y = -a;
+      }
+      addCyl(g, 0.2, 0.16, pal.steel, 0, 0.14, 0, 0, 0, 20);
+      addCyl(g, 0.11, 0.18, pal.hole, 0, 0.14, 0, 0, 0, 16);
+      topY = 0.22;
+      break;
+    }
+    case 'beam-16':
     case 'beam-8':
     case 'beam-4': {
       const length = part.w - 0.2;
