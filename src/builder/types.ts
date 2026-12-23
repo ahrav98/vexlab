@@ -1,0 +1,80 @@
+import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
+import type { ChangeOptions } from '../history';
+import type { Part, PlacedPart, Robot, Rotation } from '../types';
+
+export type BuilderView = '2d' | '3d';
+
+type DragKind = 'new' | 'move';
+
+export interface DragInfo {
+  kind: DragKind;
+  partId: string;
+  instanceId?: string;
+  rotation: Rotation;
+  /** Pointer distance from the top-left corner of the part, in pixels. */
+  offsetX: number;
+  offsetY: number;
+  startX: number;
+  startY: number;
+  x: number;
+  y: number;
+  moved: boolean;
+}
+
+export interface Ghost {
+  partId: string;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+  w: number;
+  h: number;
+}
+
+export interface DryRunBarInfo {
+  label: string;
+  index: number;
+  steps: number;
+  playing: boolean;
+  atEnd: boolean;
+}
+
+export interface SimMarker {
+  x: number;
+  y: number;
+  heading: number;
+  duration: number;
+}
+
+/** State and actions for the robot builder. BuilderWorkspace reads this from context. */
+export interface BuilderApi {
+  robot: Robot;
+  selectedId: string | null;
+  selectPart: (id: string | null) => void;
+  gridRef: RefObject<HTMLDivElement | null>;
+  view: BuilderView;
+  setView: (view: BuilderView) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  undo: () => void;
+  redo: () => void;
+  ghost: Ghost | null;
+  ghostPart: Part | undefined;
+  dryRunBar: DryRunBarInfo | null;
+  marker: SimMarker | null;
+  toggleDryRunPlay: () => void;
+  restartDryRun: () => void;
+  closeDryRun: () => void;
+  startNewDrag: (partId: string, e: ReactPointerEvent<HTMLElement>) => void;
+  placeFromLibrary: (partId: string) => void;
+  startMoveDrag: (instanceId: string, e: ReactPointerEvent<HTMLElement>) => void;
+  movePlaced: (instanceId: string, x: number, y: number) => void;
+  updatePlaced: (instanceId: string, patch: Partial<PlacedPart>, opts?: ChangeOptions) => void;
+  rotatePlaced: (instanceId: string) => void;
+  deletePlaced: (instanceId: string) => void;
+}
+
+/** Builder data plus the template action that also changes the app view. */
+export interface BuilderController extends BuilderApi {
+  applyTemplate: (templateId: string) => void;
+}

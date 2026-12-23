@@ -4,6 +4,8 @@ export type Rotation = 0 | 90 | 180 | 270;
 
 export type Platform = 'v5' | 'iq';
 
+export type AppView = 'builder' | 'photo' | 'ai' | 'programs' | 'robots';
+
 /** The job of a motor on the robot. An empty role means auto (port order). */
 export type MotorRole = 'left' | 'right' | 'arm' | 'intake' | 'unused';
 

@@ -1,85 +1,47 @@
-import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
-import type { MotorRole, PlacedPart, Robot } from '../types';
+import type { MotorRole } from '../types';
+import { CELL } from '../parts';
 import { TEMPLATES } from '../templates';
+import { useBuilderContext } from '../builder/BuilderContext';
 import { Library } from './Library';
 import { BuilderGrid } from './BuilderGrid';
 import { Scene3D } from './Scene3D';
 import { Inspector } from './Inspector';
 import { DryRunBar } from './DryRunBar';
 
-export type BuilderView = '2d' | '3d';
-
-export interface DryRunBarInfo {
-  label: string;
-  index: number;
-  steps: number;
-  playing: boolean;
-  atEnd: boolean;
-}
-
-export interface SimMarker {
-  x: number;
-  y: number;
-  heading: number;
-  duration: number;
-}
-
-interface Props {
-  robot: Robot;
-  selectedId: string | null;
-  gridRef: RefObject<HTMLDivElement | null>;
-  view: BuilderView;
-  canUndo: boolean;
-  canRedo: boolean;
-  onUndo: () => void;
-  onRedo: () => void;
-  onSetView: (view: BuilderView) => void;
-  dryRun: DryRunBarInfo | null;
-  marker: SimMarker | null;
-  onTogglePlay: () => void;
-  onRestartDryRun: () => void;
-  onCloseDryRun: () => void;
-  onStartDrag: (partId: string, e: ReactPointerEvent<HTMLElement>) => void;
-  onPlace: (partId: string) => void;
-  onPartPointerDown: (instanceId: string, e: ReactPointerEvent<HTMLElement>) => void;
-  onSelectPart: (id: string | null) => void;
-  onUseTemplate: (templateId: string) => void;
-  onMove: (instanceId: string, x: number, y: number) => void;
-  onUpdatePlaced: (instanceId: string, patch: Partial<PlacedPart>, opts?: { mergeKey?: string }) => void;
-  onRotatePlaced: (instanceId: string) => void;
-  onDeletePlaced: (instanceId: string) => void;
-}
-
-export function BuilderWorkspace({
-  robot,
-  selectedId,
-  gridRef,
-  view,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
-  onSetView,
-  dryRun,
-  marker,
-  onTogglePlay,
-  onRestartDryRun,
-  onCloseDryRun,
-  onStartDrag,
-  onPlace,
-  onPartPointerDown,
-  onSelectPart,
-  onUseTemplate,
-  onMove,
-  onUpdatePlaced,
-  onRotatePlaced,
-  onDeletePlaced,
-}: Props) {
+/** The 2D/3D builder, part library, and inspector. It reads all builder state from context. */
+export function BuilderWorkspace() {
+  const {
+    robot,
+    selectedId,
+    selectPart,
+    gridRef,
+    view,
+    setView,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    ghost,
+    ghostPart,
+    dryRunBar,
+    marker,
+    toggleDryRunPlay,
+    restartDryRun,
+    closeDryRun,
+    startNewDrag,
+    placeFromLibrary,
+    startMoveDrag,
+    movePlaced,
+    updatePlaced,
+    rotatePlaced,
+    deletePlaced,
+    applyTemplate,
+  } = useBuilderContext();
   const selected = robot.parts.find((p) => p.id === selectedId) ?? null;
 
   return (
     <main className="workspace">
-      <Library onStartDrag={onStartDrag} onPlace={onPlace} />
+      <Library onStartDrag={startNewDrag} onPlace={placeFromLibrary} />
       <section className="panel canvas-panel" aria-label="Robot builder">
         <div className="canvas-top">
           <span className="canvas-title">
@@ -87,13 +49,13 @@ export function BuilderWorkspace({
           </span>
           <div className="canvas-tools">
             <div className="history-btns" role="group" aria-label="Undo and redo">
-              <button type="button" className="vs-btn" onClick={onUndo} disabled={!canUndo} title="Undo (Ctrl+Z)">
+              <button type="button" className="vs-btn" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">
                 Undo
               </button>
               <button
                 type="button"
                 className="vs-btn"
-                onClick={onRedo}
+                onClick={redo}
                 disabled={!canRedo}
                 title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
               >
@@ -105,7 +67,7 @@ export function BuilderWorkspace({
                 type="button"
                 className={view === '2d' ? 'vs-btn active' : 'vs-btn'}
                 aria-pressed={view === '2d'}
-                onClick={() => onSetView('2d')}
+                onClick={() => setView('2d')}
               >
                 2D
               </button>
@@ -114,8 +76,8 @@ export function BuilderWorkspace({
                 className={view === '3d' ? 'vs-btn active' : 'vs-btn'}
                 aria-pressed={view === '3d'}
                 onClick={() => {
-                  onSetView('3d');
-                  onCloseDryRun();
+                  setView('3d');
+                  closeDryRun();
                 }}
               >
                 3D
@@ -124,16 +86,16 @@ export function BuilderWorkspace({
           </div>
         </div>
 
-        {view === '2d' && dryRun && marker && (
+        {view === '2d' && dryRunBar && marker && (
           <DryRunBar
-            label={dryRun.label}
-            index={dryRun.index}
-            steps={dryRun.steps}
-            playing={dryRun.playing}
-            atEnd={dryRun.atEnd}
-            onTogglePlay={onTogglePlay}
-            onRestart={onRestartDryRun}
-            onClose={onCloseDryRun}
+            label={dryRunBar.label}
+            index={dryRunBar.index}
+            steps={dryRunBar.steps}
+            playing={dryRunBar.playing}
+            atEnd={dryRunBar.atEnd}
+            onTogglePlay={toggleDryRunPlay}
+            onRestart={restartDryRun}
+            onClose={closeDryRun}
           />
         )}
 
@@ -144,13 +106,13 @@ export function BuilderWorkspace({
             selectedId={selectedId}
             marker={marker}
             templates={TEMPLATES.map((t) => ({ id: t.id, short: t.short }))}
-            onUseTemplate={onUseTemplate}
-            onBackdropPointerDown={() => onSelectPart(null)}
-            onPartPointerDown={onPartPointerDown}
-            onSelectPart={onSelectPart}
+            onUseTemplate={applyTemplate}
+            onBackdropPointerDown={() => selectPart(null)}
+            onPartPointerDown={startMoveDrag}
+            onSelectPart={selectPart}
           />
         ) : (
-          <Scene3D robot={robot} selectedId={selectedId} onSelect={onSelectPart} onMove={onMove} />
+          <Scene3D robot={robot} selectedId={selectedId} onSelect={selectPart} onMove={movePlaced} />
         )}
         <p className="canvas-foot">
           {view === '2d'
@@ -161,15 +123,29 @@ export function BuilderWorkspace({
       <Inspector
         robot={robot}
         selected={selected}
-        onSelect={onSelectPart}
-        onRename={(label) => selected && onUpdatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
-        onPort={(port) => selected && onUpdatePlaced(selected.id, { port })}
+        onSelect={selectPart}
+        onRename={(label) => selected && updatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
+        onPort={(port) => selected && updatePlaced(selected.id, { port })}
         onRole={(role: MotorRole | '') =>
-          selected && onUpdatePlaced(selected.id, { role: role === '' ? undefined : role })
+          selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })
         }
-        onRotate={() => selected && onRotatePlaced(selected.id)}
-        onDelete={() => selected && onDeletePlaced(selected.id)}
+        onRotate={() => selected && rotatePlaced(selected.id)}
+        onDelete={() => selected && deletePlaced(selected.id)}
       />
+      {ghost && ghostPart && (
+        <div
+          className="drag-ghost"
+          style={{
+            left: ghost.x - ghost.offsetX + (ghost.w * CELL) / 2,
+            top: ghost.y - ghost.offsetY + (ghost.h * CELL) / 2,
+            transform: 'translate(-50%, -50%)',
+            width: ghost.w * CELL - 4,
+            height: ghost.h * CELL - 4,
+          }}
+        >
+          {ghostPart.short}
+        </div>
+      )}
     </main>
   );
 }

@@ -1,4 +1,4 @@
-export type AppView = 'builder' | 'photo' | 'ai' | 'programs' | 'robots';
+import type { AppView } from '../types';
 
 interface Props {
   robotName: string;

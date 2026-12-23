@@ -1,3 +1,5 @@
+import { useEffect } from 'react';
+
 interface Props {
   robotName: string;
   url: string;
@@ -6,6 +8,14 @@ interface Props {
 }
 
 export function ShareDialog({ robotName, url, onCopy, onClose }: Props) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+
   return (
     <div className="modal-backdrop" role="presentation" onClick={onClose}>
       <div

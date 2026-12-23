@@ -1,0 +1,171 @@
+import { useState } from 'react';
+import { getPart, maxPorts, nearestFree, nextFreePort, nextRotation } from '../parts';
+import { newId } from '../storage';
+import type { PlacedPart, Robot, Rotation } from '../types';
+import type { SimFrame } from '../simulator';
+import type { ChangeOptions } from '../history';
+import type { BuilderApi, BuilderView } from './types';
+import { useDryRun } from './useDryRun';
+import { usePartDrag } from './usePartDrag';
+import { useBuilderShortcuts } from './useBuilderShortcuts';
+
+interface Options {
+  robot: Robot;
+  robotRef: { current: Robot };
+  changeCurrent: (fn: (r: Robot) => Robot, opts?: ChangeOptions) => void;
+  undoStep: () => Robot | null;
+  redoStep: () => Robot | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  showToast: (text: string) => void;
+  shortcutsEnabled: boolean;
+}
+
+export interface UseBuilderResult extends BuilderApi {
+  /** Start a dry run with frames from parseProgramPlan and buildTimeline. */
+  startDryRun: (frames: SimFrame[]) => void;
+}
+
+/** Owns builder view, selection, part actions, drag and drop, shortcuts, and dry-run playback. */
+export function useBuilder({
+  robot,
+  robotRef,
+  changeCurrent,
+  undoStep,
+  redoStep,
+  canUndo,
+  canRedo,
+  showToast,
+  shortcutsEnabled,
+}: Options): UseBuilderResult {
+  const [view, setView] = useState<BuilderView>('2d');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const dryRun = useDryRun();
+
+  function selectPart(id: string | null) {
+    setSelectedId(id);
+  }
+
+  // ----- Builder actions -----
+
+  function addPlaced(partId: string, x: number, y: number, rotation: Rotation): string | null {
+    const part = getPart(partId);
+    if (!part) return null;
+    const current = robotRef.current;
+    if (!nearestFree(current.parts, partId, rotation, x, y)) {
+      showToast('No free space there. Try a nearby spot.');
+      return null;
+    }
+    const id = newId();
+    changeCurrent((r) => {
+      const sameCount = r.parts.filter((p) => p.partId === partId).length;
+      const placed: PlacedPart = {
+        id,
+        partId,
+        x,
+        y,
+        rotation,
+        label: sameCount === 0 ? part.name : `${part.name} ${sameCount + 1}`,
+        port: part.port ? nextFreePort(r.parts, undefined, maxPorts(part)) : '',
+      };
+      return { ...r, parts: [...r.parts, placed] };
+    });
+    setSelectedId(id);
+    return id;
+  }
+
+  function movePlaced(instanceId: string, x: number, y: number) {
+    changeCurrent((r) => ({
+      ...r,
+      parts: r.parts.map((p) => (p.id === instanceId ? { ...p, x, y } : p)),
+    }));
+  }
+
+  function updatePlaced(instanceId: string, patch: Partial<PlacedPart>, opts?: ChangeOptions) {
+    changeCurrent(
+      (r) => ({
+        ...r,
+        parts: r.parts.map((p) => (p.id === instanceId ? { ...p, ...patch } : p)),
+      }),
+      opts,
+    );
+  }
+
+  function rotatePlaced(instanceId: string) {
+    const current = robotRef.current;
+    const p = current.parts.find((q) => q.id === instanceId);
+    if (!p) return;
+    const next = nextRotation(p.rotation);
+    const pos = nearestFree(current.parts, p.partId, next, p.x, p.y, p.id);
+    if (!pos) {
+      showToast('No free space to turn this part.');
+      return;
+    }
+    changeCurrent((r) => ({
+      ...r,
+      parts: r.parts.map((q) => (q.id === instanceId ? { ...q, rotation: next, x: pos.x, y: pos.y } : q)),
+    }));
+  }
+
+  function deletePlaced(instanceId: string) {
+    changeCurrent((r) => ({ ...r, parts: r.parts.filter((p) => p.id !== instanceId) }));
+    setSelectedId((cur) => (cur === instanceId ? null : cur));
+  }
+
+  const drag = usePartDrag({ robotRef, addPlaced, movePlaced, selectPart, showToast });
+
+  function undo() {
+    const restored = undoStep();
+    if (!restored) return;
+    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
+    dryRun.close();
+  }
+
+  function redo() {
+    const restored = redoStep();
+    if (!restored) return;
+    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
+    dryRun.close();
+  }
+
+  useBuilderShortcuts({
+    enabled: shortcutsEnabled,
+    robotRef,
+    selectedId,
+    selectPart,
+    undo,
+    redo,
+    deletePlaced,
+    rotatePlaced,
+    movePlaced,
+    showToast,
+  });
+
+  return {
+    robot,
+    selectedId,
+    selectPart,
+    gridRef: drag.gridRef,
+    view,
+    setView,
+    canUndo,
+    canRedo,
+    undo,
+    redo,
+    ghost: drag.ghost,
+    ghostPart: drag.ghostPart,
+    dryRunBar: dryRun.bar,
+    marker: dryRun.marker,
+    toggleDryRunPlay: dryRun.togglePlay,
+    restartDryRun: dryRun.restart,
+    closeDryRun: dryRun.close,
+    startNewDrag: drag.startNewDrag,
+    placeFromLibrary: drag.placeFromLibrary,
+    startMoveDrag: drag.startMoveDrag,
+    movePlaced,
+    updatePlaced,
+    rotatePlaced,
+    deletePlaced,
+    startDryRun: dryRun.start,
+  };
+}

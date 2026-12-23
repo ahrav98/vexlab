@@ -20,6 +20,13 @@ export interface RobotHistory {
   future: HistoryEntry[];
 }
 
+export interface ChangeOptions {
+  /** Typing changes with the same key in a short time undo as one step. */
+  mergeKey?: string;
+  /** Set false for changes that should not be in Undo (saved programs, chats). */
+  history?: boolean;
+}
+
 export function createHistory(): RobotHistory {
   return { past: [], future: [] };
 }
