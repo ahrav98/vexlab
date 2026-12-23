@@ -215,6 +215,111 @@ test('buildTimeline length is steps plus one and all values are finite', () => {
   }
 });
 
+test('buildTimeline keeps default timings when hardware is omitted or default', () => {
+  const plan: PlanStep[] = [
+    { kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.' },
+    { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' },
+    { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' },
+    { kind: 'wait', seconds: 1, label: 'Wait 1 s' },
+  ];
+  const base = buildTimeline(plan);
+  assert.deepEqual(buildTimeline(plan, { platform: 'v5' }), base);
+  assert.deepEqual(buildTimeline(plan, { hardware: {}, platform: 'v5' }), base);
+  assert.deepEqual(buildTimeline(plan, { platform: 'iq' }), base);
+  // IQ motors ignore the V5 cartridge setting and use IQ default timings.
+  assert.deepEqual(buildTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'iq' }), base);
+  assert.equal(base[1].duration, 740);
+  assert.equal(base[2].duration, 810);
+  assert.equal(base[3].duration, 700);
+  assert.equal(base[4].duration, 1000);
+});
+
+test('buildTimeline uses cartridge, wheel size, gear ratio, and track width for drive and turn times', () => {
+  const plan: PlanStep[] = [
+    { kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.' },
+    { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' },
+    { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' },
+    { kind: 'wait', seconds: 1, label: 'Wait 1 s' },
+  ];
+  const base = buildTimeline(plan);
+
+  const fast = buildTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'v5' });
+  assert.equal(fast[1].duration, 250, 'fast steps stop at the 250 ms floor');
+  assert.equal(fast[2].duration, 270);
+  assert.ok(fast[1].duration < base[1].duration);
+
+  const slow = buildTimeline(plan, { hardware: { cartridge: 'red' }, platform: 'v5' });
+  assert.equal(slow[1].duration, 1480);
+  assert.equal(slow[2].duration, 1620);
+
+  const bigWheel = buildTimeline(plan, { hardware: { wheelSize: 638.38 }, platform: 'v5' });
+  assert.equal(bigWheel[1].duration, 370);
+  assert.equal(bigWheel[2].duration, 405);
+
+  const geared = buildTimeline(plan, { hardware: { gearRatio: 2 }, platform: 'v5' });
+  assert.equal(geared[1].duration, 1480);
+  assert.equal(geared[2].duration, 1620);
+
+  const wideTrack = buildTimeline(plan, { hardware: { trackWidth: 590 }, platform: 'v5' });
+  assert.equal(wideTrack[1].duration, 740);
+  assert.equal(wideTrack[2].duration, 1620);
+
+  const combined = buildTimeline(
+    plan,
+    { hardware: { wheelSize: 159.595, trackWidth: 590 }, platform: 'v5' },
+  );
+  assert.equal(combined[1].duration, 1480);
+  assert.equal(combined[2].duration, 3000, 'slow steps stop at the 3000 ms ceiling');
+
+  // Arm/intake motor steps follow the V5 cartridge, but not the drive geometry.
+  assert.equal(fast[3].duration, 250, 'blue motor steps stop at the 250 ms floor');
+  assert.equal(slow[3].duration, 1400, 'red motor steps take twice the default time');
+  for (const frames of [bigWheel, geared, wideTrack, combined]) {
+    assert.equal(frames[3].duration, 700);
+  }
+  // Wait step times do not depend on the drive hardware.
+  for (const frames of [fast, slow, bigWheel, geared, wideTrack, combined]) {
+    assert.equal(frames[4].duration, 1000);
+  }
+});
+
+test('buildTimeline motor steps use the V5 cartridge and ignore it on IQ', () => {
+  const plan: PlanStep[] = [
+    { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' },
+    { kind: 'motor', name: 'intake_motor', direction: 'forward', degrees: 720, label: 'Intake collects (720°)' },
+  ];
+  const base = buildTimeline(plan);
+  assert.equal(base[1].duration, 700);
+  assert.equal(base[2].duration, 700);
+
+  const blue = buildTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'v5' });
+  assert.equal(blue[1].duration, 250);
+  assert.equal(blue[2].duration, 250);
+
+  const red = buildTimeline(plan, { hardware: { cartridge: 'red' }, platform: 'v5' });
+  assert.equal(red[1].duration, 1400);
+  assert.equal(red[2].duration, 1400);
+
+  const redBigWheel = buildTimeline(
+    plan,
+    { hardware: { cartridge: 'red', wheelSize: 638.38, gearRatio: 2, trackWidth: 590 }, platform: 'v5' },
+  );
+  assert.deepEqual(redBigWheel, red, 'only the cartridge changes motor step times');
+
+  const iqBlue = buildTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'iq' });
+  assert.deepEqual(iqBlue, base, 'IQ motors ignore the V5 cartridge setting');
+});
+
+test('buildTimeline heading steps also use the hardware turn time', () => {
+  const plan: PlanStep[] = [{ kind: 'heading', degrees: 90, label: 'Turn to heading 90°' }];
+  const base = buildTimeline(plan);
+  assert.equal(base[1].duration, 810);
+  const fast = buildTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'v5' });
+  assert.equal(fast[1].duration, 270);
+  const wide = buildTimeline(plan, { hardware: { trackWidth: 590 }, platform: 'v5' });
+  assert.equal(wide[1].duration, 1620);
+});
+
 test('parseProgramPlan caps steps when commands share one line with semicolons', () => {
   const many = Array.from({ length: 60 }, () => 'drivetrain.drive_for(FORWARD, 6, INCHES)').join('; ');
   assert.equal(parseProgramPlan(many).length, 40);

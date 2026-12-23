@@ -462,6 +462,112 @@ test('IQ robot data helpers stay self-consistent', () => {
   assert.equal(iqRobotParts(true).length, 7);
 });
 
+test('V5 hardware settings set cartridge, reversed motors, and drivetrain values', () => {
+  const robot = v5ArmRobot();
+  robot.hardware = {
+    wheelSize: 259.33,
+    trackWidth: 250,
+    gearRatio: 1.5,
+    cartridge: 'blue',
+    reverseLeft: true,
+    reverseRight: false,
+    reverseArm: true,
+    reverseIntake: true,
+  };
+  const res = localGenerateCode(robot, 'drive forward 24 inches');
+  const lines = res.code.split('\n');
+  const lineFor = (name: string) => lines.find((line) => line.startsWith(`${name} = `));
+  assert.equal(lines.filter((line) => line.startsWith('left_motor = Motor(')).length, 1);
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, GearSetting\.RATIO_6_1, True\)  # left side is reversed/);
+  assert.equal(lineFor('right_motor'), 'right_motor = Motor(Ports.PORT2, GearSetting.RATIO_6_1, False)');
+  assert.match(res.code, /arm_motor = Motor\(Ports\.PORT3, GearSetting\.RATIO_6_1, True\)  # arm motor is reversed/);
+  assert.match(res.code, /intake_motor = Motor\(Ports\.PORT4, GearSetting\.RATIO_6_1, True\)  # intake motor is reversed/);
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 259\.33, 250, 40, MM, 1\.5\)/);
+  assert.match(res.explanation, /wheel size 259\.33 mm around, track width 250 mm, gear ratio 1\.5, 6:1 blue motor cartridge/);
+  assert.match(res.explanation, /reversed motors: left drive, arm, intake\./);
+});
+
+test('V5 red cartridge and custom drive values appear in default drive code', () => {
+  const robot = v5Drive();
+  robot.hardware = { cartridge: 'red', wheelSize: 400, trackWidth: 310, gearRatio: 2.5, reverseLeft: false, reverseRight: true };
+  const res = localGenerateCode(robot, 'drive forward 12 inches');
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, GearSetting\.RATIO_36_1, False\)/);
+  assert.match(res.code, /right_motor = Motor\(Ports\.PORT2, GearSetting\.RATIO_36_1, True\)  # right side is reversed/);
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 400, 310, 40, MM, 2\.5\)/);
+  // Defaults stay exact when hardware is not set.
+  const defaultValue = localGenerateCode(v5Drive(), 'drive forward 12 inches');
+  assert.match(defaultValue.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 319\.19, 295, 40, MM, 1\)/);
+});
+
+test('IQ hardware settings change the drivetrain and reversed motors but keep 1.0 motors', () => {
+  const robot = iqRobot();
+  robot.hardware = {
+    wheelSize: 250,
+    trackWidth: 180,
+    gearRatio: 0.5,
+    cartridge: 'blue',
+    reverseLeft: true,
+    reverseRight: false,
+  };
+  const res = localGenerateCode(robot, 'drive forward 12 inches');
+  const lines = res.code.split('\n');
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, 1\.0, True\)  # left side is reversed/);
+  assert.equal(
+    lines.find((line) => line.startsWith('right_motor = ')),
+    'right_motor = Motor(Ports.PORT2, 1.0, False)',
+  );
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 250, 180, 76, MM, 0\.5\)/);
+  assert.ok(!res.code.includes('GearSetting'), 'IQ code must not use V5 gear settings');
+  assert.match(res.explanation, /IQ Smart Motor gear setting/);
+});
+
+test('duplicate right roles reverse only the motor used by the drivetrain', () => {
+  const robot = mkRobot('Dupe right roles', [
+    mkPart('v5-brain', { id: 'brain', label: 'Brain' }),
+    mkPart('v5-battery', { id: 'battery', label: 'Battery' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left motor', role: 'left', x: 1, y: 4 }),
+    mkPart('v5-motor', { id: 'r1', port: '2', label: 'Right A', role: 'right', x: 3, y: 4 }),
+    mkPart('v5-motor', { id: 'r2', port: '3', label: 'Right B', role: 'right', x: 5, y: 4 }),
+  ]);
+  const res = localGenerateCode(robot, 'drive forward 12 inches');
+  const lines = res.code.split('\n');
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, GearSetting\.RATIO_18_1, False\)/);
+  assert.match(res.code, /right_a = Motor\(Ports\.PORT2, GearSetting\.RATIO_18_1, True\)  # right side is reversed/);
+  assert.equal(
+    lines.find((line) => line.startsWith('right_b = ')),
+    'right_b = Motor(Ports.PORT3, GearSetting.RATIO_18_1, False)',
+    'a second motor with the same role must not get the reversed flag or comment',
+  );
+});
+
+test('single motor uses its role hardware reverse flag', () => {
+  const robot = oneMotorRobot();
+  robot.parts.find((p) => p.id === 'motor-a')!.role = 'left';
+  robot.hardware = { reverseLeft: true };
+  const res = localGenerateCode(robot, 'drive forward 12 inches');
+  assert.match(res.code, /^motor_a = Motor\(Ports\.PORT1, GearSetting\.RATIO_18_1, True\)  # left side is reversed$/m);
+
+  robot.hardware = { reverseLeft: false };
+  const forward = localGenerateCode(robot, 'drive forward 12 inches');
+  assert.match(forward.code, /^motor_a = Motor\(Ports\.PORT1, GearSetting\.RATIO_18_1, False\)$/m);
+});
+
+test('robotContext includes the Hardware line with defaults and custom values', () => {
+  const old = robotContext(v5Drive());
+  assert.match(
+    old,
+    /Hardware: wheel size 319\.19 mm around, track width 295 mm, gear ratio 1, 18:1 green motor cartridge, reversed motors: right drive\./,
+  );
+
+  const robot = v5Drive();
+  robot.hardware = { wheelSize: 259.33, trackWidth: 250, gearRatio: 1.5, cartridge: 'blue', reverseLeft: true, reverseRight: false };
+  const ctx = robotContext(robot);
+  assert.match(
+    ctx,
+    /Hardware: wheel size 259\.33 mm around, track width 250 mm, gear ratio 1\.5, 6:1 blue motor cartridge, reversed motors: left drive\./,
+  );
+});
+
 test('"stop the arm" and "stop the intake" stop the motors instead of spinning them', () => {
   const arm = localGenerateCode(v5ArmRobot(), 'stop the arm');
   assert.match(arm.code, /arm_motor\.stop\(\)/);

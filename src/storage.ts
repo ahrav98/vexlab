@@ -1,4 +1,5 @@
 import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform } from './parts';
+import { cleanHardware } from './hardware';
 import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
 import type { PlacedPart } from './types';
 
@@ -121,11 +122,13 @@ export function normalizeRobot(value: unknown): Robot | null {
   }
   const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : now;
   const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : createdAt;
+  const hardware = cleanHardware(r.hardware);
 
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
     name,
     parts,
+    ...(hardware ? { hardware } : {}),
     createdAt,
     updatedAt,
     programs,
@@ -149,6 +152,7 @@ export function cloneRobot(robot: Robot): Robot {
   return {
     ...robot,
     parts: robot.parts.map((p) => ({ ...p })),
+    ...(robot.hardware ? { hardware: { ...robot.hardware } } : {}),
     programs: (robot.programs || []).map((p) => ({ ...p })),
   };
 }

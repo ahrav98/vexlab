@@ -1,4 +1,6 @@
 import { COLS, ROWS } from './parts';
+import { dryRunScales, resolveHardware, scaleDuration } from './hardware';
+import type { HardwareOptions } from './hardware';
 
 /** One motion step found in generated code. */
 export type PlanStep =
@@ -154,9 +156,15 @@ export function parseProgramPlan(code: string): PlanStep[] {
   return steps;
 }
 
-/** Turn parsed steps into screen positions. The first frame is the start position. */
-export function buildTimeline(plan: PlanStep[]): SimFrame[] {
+/**
+ * Turn parsed steps into screen positions. The first frame is the start position.
+ * Hardware options scale the step times: faster robots animate faster, slower robots animate slower.
+ */
+export function buildTimeline(plan: PlanStep[], options?: HardwareOptions): SimFrame[] {
   if (plan.length === 0) return [];
+  const platform = options?.platform ?? 'v5';
+  const hardware = resolveHardware(options?.hardware, platform);
+  const scales = dryRunScales(hardware, platform);
   let x = SIM_START_X;
   let y = SIM_START_Y;
   let heading = 0;
@@ -176,19 +184,20 @@ export function buildTimeline(plan: PlanStep[]): SimFrame[] {
       if (Math.abs(cx - nx) > 0.02 || Math.abs(cy - ny) > 0.02) label += ' (at the grid edge)';
       x = cx;
       y = cy;
-      duration = Math.round(clamp(500 + cells * 120, 500, 1500));
+      duration = scaleDuration(clamp(500 + cells * 120, 500, 1500), scales.drive);
     } else if (step.kind === 'turn') {
       const sign = step.direction === 'left' ? -1 : 1;
       heading += sign * step.degrees;
-      duration = Math.round(clamp(450 + step.degrees * 4, 450, 1300));
+      duration = scaleDuration(clamp(450 + step.degrees * 4, 450, 1300), scales.turn);
     } else if (step.kind === 'heading') {
       const current = ((heading % 360) + 360) % 360;
       let delta = ((step.degrees - current + 540) % 360) - 180;
       if (delta === -180) delta = 180;
       heading += delta;
-      duration = Math.round(clamp(450 + Math.abs(delta) * 4, 450, 1300));
+      duration = scaleDuration(clamp(450 + Math.abs(delta) * 4, 450, 1300), scales.turn);
     } else if (step.kind === 'motor') {
-      duration = 700;
+      // Arm and intake steps follow the V5 cartridge speed. Drive geometry does not apply.
+      duration = scaleDuration(700, scales.motor);
     } else {
       duration = Math.round(clamp(step.seconds * 1000, 350, 1600));
     }

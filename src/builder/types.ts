@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { ChangeOptions } from '../history';
-import type { Part, PlacedPart, Robot, Rotation } from '../types';
+import type { Part, PlacedPart, Robot, RobotHardware, Rotation } from '../types';
 
 export type BuilderView = '2d' | '3d';
 
@@ -37,6 +37,8 @@ export interface DryRunBarInfo {
   steps: number;
   playing: boolean;
   atEnd: boolean;
+  /** Hardware and preview scale note shown in the bar. */
+  note?: string;
 }
 
 export interface SimMarker {
@@ -72,6 +74,8 @@ export interface BuilderApi {
   updatePlaced: (instanceId: string, patch: Partial<PlacedPart>, opts?: ChangeOptions) => void;
   rotatePlaced: (instanceId: string) => void;
   deletePlaced: (instanceId: string) => void;
+  /** Merge a patch into the robot's hardware settings. mergeKey groups fast edits into one Undo step. */
+  updateHardware: (patch: Partial<RobotHardware>, mergeKey?: string) => void;
 }
 
 /** Builder data plus the template action that also changes the app view. */

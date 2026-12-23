@@ -4,6 +4,25 @@ export type Rotation = 0 | 90 | 180 | 270;
 
 export type Platform = 'v5' | 'iq';
 
+export type MotorCartridge = 'green' | 'blue' | 'red';
+
+/** Per-robot drive hardware settings. A missing field uses the platform default. */
+export interface RobotHardware {
+  /** Driven wheel circumference in millimeters (distance one wheel turn rolls). */
+  wheelSize: number;
+  /** External drivetrain gear ratio: motor turns for one wheel turn. 1 = direct drive. */
+  gearRatio: number;
+  /** V5 Smart Motor cartridge. IQ motors use their own gear setting. */
+  cartridge: MotorCartridge;
+  /** Distance between the centers of the left and right wheels, in millimeters. */
+  trackWidth: number;
+  /** Set the reversed flag in the Motor(...) line for this motor role. */
+  reverseLeft: boolean;
+  reverseRight: boolean;
+  reverseArm: boolean;
+  reverseIntake: boolean;
+}
+
 export type AppView = 'builder' | 'photo' | 'ai' | 'programs' | 'robots';
 
 /** The job of a motor on the robot. An empty role means auto (port order). */
@@ -52,6 +71,8 @@ export interface Robot {
   id: string;
   name: string;
   parts: PlacedPart[];
+  /** Hardware settings. Missing fields use the platform defaults (safe for old robots). */
+  hardware?: Partial<RobotHardware>;
   createdAt: number;
   updatedAt: number;
   programs: SavedProgram[];

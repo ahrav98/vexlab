@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import { getPart, maxPorts, nearestFree, nextFreePort, nextRotation } from '../parts';
 import { newId } from '../storage';
-import type { PlacedPart, Robot, Rotation } from '../types';
+import { compactHardware, resolveHardware } from '../hardware';
+import { robotPlatform } from '../codegen';
+import type { PlacedPart, Robot, RobotHardware, Rotation } from '../types';
 import type { SimFrame } from '../simulator';
 import type { ChangeOptions } from '../history';
 import type { BuilderApi, BuilderView } from './types';
@@ -23,7 +25,7 @@ interface Options {
 
 export interface UseBuilderResult extends BuilderApi {
   /** Start a dry run with frames from parseProgramPlan and buildTimeline. */
-  startDryRun: (frames: SimFrame[]) => void;
+  startDryRun: (frames: SimFrame[], note?: string) => void;
 }
 
 /** Owns builder view, selection, part actions, drag and drop, shortcuts, and dry-run playback. */
@@ -112,6 +114,17 @@ export function useBuilder({
     setSelectedId((cur) => (cur === instanceId ? null : cur));
   }
 
+  function updateHardware(patch: Partial<RobotHardware>, mergeKey?: string) {
+    changeCurrent(
+      (r) => {
+        const platform = robotPlatform(r);
+        const merged = { ...resolveHardware(r.hardware, platform), ...patch };
+        return { ...r, hardware: compactHardware(merged, platform) };
+      },
+      { mergeKey: mergeKey ?? 'hardware' },
+    );
+  }
+
   const drag = usePartDrag({ robotRef, addPlaced, movePlaced, selectPart, showToast });
 
   function undo() {
@@ -166,6 +179,7 @@ export function useBuilder({
     updatePlaced,
     rotatePlaced,
     deletePlaced,
+    updateHardware,
     startDryRun: dryRun.start,
   };
 }

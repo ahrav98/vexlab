@@ -1,7 +1,8 @@
-import type { MotorRole, PlacedPart, Robot } from '../types';
+import type { MotorRole, PlacedPart, Robot, RobotHardware } from '../types';
 import { CATEGORY_META, getPart, maxPorts, robotCounts } from '../parts';
 import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
 import { RobotCheck } from './RobotCheck';
+import { HardwareSettings } from './HardwareSettings';
 
 interface Props {
   robot: Robot;
@@ -12,9 +13,10 @@ interface Props {
   onRole: (role: MotorRole | '') => void;
   onRotate: () => void;
   onDelete: () => void;
+  onHardware: (patch: Partial<RobotHardware>, mergeKey?: string) => void;
 }
 
-export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole, onRotate, onDelete }: Props) {
+export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole, onRotate, onDelete, onHardware }: Props) {
   const part = selected ? getPart(selected.partId) : undefined;
 
   if (selected && part) {
@@ -136,6 +138,8 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
       </div>
 
       <RobotCheck robot={robot} onSelect={onSelect} />
+
+      <HardwareSettings robot={robot} onHardware={(patch, mergeKey) => onHardware(patch, mergeKey)} />
 
       {placed.length === 0 ? (
         <p className="empty-note">No parts yet. Your placed parts will show up here as a list.</p>

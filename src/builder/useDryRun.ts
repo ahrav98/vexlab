@@ -6,6 +6,7 @@ interface DryRunState {
   frames: SimFrame[];
   index: number;
   playing: boolean;
+  note?: string;
 }
 
 /** Owns the dry-run playback state and timer. */
@@ -30,8 +31,8 @@ export function useDryRun() {
     return () => window.clearTimeout(id);
   }, [dryRun]);
 
-  function start(frames: SimFrame[]) {
-    setDryRun({ frames, index: 0, playing: true });
+  function start(frames: SimFrame[], note?: string) {
+    setDryRun({ frames, index: 0, playing: true, ...(note ? { note } : {}) });
   }
 
   function close() {
@@ -55,6 +56,7 @@ export function useDryRun() {
           steps: dryRun.frames.length - 1,
           playing: dryRun.playing,
           atEnd: dryRun.index >= dryRun.frames.length - 1,
+          ...(dryRun.note ? { note: dryRun.note } : {}),
         }
       : null;
   const marker: SimMarker | null =

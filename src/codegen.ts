@@ -1,4 +1,11 @@
 import { getPart, partPlatform } from './parts';
+import {
+  driveGeometryArgs,
+  hardwareSummary,
+  motorGearArg,
+  resolveHardware,
+  reversedComment,
+} from './hardware';
 import { motorRoleLabel, portNumber, resolveMotorRoles } from './robotCheck';
 import type { MotorRole, Platform, PlacedPart, Robot } from './types';
 
@@ -22,10 +29,12 @@ export function platformName(p: Platform): string {
 /** Plain-text robot description for AI prompts and the context panel. */
 export function robotContext(robot: Robot): string {
   const platform = robotPlatform(robot);
+  const hardware = resolveHardware(robot.hardware, platform);
   const assignments = new Map(resolveMotorRoles(robot).map((a) => [a.placed.id, a]));
   const lines: string[] = [];
   lines.push(`Robot name: ${robot.name || 'Untitled Robot'}`);
   lines.push(`Target platform: ${platformName(platform)}`);
+  lines.push(`Hardware: ${hardwareSummary(hardware, platform)}`);
   if (robot.parts.length === 0) {
     lines.push('Parts on grid: none yet.');
     return lines.join('\n');
@@ -134,6 +143,8 @@ function oneLine(text: string): string {
 export function localGenerateCode(robot: Robot, request: string, options?: LocalCodeOptions): LocalCodeResult {
   const platform = robotPlatform(robot);
   const v5 = platform === 'v5';
+  const hardware = resolveHardware(robot.hardware, platform);
+  const driveValues = driveGeometryArgs(hardware, platform);
   const entries: Entry[] = robot.parts
     .map((placed) => ({ placed, part: getPart(placed.partId) }))
     .filter((x): x is Entry => Boolean(x.part));
@@ -175,10 +186,9 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
     const n = portNumber(port);
     return `Ports.PORT${n || 1}`;
   };
+  const gearArg = motorGearArg(hardware, platform);
   const motorCtor = (port: string, reverse: boolean): string =>
-    v5
-      ? `Motor(${portRef(port)}, GearSetting.RATIO_18_1, ${reverse ? 'True' : 'False'})`
-      : `Motor(${portRef(port)}, 1.0, ${reverse ? 'True' : 'False'})`;
+    `Motor(${portRef(port)}, ${gearArg}, ${reverse ? 'True' : 'False'})`;
 
   const used = new Set<string>(RESERVED);
   const motorNames: string[] = motors.map((e, i) => snake(e.placed.label, `motor_${i + 1}`, used));
@@ -229,8 +239,20 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
 
   motors.forEach((e) => {
     const name = motorNameById.get(e.placed.id) || snake('motor', 'motor', used);
-    const reversed = hasDrive && rightEntry?.placed.id === e.placed.id;
-    lines.push(`${name} = ${motorCtor(e.placed.port, reversed)}${reversed ? '  # right side is reversed' : ''}`);
+    const role = assignments.find((a) => a.placed.id === e.placed.id)?.role;
+    // Reverse only the motor that the generator uses for each role (for example the first of duplicate roles).
+    const id = e.placed.id;
+    const reversed =
+      role === 'left'
+        ? leftEntry?.placed.id === id && hardware.reverseLeft
+        : role === 'right'
+          ? rightEntry?.placed.id === id && hardware.reverseRight
+          : role === 'arm'
+            ? armEntry?.placed.id === id && hardware.reverseArm
+            : role === 'intake'
+              ? intakeEntry?.placed.id === id && hardware.reverseIntake
+              : false;
+    lines.push(`${name} = ${motorCtor(e.placed.port, reversed)}${reversedComment(role, reversed)}`);
   });
   if (gyro) {
     lines.push(v5 ? `gyro = Inertial(${portRef(gyro.placed.port)})` : `gyro = Gyro(${portRef(gyro.placed.port)})`);
@@ -241,19 +263,11 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   if (bumpName) notes.push('VEXcode V5: plug the Bumper Switch into 3-wire port A (or change brain.three_wire_port.a in the code).');
 
   if (hasDrive) {
-    if (gyro) {
-      lines.push(
-        v5
-          ? `drivetrain = SmartDrive(${leftName}, ${rightName}, gyro, 319.19, 295, 40, MM, 1)`
-          : `drivetrain = SmartDrive(${leftName}, ${rightName}, gyro, 200, 173, 76, MM, 1)`,
-      );
-    } else {
-      lines.push(
-        v5
-          ? `drivetrain = DriveTrain(${leftName}, ${rightName}, 319.19, 295, 40, MM, 1)`
-          : `drivetrain = DriveTrain(${leftName}, ${rightName}, 200, 173, 76, MM, 1)`,
-      );
-    }
+    lines.push(
+      gyro
+        ? `drivetrain = SmartDrive(${leftName}, ${rightName}, gyro, ${driveValues})`
+        : `drivetrain = DriveTrain(${leftName}, ${rightName}, ${driveValues})`,
+    );
   }
 
   const unusedMotors = assignments.filter((a) => a.role === 'unused');
@@ -648,6 +662,7 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   explanation.push(`**Target:** ${platformName(platform)}`);
   const robotParts = entries.length === 0 ? 'none' : `${entries.length} part(s)`;
   explanation.push(`**Robot:** ${robot.name || 'Untitled Robot'} (${robotParts})`);
+  explanation.push(`**Hardware:** ${hardwareSummary(hardware, platform)}`);
   explanation.push(`**How it works**\n${steps.map((s) => `- ${s.desc}`).join('\n')}`);
   if (match) {
     explanation.push(

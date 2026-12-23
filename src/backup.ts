@@ -93,6 +93,7 @@ export function encodeShareRobot(robot: Robot): string {
         port: p.port,
         ...(p.role ? { role: p.role } : {}),
       })),
+      ...(robot.hardware ? { hardware: robot.hardware } : {}),
     },
   };
   return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));

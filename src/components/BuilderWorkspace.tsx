@@ -1,4 +1,4 @@
-import type { MotorRole } from '../types';
+import type { MotorRole, RobotHardware } from '../types';
 import { CELL } from '../parts';
 import { TEMPLATES } from '../templates';
 import { useBuilderContext } from '../builder/BuilderContext';
@@ -35,6 +35,7 @@ export function BuilderWorkspace() {
     updatePlaced,
     rotatePlaced,
     deletePlaced,
+    updateHardware,
     applyTemplate,
   } = useBuilderContext();
   const selected = robot.parts.find((p) => p.id === selectedId) ?? null;
@@ -93,6 +94,7 @@ export function BuilderWorkspace() {
             steps={dryRunBar.steps}
             playing={dryRunBar.playing}
             atEnd={dryRunBar.atEnd}
+            note={dryRunBar.note}
             onTogglePlay={toggleDryRunPlay}
             onRestart={restartDryRun}
             onClose={closeDryRun}
@@ -131,6 +133,7 @@ export function BuilderWorkspace() {
         }
         onRotate={() => selected && rotatePlaced(selected.id)}
         onDelete={() => selected && deletePlaced(selected.id)}
+        onHardware={(patch: Partial<RobotHardware>, mergeKey?: string) => updateHardware(patch, mergeKey)}
       />
       {ghost && ghostPart && (
         <div

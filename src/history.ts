@@ -37,6 +37,7 @@ export function snapshotRobot(robot: Robot): RobotSnapshot {
     id: robot.id,
     name: robot.name,
     parts: robot.parts.map((p) => ({ ...p })),
+    ...(robot.hardware ? { hardware: { ...robot.hardware } } : {}),
     createdAt: robot.createdAt,
     updatedAt: robot.updatedAt,
   };
@@ -47,6 +48,7 @@ export function applySnapshot(current: Robot, snapshot: RobotSnapshot, now = Dat
   return {
     ...snapshot,
     parts: snapshot.parts.map((p) => ({ ...p })),
+    ...(snapshot.hardware ? { hardware: { ...snapshot.hardware } } : {}),
     programs: (current.programs || []).map((p) => ({ ...p })),
     updatedAt: now,
   };

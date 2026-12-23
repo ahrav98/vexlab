@@ -8,6 +8,7 @@ import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import { buildBackup, buildShareLink, downloadText, parseBackup, parseShareHash } from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
+import { hardwareNote, resolveHardware } from './hardware';
 import { cleanChatList, copyText } from './clipboard';
 import type { ChatMsg } from './clipboard';
 import { placeScannedParts } from './photoBuild';
@@ -118,8 +119,11 @@ export function useRobotCommands({
   }
 
   function previewCode(code: string) {
+    const current = robotRef.current;
+    const platform = robotPlatform(current);
+    const hardware = resolveHardware(current.hardware, platform);
     const plan = parseProgramPlan(code);
-    const frames = buildTimeline(plan);
+    const frames = buildTimeline(plan, { hardware: current.hardware, platform });
     if (frames.length === 0) {
       showToast('No fixed drive, turn, or motor steps to dry run. Sensor loops and joystick code are not simulated.');
       return;
@@ -127,7 +131,7 @@ export function useRobotCommands({
     setShareUrl(null);
     builder.setView('2d');
     setView('builder');
-    builder.startDryRun(frames);
+    builder.startDryRun(frames, `${hardwareNote(hardware, platform)} · 6 in. per cell`);
   }
 
   // ----- Photo scan -> grid -----
