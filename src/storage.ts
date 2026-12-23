@@ -1,4 +1,4 @@
-import { COLS, ROWS, PORT_COUNT, dims, getPart, nearestFree, partPlatform } from './parts';
+import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform } from './parts';
 import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
 import type { PlacedPart } from './types';
 
@@ -45,7 +45,7 @@ function normalizePart(raw: unknown): PlacedPart | null {
   if (part.port) {
     const portText = typeof r.port === 'string' ? r.port.trim() : typeof r.port === 'number' ? String(r.port) : '';
     const n = parseInt(portText, 10);
-    port = Number.isInteger(n) && n >= 1 && n <= PORT_COUNT && String(n) === portText ? String(n) : '';
+    port = Number.isInteger(n) && n >= 1 && n <= maxPorts(part) && String(n) === portText ? String(n) : '';
   }
   const role = part.category === 'motor' && typeof r.role === 'string' && ROLES.includes(r.role as MotorRole) ? (r.role as MotorRole) : undefined;
 
@@ -110,9 +110,15 @@ export function normalizeRobot(value: unknown): Robot | null {
   const name = typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 40) : 'Untitled Robot';
   const platform = guessPlatform(parts);
   const programsRaw = Array.isArray(r.programs) ? r.programs.slice(0, 30) : [];
-  const programs = programsRaw
-    .map((p) => normalizeProgram(p, platform))
-    .filter((p): p is SavedProgram => Boolean(p));
+  const programs: SavedProgram[] = [];
+  const usedProgramIds = new Set<string>();
+  for (const rawProgram of programsRaw) {
+    const program = normalizeProgram(rawProgram, platform);
+    if (!program) continue;
+    if (usedProgramIds.has(program.id)) program.id = newId();
+    usedProgramIds.add(program.id);
+    programs.push(program);
+  }
   const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : now;
   const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : createdAt;
 

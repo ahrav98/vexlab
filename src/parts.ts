@@ -5,8 +5,15 @@ export const COLS = 16;
 export const ROWS = 12;
 /** The size of one grid cell in pixels. Keep this in sync with styles.css. */
 export const CELL = 34;
-/** Number of brain ports a part can connect to. */
+/** Number of smart ports on the VEX IQ Brain. */
 export const PORT_COUNT = 12;
+/** Number of smart ports on the VEX V5 Brain. */
+export const V5_PORT_COUNT = 21;
+
+/** Smart ports available for a part: V5 has 21, IQ has 12. */
+export function maxPorts(part: Part): number {
+  return part.kit.includes('V5') ? V5_PORT_COUNT : PORT_COUNT;
+}
 
 export const CATEGORIES: Category[] = ['control', 'motor', 'sensor', 'power', 'motion', 'structure'];
 
@@ -40,7 +47,7 @@ export const PARTS: Part[] = [
   { id: 'v5-gps', name: 'V5 GPS Sensor', short: 'GP', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Finds the robot position and heading on the field.' },
   { id: 'v5-vision', name: 'V5 Vision Sensor', short: 'VS', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Detects colors and simple objects with a camera.' },
   { id: 'iq-touch', name: 'IQ Touch LED', short: 'TL', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'A light and touch button you can program.' },
-  { id: 'bumper', name: 'Bumper Switch', short: 'BM', category: 'sensor', w: 2, h: 1, port: true, kit: 'V5 / IQ', note: 'Detects a press or touch.' },
+  { id: 'bumper', name: 'Bumper Switch', short: 'BM', category: 'sensor', w: 2, h: 1, port: false, kit: 'V5 / IQ', note: 'Detects a press or touch. Plugs into a V5 3-wire port.' },
 
   // Power
   { id: 'v5-battery', name: 'V5 Robot Battery', short: 'BT', category: 'power', w: 3, h: 2, port: false, kit: 'V5', note: 'Power for the brain and motors.' },
@@ -142,7 +149,7 @@ export function nearestFree(
 ): { x: number; y: number } | null {
   if (canPlace(parts, partId, wantX, wantY, rotation, excludeId)) return { x: wantX, y: wantY };
   const spots: { x: number; y: number; d: number }[] = [];
-  const reach = 6;
+  const reach = Math.max(COLS, ROWS);
   for (let dy = -reach; dy <= reach; dy++) {
     for (let dx = -reach; dx <= reach; dx++) {
       if (dx === 0 && dy === 0) continue;
@@ -170,9 +177,9 @@ export function firstFree(parts: PlacedPart[], partId: string, rotation: Rotatio
 }
 
 /** Lowest port number not used by another placed part. */
-export function nextFreePort(parts: PlacedPart[], excludeId?: string): string {
+export function nextFreePort(parts: PlacedPart[], excludeId?: string, limit = PORT_COUNT): string {
   const used = new Set(parts.filter((p) => p.id !== excludeId).map((p) => p.port).filter(Boolean));
-  for (let i = 1; i <= PORT_COUNT; i++) {
+  for (let i = 1; i <= limit; i++) {
     if (!used.has(String(i))) return String(i);
   }
   return '';

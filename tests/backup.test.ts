@@ -365,3 +365,39 @@ test('cleanChatList keeps the last 80 valid messages', () => {
   assert.deepEqual(cleanChatList('not a list'), []);
   assert.deepEqual(cleanChatList({}), []);
 });
+
+test('normalizeRobot gives duplicate program ids new ids', () => {
+  const robot = normalizeRobot({
+    name: 'Dupes',
+    parts: v5DriveParts(),
+    programs: [
+      { id: 'p1', name: 'One', code: 'x = 1\n' },
+      { id: 'p1', name: 'Two', code: 'x = 2\n' },
+    ],
+  });
+  assert.ok(robot);
+  assert.equal(robot!.programs.length, 2);
+  assert.equal(robot!.programs[0].id, 'p1');
+  assert.notEqual(robot!.programs[1].id, 'p1');
+  assert.notEqual(robot!.programs[0].id, robot!.programs[1].id);
+});
+
+test('normalizeRobot keeps V5 ports up to 21, IQ ports up to 12, and no bumper port', () => {
+  const robot = normalizeRobot({
+    name: 'Ports',
+    parts: [
+      { id: 'v5a', partId: 'v5-motor', x: 4, y: 0, port: '21' },
+      { id: 'v5b', partId: 'v5-motor', x: 6, y: 0, port: '22' },
+      { id: 'v5c', partId: 'v5-motor', x: 8, y: 0, port: '13' },
+      { id: 'iq', partId: 'iq-motor', x: 10, y: 0, port: '13' },
+      { id: 'bump', partId: 'bumper', x: 12, y: 0, port: '5' },
+    ],
+  });
+  assert.ok(robot);
+  const port = (id: string) => robot!.parts.find((p) => p.id === id)?.port;
+  assert.equal(port('v5a'), '21');
+  assert.equal(port('v5b'), '');
+  assert.equal(port('v5c'), '13');
+  assert.equal(port('iq'), '');
+  assert.equal(port('bump'), '');
+});

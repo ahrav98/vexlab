@@ -41,14 +41,41 @@ function fmtDegrees(n: number): string {
  * Read simple motion commands out of VEXcode Python code: drive_for, turn_for, turn_to_heading,
  * spin_for, and wait. Sensor loops and joystick loops are not simulated.
  */
+function stripCommentsAndStrings(line: string): string {
+  let out = '';
+  let quote = '';
+  let escaped = false;
+  for (const ch of line) {
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === quote) {
+        quote = '';
+        out += '""';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '#') {
+      break;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
 export function parseProgramPlan(code: string): PlanStep[] {
   const steps: PlanStep[] = [];
   if (!code) return steps;
   const lines = code.replace(/\r\n?/g, '\n').split('\n');
   for (const rawLine of lines) {
     if (steps.length >= MAX_STEPS) break;
-    const noComment = rawLine.replace(/#.*$/, '');
+    // Remove comments and string literals so text inside print(...) is never read as motion.
+    const noComment = stripCommentsAndStrings(rawLine);
     for (const piece of noComment.split(';')) {
+      if (steps.length >= MAX_STEPS) break;
       const line = piece.trim();
       if (!line) continue;
 

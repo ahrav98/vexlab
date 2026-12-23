@@ -1,5 +1,5 @@
 import type { MotorRole, PlacedPart, Robot } from '../types';
-import { CATEGORY_META, PORT_COUNT, getPart, robotCounts } from '../parts';
+import { CATEGORY_META, getPart, maxPorts, robotCounts } from '../parts';
 import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
 import { RobotCheck } from './RobotCheck';
 
@@ -57,7 +57,7 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
             <span className="field-label">Brain port</span>
             <select className="select-input" value={selected.port} onChange={(e) => onPort(e.target.value)}>
               <option value="">Not connected</option>
-              {Array.from({ length: PORT_COUNT }, (_, i) => String(i + 1)).map((n) => (
+              {Array.from({ length: maxPorts(part) }, (_, i) => String(i + 1)).map((n) => (
                 <option key={n} value={n}>
                   Port {n}
                 </option>

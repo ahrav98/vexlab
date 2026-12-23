@@ -1,6 +1,6 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createReadStream, existsSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiHandler, readAiEnv } from './ai.ts';
@@ -52,7 +52,7 @@ function cacheHeader(pathname: string): string {
   if (pathname === '/sw.js' || pathname === '/manifest.webmanifest' || pathname === '/index.html' || pathname === '/') {
     return 'no-cache';
   }
-  if (pathname.startsWith('/icons/')) return 'public, max-age=86400';
+  if (pathname.startsWith('/icons/')) return 'public, max-age=3600';
   return 'public, max-age=3600';
 }
 
@@ -107,9 +107,26 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string
     return;
   }
 
-  if (existsSync(file) && statSync(file).isFile()) {
-    sendFile(req, res, file, pathname);
-    return;
+  if (existsSync(file)) {
+    try {
+      const info = statSync(file);
+      const real = realpathSync(file);
+      const realDist = realpathSync(DIST);
+      if (real !== realDist && !real.startsWith(realDist + sep)) {
+        sendText(res, 403, 'Forbidden');
+        return;
+      }
+      if (info.isFile()) {
+        sendFile(req, res, file, pathname);
+        return;
+      }
+      if (info.isDirectory()) {
+        sendText(res, 404, 'Not found');
+        return;
+      }
+    } catch {
+      // A broken path falls through to the normal 404 or app route handling below.
+    }
   }
 
   // A missing file with an extension is a real 404. Other paths are app routes: serve index.html.

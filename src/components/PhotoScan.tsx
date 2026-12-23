@@ -8,7 +8,7 @@ interface Props {
   status: AiStatus | null;
   statusChecked: boolean;
   onRefreshStatus: () => void;
-  onBuild: (items: { partId: string; count: number }[], replace: boolean) => { added: number; skipped: number };
+  onBuild: (items: { partId: string; count: number }[], replace: boolean) => void;
 }
 
 /** Read a photo file, shrink it to a sensible size, and return a JPEG data URL. */

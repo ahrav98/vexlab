@@ -107,3 +107,14 @@ test('unknown parts in a template are skipped safely', () => {
   assert.equal(robot.parts.length, 1);
   assert.equal(robot.parts[0].partId, 'v5-brain');
 });
+
+test('the IQ arm template has an arm motor', () => {
+  const tpl = getTemplate('iq-arm');
+  assert.ok(tpl);
+  const robot = buildRobotFromTemplate(tpl!, 'IQ Arm');
+  const arm = robot.parts.find((p) => p.label === 'Arm motor');
+  assert.ok(arm, 'IQ arm template needs an arm motor');
+  assert.equal(arm?.partId, 'iq-motor');
+  assert.equal(arm?.role, 'arm');
+  assert.equal(arm?.port, '6');
+});

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
-import type { MotorRole, PlacedPart, Robot, Rotation } from './types';
-import { CELL, dims, firstFree, getPart, nearestFree, nextFreePort, nextRotation } from './parts';
+import type { PlacedPart, Robot, Rotation } from './types';
+import { CELL, dims, firstFree, getPart, maxPorts, nearestFree, nextFreePort, nextRotation } from './parts';
 import { cloneRobot, createRobot, loadState, newId, saveState, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
 import { createHistory, recordHistory, redoHistory, undoHistory } from './history';
@@ -11,18 +11,20 @@ import type { AiStatus } from './api';
 import { cleanChatList, copyText, loadChats, saveChats } from './clipboard';
 import type { ChatMsg } from './clipboard';
 import { robotPlatform } from './codegen';
-import { TEMPLATES, buildRobotFromTemplate, getTemplate } from './templates';
+import { buildRobotFromTemplate, getTemplate } from './templates';
 import { buildBackup, buildShareLink, downloadText, parseBackup, parseShareHash } from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
 import type { SimFrame } from './simulator';
-import { Library } from './components/Library';
-import { BuilderGrid } from './components/BuilderGrid';
-import { Scene3D } from './components/Scene3D';
-import { Inspector } from './components/Inspector';
 import { RobotsView } from './components/RobotsView';
 import { AiView } from './components/AiView';
 import { PhotoScan } from './components/PhotoScan';
 import { ProgramsView } from './components/ProgramsView';
+import { TopBar } from './components/TopBar';
+import type { AppView } from './components/TopBar';
+import { BuilderWorkspace } from './components/BuilderWorkspace';
+import type { BuilderView } from './components/BuilderWorkspace';
+import { ShareDialog } from './components/ShareDialog';
+import { placeScannedParts } from './photoBuild';
 
 type DragKind = 'new' | 'move';
 
@@ -53,9 +55,6 @@ interface Ghost {
   h: number;
 }
 
-type View = 'builder' | 'photo' | 'ai' | 'programs' | 'robots';
-type BuilderView = '2d' | '3d';
-
 interface ChangeOptions {
   /** Typing changes with the same key in a short time undo as one step. */
   mergeKey?: string;
@@ -71,7 +70,7 @@ interface DryRunState {
 
 export default function App() {
   const [state, setState] = useState<AppState>(() => loadState());
-  const [view, setView] = useState<View>('builder');
+  const [view, setView] = useState<AppView>('builder');
   const [builderView, setBuilderView] = useState<BuilderView>('2d');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [ghost, setGhost] = useState<Ghost | null>(null);
@@ -128,7 +127,7 @@ export default function App() {
     void refreshAi();
   }, []);
 
-  function openView(next: View) {
+  function openView(next: AppView) {
     setView(next);
     if (next !== 'builder') setDryRun(null);
     if (next === 'ai' || next === 'photo') void refreshAi();
@@ -173,10 +172,10 @@ export default function App() {
     }));
   }
 
-  function undo() {
+  function stepHistory(step: (history: RobotHistory, current: Robot) => Robot | null) {
     const current = robotRef.current;
     const h = historiesRef.current.get(current.id);
-    const restored = h ? undoHistory(h, current) : null;
+    const restored = h ? step(h, current) : null;
     if (!h || !restored) return;
     robotRef.current = restored;
     setState((s) => ({ ...s, currentId: current.id, robots: s.robots.map((r) => (r.id === current.id ? restored : r)) }));
@@ -185,16 +184,12 @@ export default function App() {
     bumpHistory();
   }
 
+  function undo() {
+    stepHistory(undoHistory);
+  }
+
   function redo() {
-    const current = robotRef.current;
-    const h = historiesRef.current.get(current.id);
-    const restored = h ? redoHistory(h, current) : null;
-    if (!h || !restored) return;
-    robotRef.current = restored;
-    setState((s) => ({ ...s, robots: s.robots.map((r) => (r.id === current.id ? restored : r)) }));
-    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
-    setDryRun(null);
-    bumpHistory();
+    stepHistory(redoHistory);
   }
 
   // ----- Builder actions -----
@@ -217,7 +212,7 @@ export default function App() {
         y,
         rotation,
         label: sameCount === 0 ? part.name : `${part.name} ${sameCount + 1}`,
-        port: part.port ? nextFreePort(r.parts) : '',
+        port: part.port ? nextFreePort(r.parts, undefined, maxPorts(part)) : '',
       };
       return { ...r, parts: [...r.parts, placed] };
     });
@@ -267,14 +262,13 @@ export default function App() {
 
   function beginDrag(info: DragInfo) {
     dragRef.current = info;
-    setGhost(toGhost(info));
-  }
-
-  function toGhost(info: DragInfo): Ghost | null {
     const part = getPart(info.partId);
-    if (!part) return null;
+    if (!part) {
+      setGhost(null);
+      return;
+    }
     const { w, h } = dims(part, info.rotation);
-    return {
+    setGhost({
       kind: info.kind,
       partId: info.partId,
       rotation: info.rotation,
@@ -284,7 +278,7 @@ export default function App() {
       offsetY: info.offsetY,
       w,
       h,
-    };
+    });
   }
 
   function startNewDrag(partId: string, e: ReactPointerEvent<HTMLElement>) {
@@ -415,6 +409,10 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && shareUrl) {
+        setShareUrl(null);
+        return;
+      }
       const target = e.target as HTMLElement | null;
       const typing = Boolean(
         target &&
@@ -577,44 +575,15 @@ export default function App() {
 
   // ----- Photo scan -> grid -----
 
-  function buildFromPhoto(items: { partId: string; count: number }[], replace: boolean): { added: number; skipped: number } {
-    const current = robotRef.current;
-    const working: PlacedPart[] = replace ? [] : current.parts.map((p) => ({ ...p }));
-    let added = 0;
-    let skipped = 0;
-    for (const item of items) {
-      const part = getPart(item.partId);
-      if (!part) {
-        skipped += item.count;
-        continue;
-      }
-      const n = Math.max(1, Math.min(20, Math.floor(item.count)));
-      for (let i = 0; i < n; i += 1) {
-        const pos = firstFree(working, item.partId, 0);
-        if (!pos) {
-          skipped += 1;
-          continue;
-        }
-        const sameCount = working.filter((p) => p.partId === item.partId).length;
-        working.push({
-          id: newId(),
-          partId: item.partId,
-          x: pos.x,
-          y: pos.y,
-          rotation: 0,
-          label: sameCount === 0 ? part.name : `${part.name} ${sameCount + 1}`,
-          port: part.port ? nextFreePort(working) : '',
-        });
-        added += 1;
-      }
-    }
-    if (added > 0) {
-      changeCurrent((r) => ({ ...r, parts: working }));
+  function buildFromPhoto(items: { partId: string; count: number }[], replace: boolean) {
+    const result = placeScannedParts(robotRef.current.parts, items, replace);
+    if (result.added > 0) {
+      changeCurrent((r) => ({ ...r, parts: result.parts }));
       setSelectedId(null);
       showToast(
-        skipped > 0
-          ? `Built ${added} part(s) on the grid. ${skipped} part(s) did not fit.`
-          : `Built ${added} part(s) on the grid.`,
+        result.skipped > 0
+          ? `Built ${result.added} part(s) on the grid. ${result.skipped} part(s) did not fit.`
+          : `Built ${result.added} part(s) on the grid.`,
       );
       setView('builder');
     } else if (replace) {
@@ -622,7 +591,6 @@ export default function App() {
     } else {
       showToast('No space left on the grid. Remove some parts first.');
     }
-    return { added, skipped };
   }
 
   // ----- Robot file actions -----
@@ -735,15 +703,6 @@ export default function App() {
     showToast(ok ? 'Share link copied.' : 'Could not copy. Select the link and copy it by hand.');
   }
 
-  useEffect(() => {
-    if (!shareUrl) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShareUrl(null);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [shareUrl]);
-
   // Open a robot from a share link (#share=...) once, then clean the address bar.
   // Also listen for hash changes, so pasting a share link in the same tab works.
   useEffect(() => {
@@ -777,7 +736,6 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const selected = robot.parts.find((p) => p.id === selectedId) ?? null;
   const savedLabel = `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
   const storageOk = saveOk && chatOk;
   const ghostPart = ghost ? getPart(ghost.partId) : undefined;
@@ -787,200 +745,70 @@ export default function App() {
   const canRedo = Boolean(currentHistory && currentHistory.future.length > 0);
   const programCount = robot.programs?.length ?? 0;
   const simFrame = dryRun ? dryRun.frames[dryRun.index] : null;
-  const simLast = dryRun ? dryRun.index >= dryRun.frames.length - 1 : false;
+  const dryRunBar =
+    dryRun && simFrame
+      ? {
+          label: simFrame.label,
+          index: dryRun.index,
+          steps: dryRun.frames.length - 1,
+          playing: dryRun.playing,
+          atEnd: dryRun.index >= dryRun.frames.length - 1,
+        }
+      : null;
+  const simMarker =
+    dryRun && simFrame
+      ? {
+          x: simFrame.x,
+          y: simFrame.y,
+          heading: simFrame.heading,
+          duration: dryRun.index === 0 ? 0 : simFrame.duration,
+        }
+      : null;
 
   return (
     <div className="app">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            VX
-          </span>
-          <div>
-            <div className="brand-name">VEX Lab</div>
-            <div className="brand-sub">Plan, code, and build your robot</div>
-          </div>
-        </div>
-
-        <div className="topbar-mid">
-          <input
-            className="robot-name"
-            value={robot.name}
-            maxLength={40}
-            aria-label="Robot name"
-            onChange={(e) => changeCurrent((r) => ({ ...r, name: e.target.value }), { mergeKey: 'robot-name' })}
-            onBlur={(e) => {
-              if (!e.target.value.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
-            }}
-          />
-          <span
-            className={storageOk ? 'saved' : 'saved saved-error'}
-            role="status"
-            title={
-              storageOk
-                ? 'Your work is saved in this browser'
-                : 'Browser storage is full or blocked. Save a backup file in My robots.'
-            }
-          >
-            <span className="saved-dot" aria-hidden="true" />
-            {storageOk ? savedLabel : 'Not saved · storage full'}
-          </span>
-        </div>
-
-        <div className="topbar-actions">
-          <nav className="tabs" aria-label="Views">
-            <button type="button" className={view === 'builder' ? 'tab active' : 'tab'} onClick={() => openView('builder')}>
-              Builder
-            </button>
-            <button type="button" className={view === 'photo' ? 'tab active' : 'tab'} onClick={() => openView('photo')}>
-              Photo scan
-            </button>
-            <button type="button" className={view === 'ai' ? 'tab active' : 'tab'} onClick={() => openView('ai')}>
-              AI
-            </button>
-            <button
-              type="button"
-              className={view === 'programs' ? 'tab active' : 'tab'}
-              onClick={() => openView('programs')}
-            >
-              Programs <span className="tab-count">{programCount}</span>
-            </button>
-            <button type="button" className={view === 'robots' ? 'tab active' : 'tab'} onClick={() => openView('robots')}>
-              My robots <span className="tab-count">{state.robots.length}</span>
-            </button>
-          </nav>
-          <button type="button" className="btn" onClick={openShare} title="Make a link that opens a copy of this robot">
-            Share
-          </button>
-          <button type="button" className="btn primary" onClick={newRobot}>
-            + New robot
-          </button>
-        </div>
-      </header>
+      <TopBar
+        robotName={robot.name}
+        savedLabel={savedLabel}
+        storageOk={storageOk}
+        view={view}
+        programCount={programCount}
+        robotCount={state.robots.length}
+        onNameChange={(name) => changeCurrent((r) => ({ ...r, name }), { mergeKey: 'robot-name' })}
+        onNameBlur={(name) => {
+          if (!name.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
+        }}
+        onOpenView={openView}
+        onShare={openShare}
+        onNewRobot={newRobot}
+      />
 
       {view === 'builder' && (
-        <main className="workspace">
-          <Library onStartDrag={startNewDrag} onPlace={placeFromLibrary} />
-          <section className="panel canvas-panel" aria-label="Robot builder">
-            <div className="canvas-top">
-              <span className="canvas-title">
-                Build area <span className="muted">· 16 × 12 grid</span>
-              </span>
-              <div className="canvas-tools">
-                <div className="history-btns" role="group" aria-label="Undo and redo">
-                  <button type="button" className="vs-btn" onClick={undo} disabled={!canUndo} title="Undo (Ctrl+Z)">
-                    Undo
-                  </button>
-                  <button
-                    type="button"
-                    className="vs-btn"
-                    onClick={redo}
-                    disabled={!canRedo}
-                    title="Redo (Ctrl+Shift+Z or Ctrl+Y)"
-                  >
-                    Redo
-                  </button>
-                </div>
-                <div className="view-switch" role="group" aria-label="Builder view">
-                  <button
-                    type="button"
-                    className={builderView === '2d' ? 'vs-btn active' : 'vs-btn'}
-                    aria-pressed={builderView === '2d'}
-                    onClick={() => setBuilderView('2d')}
-                  >
-                    2D
-                  </button>
-                  <button
-                    type="button"
-                    className={builderView === '3d' ? 'vs-btn active' : 'vs-btn'}
-                    aria-pressed={builderView === '3d'}
-                    onClick={() => {
-                      setBuilderView('3d');
-                      setDryRun(null);
-                    }}
-                  >
-                    3D
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {dryRun && builderView === '2d' && simFrame && (
-              <div className="dryrun-bar" role="status" aria-live="polite">
-                <div className="dryrun-info">
-                  <span className="dryrun-tag">Dry run</span>
-                  <span className="dryrun-step">{simFrame.label}</span>
-                  <span className="dryrun-count">
-                    {dryRun.index === 0 ? 'Start' : `Step ${dryRun.index} of ${dryRun.frames.length - 1}`} · rough preview, 6
-                    in. per cell
-                  </span>
-                </div>
-                <div className="dryrun-actions">
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setDryRun((d) => (d ? { ...d, playing: !d.playing } : d))}
-                    disabled={simLast}
-                  >
-                    {dryRun.playing ? 'Pause' : 'Play'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => setDryRun((d) => (d ? { ...d, index: 0, playing: true } : d))}
-                  >
-                    Restart
-                  </button>
-                  <button type="button" className="btn" onClick={() => setDryRun(null)}>
-                    Close
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {builderView === '2d' ? (
-              <BuilderGrid
-                gridRef={gridRef}
-                robot={robot}
-                selectedId={selectedId}
-                marker={
-                  dryRun && simFrame
-                    ? {
-                        x: simFrame.x,
-                        y: simFrame.y,
-                        heading: simFrame.heading,
-                        duration: dryRun.index === 0 ? 0 : simFrame.duration,
-                      }
-                    : null
-                }
-                templates={TEMPLATES.map((t) => ({ id: t.id, short: t.short }))}
-                onUseTemplate={applyTemplate}
-                onBackdropPointerDown={() => setSelectedId(null)}
-                onPartPointerDown={startMoveDrag}
-                onSelectPart={setSelectedId}
-              />
-            ) : (
-              <Scene3D robot={robot} selectedId={selectedId} onSelect={setSelectedId} onMove={movePlaced} />
-            )}
-            <p className="canvas-foot">
-              {builderView === '2d'
-                ? 'Drag a part to move it, or select it to edit its name, port, role, or rotation. Arrow keys move it, R turns it, Delete removes it, and Ctrl+Z undoes.'
-                : '3D view: tap or drag a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'}
-            </p>
-          </section>
-          <Inspector
-            robot={robot}
-            selected={selected}
-            onSelect={setSelectedId}
-            onRename={(label) => selected && updatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
-            onPort={(port) => selected && updatePlaced(selected.id, { port })}
-            onRole={(role: MotorRole | '') =>
-              selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })
-            }
-            onRotate={() => selected && rotatePlaced(selected.id)}
-            onDelete={() => selected && deletePlaced(selected.id)}
-          />
-        </main>
+        <BuilderWorkspace
+          robot={robot}
+          selectedId={selectedId}
+          gridRef={gridRef}
+          view={builderView}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={undo}
+          onRedo={redo}
+          onSetView={setBuilderView}
+          dryRun={dryRunBar}
+          marker={simMarker}
+          onTogglePlay={() => setDryRun((d) => (d ? { ...d, playing: !d.playing } : d))}
+          onRestartDryRun={() => setDryRun((d) => (d ? { ...d, index: 0, playing: true } : d))}
+          onCloseDryRun={() => setDryRun(null)}
+          onStartDrag={startNewDrag}
+          onPlace={placeFromLibrary}
+          onPartPointerDown={startMoveDrag}
+          onSelectPart={setSelectedId}
+          onUseTemplate={applyTemplate}
+          onMove={movePlaced}
+          onUpdatePlaced={updatePlaced}
+          onRotatePlaced={rotatePlaced}
+          onDeletePlaced={deletePlaced}
+        />
       )}
 
       {view === 'photo' && (
@@ -1052,36 +880,12 @@ export default function App() {
       )}
 
       {shareUrl && (
-        <div className="modal-backdrop" role="presentation" onClick={() => setShareUrl(null)}>
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="share-title"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <h2 id="share-title">Share this robot</h2>
-            <p>
-              Anyone with this link can open a copy of <strong>{robot.name || 'Untitled Robot'}</strong>. The link stores the
-              build only. Chat and saved programs stay on this device. Nothing is uploaded.
-            </p>
-            <input
-              className="text-input share-input"
-              readOnly
-              value={shareUrl}
-              aria-label="Share link"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <div className="modal-actions">
-              <button type="button" className="btn primary" onClick={() => void copyShareLink()}>
-                Copy link
-              </button>
-              <button type="button" className="btn" onClick={() => setShareUrl(null)}>
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
+        <ShareDialog
+          robotName={robot.name}
+          url={shareUrl}
+          onCopy={() => void copyShareLink()}
+          onClose={() => setShareUrl(null)}
+        />
       )}
 
       {toast && (

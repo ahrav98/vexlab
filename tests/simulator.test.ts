@@ -214,3 +214,17 @@ test('buildTimeline length is steps plus one and all values are finite', () => {
     assert.equal(typeof f.label, 'string');
   }
 });
+
+test('parseProgramPlan caps steps when commands share one line with semicolons', () => {
+  const many = Array.from({ length: 60 }, () => 'drivetrain.drive_for(FORWARD, 6, INCHES)').join('; ');
+  assert.equal(parseProgramPlan(many).length, 40);
+});
+
+test('parseProgramPlan ignores motion commands inside strings', () => {
+  assert.deepEqual(parseProgramPlan('brain.screen.print("drivetrain.drive_for(FORWARD, 12, INCHES)")'), []);
+  assert.deepEqual(parseProgramPlan("brain.screen.print('drivetrain.turn_for(RIGHT, 90, DEGREES)')"), []);
+  const mixed = 'brain.screen.print("drive_for"); drivetrain.drive_for(FORWARD, 6, INCHES)';
+  assert.equal(parseProgramPlan(mixed).length, 1);
+  const withHash = 'brain.screen.print("a#b"); drivetrain.drive_for(FORWARD, 6, INCHES)';
+  assert.equal(parseProgramPlan(withHash).length, 1);
+});
