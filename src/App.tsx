@@ -150,6 +150,7 @@ export default function App() {
             onDelete={commands.deleteProgram}
             onPreview={commands.previewCode}
             onGoAi={() => openView('ai')}
+            onReplaceProgramCode={commands.replaceProgramCode}
           />
         )}
 

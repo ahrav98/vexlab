@@ -118,6 +118,14 @@ export function useRobotCommands({
     showToast('Program deleted.');
   }
 
+  function replaceProgramCode(programId: string, code: string) {
+    if (!code.trim()) return;
+    changeCurrent(
+      (r) => ({ ...r, programs: (r.programs ?? []).map((p) => (p.id === programId ? { ...p, code } : p)) }),
+      { history: false },
+    );
+  }
+
   function previewCode(code: string) {
     const current = robotRef.current;
     const platform = robotPlatform(current);
@@ -286,6 +294,7 @@ export function useRobotCommands({
     saveProgram,
     renameProgram,
     deleteProgram,
+    replaceProgramCode,
     previewCode,
     buildFromPhoto,
     newRobot,

@@ -33,6 +33,15 @@ interface ScanReply {
   code?: string;
 }
 
+export interface FixReply {
+  ok: boolean;
+  fixed?: string;
+  provider?: string;
+  model?: string;
+  error?: string;
+  code?: string;
+}
+
 interface ChatReply {
   ok: boolean;
   reply?: string;
@@ -93,6 +102,23 @@ export function aiChat(
     payload,
     { ok: false, code: 'network', error: NETWORK_ERROR },
     ABORTED_REPLY as ChatReply,
+    signal,
+  );
+}
+
+export function aiFix(
+  payload: {
+    code: string;
+    robotText: string;
+    warnings: { line: number; level: string; message: string }[];
+  },
+  signal?: AbortSignal,
+): Promise<FixReply> {
+  return postJson<FixReply>(
+    '/api/ai/fix',
+    payload,
+    { ok: false, code: 'network', error: NETWORK_ERROR },
+    ABORTED_REPLY as FixReply,
     signal,
   );
 }

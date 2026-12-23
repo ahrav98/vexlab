@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { AiMode, AiStatus, ChatTurn } from '../api';
 import { aiChat } from '../api';
 import type { ChatMsg } from '../clipboard';
-import { splitCodeBlocks } from '../clipboard';
+import { replaceCodeBlock, splitCodeBlocks } from '../clipboard';
 import { localGenerateCode, platformName, robotContext, robotPlatform } from '../codegen';
 import { newId } from '../storage';
 import type { Robot } from '../types';
@@ -230,12 +230,14 @@ function RichText({ text }: { text: string }) {
 interface MessageBodyProps {
   msg: ChatMsg;
   request: string;
+  robot: Robot;
   onSave?: (code: string, request: string) => boolean;
   onPreview?: (code: string) => void;
+  onReplaceCode?: (code: string, codeIndex: number) => void;
   onRetry?: () => void;
 }
 
-function MessageBody({ msg, request, onSave, onPreview, onRetry }: MessageBodyProps) {
+function MessageBody({ msg, request, robot, onSave, onPreview, onReplaceCode, onRetry }: MessageBodyProps) {
   if (msg.role === 'user') {
     return (
       <article className="msg user">
@@ -244,6 +246,7 @@ function MessageBody({ msg, request, onSave, onPreview, onRetry }: MessageBodyPr
     );
   }
   const parts = splitCodeBlocks(msg.content);
+  let codeIndex = -1;
   const info = MODE[msg.mode] ?? MODE.code;
   const source = msg.local ? 'Built-in generator' : providerLabel(msg.provider);
   return (
@@ -256,19 +259,22 @@ function MessageBody({ msg, request, onSave, onPreview, onRetry }: MessageBodyPr
         </span>
       </div>
       <div className="msg-body">
-        {parts.map((part, i) =>
-          part.type === 'code' ? (
+        {parts.map((part, i) => {
+          if (part.type !== 'code') return <RichText key={i} text={part.text} />;
+          codeIndex += 1;
+          const blockIndex = codeIndex;
+          return (
             <CodeBlock
               key={i}
               code={part.code}
               lang={part.lang || 'python'}
+              robot={robot}
               onSave={onSave ? (code) => onSave(code, request) : undefined}
               onPreview={onPreview}
+              onReplaceCode={onReplaceCode ? (fixed) => onReplaceCode(fixed, blockIndex) : undefined}
             />
-          ) : (
-            <RichText key={i} text={part.text} />
-          ),
-        )}
+          );
+        })}
         {msg.sources && msg.sources.length > 0 && (
           <div className="msg-sources">
             <span className="sources-label">Sources</span>
@@ -417,6 +423,10 @@ export function AiView({
     abortRef.current?.abort();
   }
 
+  function replaceMessageCode(msgId: string, codeIndex: number, fixed: string) {
+    setMessages((prev) => prev.map((m) => (m.id === msgId ? { ...m, content: replaceCodeBlock(m.content, codeIndex, fixed) } : m)));
+  }
+
   function retry(msgId: string) {
     if (busy) return;
     const idx = messages.findIndex((m) => m.id === msgId);
@@ -495,8 +505,10 @@ export function AiView({
                   key={m.id}
                   msg={m}
                   request={request}
+                  robot={robot}
                   onSave={onSaveProgram}
                   onPreview={onPreviewCode}
+                  onReplaceCode={(fixed, codeIndex) => replaceMessageCode(m.id, codeIndex, fixed)}
                   onRetry={m.error && isLast && !busy ? () => retry(m.id) : undefined}
                 />
               );

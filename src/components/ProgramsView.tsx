@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { Robot } from '../types';
 import { platformName } from '../codegen';
+import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
 import { CodeBlock } from './CodeBlock';
 
@@ -10,6 +11,7 @@ interface Props {
   onDelete: (programId: string) => void;
   onPreview: (code: string) => void;
   onGoAi: () => void;
+  onReplaceProgramCode: (programId: string, code: string) => void;
 }
 
 function when(ts: number): string {
@@ -17,14 +19,31 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi }: Props) {
+export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onReplaceProgramCode }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [confirmDownload, setConfirmDownload] = useState(false);
   const programs = robot.programs ?? [];
   const active = programs.find((p) => p.id === selectedId) ?? programs[0] ?? null;
+  const check = active ? checkCode(robot, active.code) : null;
+  const problemCount = check && check.applicable ? check.warnings.length : 0;
+
+  useEffect(() => {
+    setConfirmDownload(false);
+  }, [active?.id, active?.code]);
 
   function download(code: string, name: string) {
     downloadText(`${safeFilename(name, 'vex-program')}.py`, code, 'text/x-python');
+  }
+
+  function onDownloadClick() {
+    if (!active) return;
+    if (problemCount > 0 && !confirmDownload) {
+      setConfirmDownload(true);
+      return;
+    }
+    setConfirmDownload(false);
+    download(active.code, active.name);
   }
 
   return (
@@ -93,8 +112,13 @@ export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi }: P
                 <button type="button" className="btn accent" onClick={() => onPreview(active.code)}>
                   Dry run
                 </button>
-                <button type="button" className="btn" onClick={() => download(active.code, active.name)}>
-                  Download .py
+                <button
+                  type="button"
+                  className={confirmDownload ? 'btn warn' : 'btn'}
+                  onClick={onDownloadClick}
+                  title={confirmDownload ? 'Press again to download the code with code check problems.' : 'Download a .py file for VEXcode'}
+                >
+                  {confirmDownload ? 'Download anyway' : 'Download .py'}
                 </button>
                 {confirmId === active.id ? (
                   <>
@@ -120,12 +144,25 @@ export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi }: P
               </div>
             </div>
 
+            {confirmDownload && (
+              <p className="program-confirm" role="status">
+                Code check found {problemCount} {problemCount === 1 ? 'problem' : 'problems'}. Press “Download anyway” to
+                download the code as it is, or use Fix with AI first.
+              </p>
+            )}
+
             <p className="program-meta-line">
               {platformName(active.platform)} · Saved {when(active.createdAt)}
             </p>
             {active.request && <p className="program-request">Request: {active.request}</p>}
 
-            <CodeBlock code={active.code} lang="python" />
+            <CodeBlock
+              key={active.id}
+              code={active.code}
+              lang="python"
+              robot={robot}
+              onReplaceCode={(fixed) => onReplaceProgramCode(active.id, fixed)}
+            />
 
             {confirmId === active.id && (
               <p className="program-confirm">Delete this program? This cannot be undone.</p>

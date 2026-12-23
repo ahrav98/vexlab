@@ -1,6 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanCitations, extractJson, handleChat, mergeScanParts, parseScanBox, readAiEnv } from '../server/ai.ts';
+import {
+  cleanCitations,
+  extractCodeBlock,
+  extractJson,
+  handleChat,
+  handleFix,
+  mergeScanParts,
+  parseScanBox,
+  readAiEnv,
+} from '../server/ai.ts';
 
 test('readAiEnv reads keys from the first source that has a value', () => {
   const env = readAiEnv(
@@ -180,4 +189,43 @@ test('handleChat needs at least one non-empty user message', async () => {
   })) as { ok: boolean; code?: string };
   assert.equal(blankUser.ok, false);
   assert.equal(blankUser.code, 'bad_request');
+});
+
+test('extractCodeBlock returns the Python code from an AI reply', () => {
+  assert.equal(
+    extractCodeBlock('Here is the fix:\n```python\nfrom vex import *\nbrain = Brain()\n```\nDone.'),
+    'from vex import *\nbrain = Brain()',
+  );
+  assert.equal(
+    extractCodeBlock('```js\nlet a = 1;\n```\n```py\nx = 2\n```'),
+    'x = 2',
+  );
+  assert.equal(extractCodeBlock('from vex import *\nbrain = Brain()'), 'from vex import *\nbrain = Brain()');
+  assert.equal(extractCodeBlock('```python\n\n```'), null);
+  assert.equal(extractCodeBlock('I could not fix this program.'), null);
+  assert.equal(extractCodeBlock(''), null);
+});
+
+test('handleFix validates the code and warning list before it needs a provider', async () => {
+  const noCode = (await handleFix({}, { code: '   ', warnings: [{ line: 1, message: 'x' }] })) as { ok: boolean; code?: string; error?: string };
+  assert.equal(noCode.ok, false);
+  assert.equal(noCode.code, 'bad_request');
+  assert.equal(noCode.error, 'There is no code to fix.');
+
+  const noProblems = (await handleFix({}, { code: 'from vex import *', warnings: [] })) as { ok: boolean; code?: string; error?: string };
+  assert.equal(noProblems.ok, false);
+  assert.equal(noProblems.code, 'bad_request');
+  assert.equal(noProblems.error, 'The code has no problems to fix.');
+
+  const blankMessages = (await handleFix({}, { code: 'from vex import *', warnings: [{ line: 1, message: '  ' }] })) as { ok: boolean; code?: string };
+  assert.equal(blankMessages.ok, false);
+  assert.equal(blankMessages.code, 'bad_request');
+
+  const noProvider = (await handleFix({}, {
+    code: 'from vex import *\nbrain = Brain()',
+    warnings: [{ line: 3, level: 'error', message: 'Port 1 has no part.' }],
+  })) as { ok: boolean; code?: string; error?: string };
+  assert.equal(noProvider.ok, false);
+  assert.equal(noProvider.code, 'no_provider');
+  assert.match(noProvider.error || '', /AI fix needs an AI key/);
 });

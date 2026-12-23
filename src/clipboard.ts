@@ -146,3 +146,22 @@ export function splitCodeBlocks(content: string): ContentPart[] {
   if (parts.length === 0) parts.push({ type: 'text', text: clean });
   return parts;
 }
+
+/** Replace one fenced code block (counted from 0) and keep the text and language tag around it. */
+export function replaceCodeBlock(content: string, index: number, newCode: string): string {
+  const clean = content.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const re = /```[ \t]*([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g;
+  let n = 0;
+  let found = false;
+  const body = newCode.replace(/\r\n?/g, '\n').replace(/\n+$/, '');
+  const out = clean.replace(re, (full, lang: string) => {
+    if (n !== index) {
+      n += 1;
+      return full;
+    }
+    n += 1;
+    found = true;
+    return '```' + lang + '\n' + body + '\n```';
+  });
+  return found ? out : content;
+}

@@ -5,6 +5,7 @@ import {
   BLEND_PLAN_PROMPT,
   COACH_PROMPT,
   CODE_PROMPT,
+  FIX_PROMPT,
   MATCH_PROMPT,
   SCAN_PROMPT,
   SEARCH_PROMPT,
@@ -331,6 +332,82 @@ async function handleScan(env: AiEnv, body: any) {
   };
 }
 
+/* ------------------------------------------------------------------ */
+/* One-click code fix                                                  */
+/* ------------------------------------------------------------------ */
+
+export function extractCodeBlock(text: string): string | null {
+  const clean = String(text || '').replace(/\r\n?/g, '\n');
+  const blocks: { lang: string; code: string }[] = [];
+  const re = /```[ \t]*([a-zA-Z0-9_+-]*)[ \t]*\n([\s\S]*?)```/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(clean)) !== null) {
+    blocks.push({ lang: (m[1] || '').toLowerCase(), code: m[2].replace(/^\n+|\n+$/g, '') });
+  }
+  const pick = blocks.find((b) => b.lang === 'python' || b.lang === 'py') || blocks[0];
+  if (pick && pick.code.trim()) return pick.code;
+  const raw = clean.replace(/^\n+|\n+$/g, '');
+  if (!raw || raw.includes('```')) return null;
+  const firstLine = raw.split('\n')[0].trim();
+  if (/^(#|from\s+vex\s+import|import\s+|def\s+[A-Za-z_]\w*\s*\(|[A-Za-z_]\w*\s*=)/.test(firstLine)) return raw;
+  return null;
+}
+
+function cleanFixWarnings(value: unknown): { line: number; level: string; message: string }[] {
+  if (!Array.isArray(value)) return [];
+  const out: { line: number; level: string; message: string }[] = [];
+  for (const item of value.slice(0, 16)) {
+    if (!item || typeof item !== 'object') continue;
+    const message = clip((item as any).message, 300).trim();
+    if (!message) continue;
+    const rawLine = Number((item as any).line);
+    const line = Number.isFinite(rawLine) && rawLine > 0 ? Math.floor(rawLine) : 1;
+    const level = (item as any).level === 'error' ? 'error' : 'warning';
+    if (!out.some((w) => w.line === line && w.message === message)) out.push({ line, level, message });
+  }
+  return out;
+}
+
+export async function handleFix(env: AiEnv, body: any) {
+  const code = clip(body?.code, 20000).replace(/\r\n?/g, '\n').trim();
+  if (!code) return { ok: false, code: 'bad_request', error: 'There is no code to fix.' };
+  const warnings = cleanFixWarnings(body?.warnings);
+  if (warnings.length === 0) return { ok: false, code: 'bad_request', error: 'The code has no problems to fix.' };
+  if (!(env.gemini || env.groq || env.openrouter)) {
+    return {
+      ok: false,
+      code: 'no_provider',
+      error: 'AI fix needs an AI key. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY on the server.',
+    };
+  }
+  const robotText = clip(body?.robotText, 4000).trim() || 'No robot is on the grid yet.';
+  const problemLines = warnings.map((w) => `- Line ${w.line} (${w.level}): ${w.message}`).join('\n');
+  const user = [
+    `ROBOT (from the builder):\n${robotText}`,
+    `PROBLEMS TO FIX:\n${problemLines}`,
+    `CURRENT CODE:\n\`\`\`python\n${code}\n\`\`\``,
+    'Return the complete fixed VEXcode Python program in one fenced code block.',
+  ].join('\n\n');
+  try {
+    const res = await askLlm(env, ['groq', 'gemini', 'openrouter'], {
+      system: FIX_PROMPT,
+      messages: [{ role: 'user', content: user }],
+      temperature: 0.1,
+    });
+    const fixed = extractCodeBlock(res.text);
+    if (!fixed) {
+      return { ok: false, code: 'provider_error', error: 'The AI reply did not contain a complete Python code block. Try again.' };
+    }
+    return { ok: true, fixed, provider: res.provider, model: res.model };
+  } catch (e) {
+    return {
+      ok: false,
+      code: e instanceof AiError ? e.code : 'provider_error',
+      error: e instanceof Error ? e.message : 'The AI fix failed.',
+    };
+  }
+}
+
 export interface MergedScanPart {
   partId: string;
   count: number;
@@ -490,6 +567,11 @@ export function createAiHandler(getEnv: () => AiEnv) {
           if (limited(req)) return sendJson(res, 200, tooMany);
           const body = await readBody(req, 12_000_000);
           return sendJson(res, 200, await handleScan(getEnv(), body));
+        }
+        if (req.method === 'POST' && url === '/fix') {
+          if (limited(req)) return sendJson(res, 200, tooMany);
+          const body = await readBody(req, 500_000);
+          return sendJson(res, 200, await handleFix(getEnv(), body));
         }
         return sendJson(res, 404, { ok: false, code: 'not_found', error: 'Unknown API route.' });
       } catch (e) {

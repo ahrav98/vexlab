@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cleanChatList, cleanChatMsg, splitCodeBlocks } from '../src/clipboard.ts';
+import { cleanChatList, cleanChatMsg, replaceCodeBlock, splitCodeBlocks } from '../src/clipboard.ts';
 
 test('splitCodeBlocks keeps indentation and reads a language after a space', () => {
   const parts = splitCodeBlocks('Here is code:\n``` python\nprint(1)\n  x = 2\n```\nDone.');
@@ -68,6 +68,23 @@ test('splitCodeBlocks returns plain text unchanged when there are no fences', ()
   assert.equal(parts.length, 1);
   assert.equal(parts[0].type, 'text');
   if (parts[0].type === 'text') assert.equal(parts[0].text, 'just some text\nwith two lines');
+});
+
+test('replaceCodeBlock replaces one block and keeps the text, language, and other blocks', () => {
+  const content = 'Intro\n```python\nold = 1\n```\nMiddle\n```js\nlet a = 2;\n```\nEnd';
+  const next = replaceCodeBlock(content, 0, 'new = 2\nprint(new)\n');
+  assert.equal(next, 'Intro\n```python\nnew = 2\nprint(new)\n```\nMiddle\n```js\nlet a = 2;\n```\nEnd');
+  const second = replaceCodeBlock(next, 1, 'let b = 3;');
+  assert.equal(second, 'Intro\n```python\nnew = 2\nprint(new)\n```\nMiddle\n```js\nlet b = 3;\n```\nEnd');
+});
+
+test('replaceCodeBlock handles CRLF input and keeps the original when the index is missing', () => {
+  const next = replaceCodeBlock('Hi\r\n```py\r\nx = 1\r\n```\r\nBye', 0, 'y = 2');
+  assert.equal(next, 'Hi\n```py\ny = 2\n```\nBye');
+  const same = 'no fences here';
+  assert.equal(replaceCodeBlock(same, 0, 'x = 1'), same);
+  const one = '```python\na = 1\n```';
+  assert.equal(replaceCodeBlock(one, 3, 'b = 2'), one);
 });
 
 test('cleanChatMsg keeps valid fields and safe http sources only', () => {
