@@ -82,6 +82,7 @@ export default function App() {
 
   function openView(next: AppView) {
     setView(next);
+    window.scrollTo(0, 0);
     if (next !== 'builder') builder.closeDryRun();
     if (next === 'ai' || next === 'photo') void refreshAi();
   }

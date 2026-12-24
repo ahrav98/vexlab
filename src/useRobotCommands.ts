@@ -68,7 +68,10 @@ export function useRobotCommands({
     builder.selectPart(null);
     builder.closeDryRun();
     if (clearShare) setShareUrl(null);
-    if (openBuilder) setView('builder');
+    if (openBuilder) {
+      setView('builder');
+      window.scrollTo(0, 0);
+    }
     if (grid2d) builder.setView('2d');
   }
 
