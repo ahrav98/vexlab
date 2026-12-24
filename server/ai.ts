@@ -336,6 +336,22 @@ async function handleScan(env: AiEnv, body: any) {
 /* One-click code fix                                                  */
 /* ------------------------------------------------------------------ */
 
+const PYTHON_LINE =
+  /^(?:@[A-Za-z_]|from\s+\S+\s+import\b|import\s+\S+|def\s+[A-Za-z_]\w*\s*\(|class\s+[A-Za-z_]\w*\b|(?:if|elif|else|for|while|with|try|except|finally|return|pass|break|continue|raise|assert|del|global|nonlocal|yield)\b|[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*\s*\(|[A-Za-z_]\w*\s*=(?!=))/;
+
+/** True when a reply block looks like real Python code, not prose or a comment-only refusal. */
+function looksLikePythonCode(code: string): boolean {
+  const lines = code
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return false;
+  // A leading comment is fine (#region, header notes), but real code must follow it.
+  if (!lines[0].startsWith('#') && !PYTHON_LINE.test(lines[0])) return false;
+  const firstCode = lines.find((line) => !line.startsWith('#'));
+  return Boolean(firstCode && PYTHON_LINE.test(firstCode));
+}
+
 export function extractCodeBlock(text: string): string | null {
   const clean = String(text || '').replace(/\r\n?/g, '\n');
   const blocks: { lang: string; code: string }[] = [];
@@ -344,13 +360,14 @@ export function extractCodeBlock(text: string): string | null {
   while ((m = re.exec(clean)) !== null) {
     blocks.push({ lang: (m[1] || '').toLowerCase(), code: m[2].replace(/^\n+|\n+$/g, '') });
   }
-  const pick = blocks.find((b) => b.lang === 'python' || b.lang === 'py') || blocks[0];
-  if (pick && pick.code.trim()) return pick.code;
+  // Accept Python-tagged blocks or unlabeled blocks that look like Python. Reject other languages and prose.
+  const pick =
+    blocks.find((b) => (b.lang === 'python' || b.lang === 'py') && looksLikePythonCode(b.code)) ||
+    blocks.find((b) => b.lang === '' && looksLikePythonCode(b.code));
+  if (pick) return pick.code;
   const raw = clean.replace(/^\n+|\n+$/g, '');
   if (!raw || raw.includes('```')) return null;
-  const firstLine = raw.split('\n')[0].trim();
-  if (/^(#|from\s+vex\s+import|import\s+|def\s+[A-Za-z_]\w*\s*\(|[A-Za-z_]\w*\s*=)/.test(firstLine)) return raw;
-  return null;
+  return looksLikePythonCode(raw) ? raw : null;
 }
 
 function cleanFixWarnings(value: unknown): { line: number; level: string; message: string }[] {

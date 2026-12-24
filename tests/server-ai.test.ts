@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createServer, request as httpRequest } from 'node:http';
+import type { IncomingHttpHeaders } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import {
   cleanCitations,
+  createAiHandler,
   extractCodeBlock,
   extractJson,
   handleChat,
@@ -10,6 +14,57 @@ import {
   parseScanBox,
   readAiEnv,
 } from '../server/ai.ts';
+import type { AiEnv } from '../server/ai.ts';
+
+async function withFixRoute(env: AiEnv, run: (baseUrl: string) => Promise<void>): Promise<void> {
+  const server = createServer(createAiHandler(() => env));
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const { port } = server.address() as AddressInfo;
+  try {
+    await run(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+}
+
+function postJson(
+  url: string,
+  rawBody: string,
+): Promise<{ status: number | undefined; headers: IncomingHttpHeaders; text: string; json: any }> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      url,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(rawBody),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () => {
+          const text = Buffer.concat(chunks).toString('utf8');
+          let json: any = null;
+          try {
+            json = JSON.parse(text);
+          } catch {
+            json = null;
+          }
+          resolve({ status: res.statusCode, headers: res.headers, text, json });
+        });
+      },
+    );
+    req.on('error', reject);
+    req.end(rawBody);
+  });
+}
 
 test('readAiEnv reads keys from the first source that has a value', () => {
   const env = readAiEnv(
@@ -200,8 +255,16 @@ test('extractCodeBlock returns the Python code from an AI reply', () => {
     extractCodeBlock('```js\nlet a = 1;\n```\n```py\nx = 2\n```'),
     'x = 2',
   );
+  assert.equal(
+    extractCodeBlock('```python\nI cannot fix this program.\n```\n```python\nfrom vex import *\nbrain = Brain()\n```'),
+    'from vex import *\nbrain = Brain()',
+  );
+  assert.equal(extractCodeBlock('```\nfrom vex import *\nbrain = Brain()\n```'), 'from vex import *\nbrain = Brain()');
   assert.equal(extractCodeBlock('from vex import *\nbrain = Brain()'), 'from vex import *\nbrain = Brain()');
   assert.equal(extractCodeBlock('```python\n\n```'), null);
+  assert.equal(extractCodeBlock('```javascript\nlet x = 1;\n```'), null);
+  assert.equal(extractCodeBlock('```python\nI cannot fix this program.\n```'), null);
+  assert.equal(extractCodeBlock('```python\n# I cannot fix this program.\n```'), null);
   assert.equal(extractCodeBlock('I could not fix this program.'), null);
   assert.equal(extractCodeBlock(''), null);
 });
@@ -228,4 +291,185 @@ test('handleFix validates the code and warning list before it needs a provider',
   assert.equal(noProvider.ok, false);
   assert.equal(noProvider.code, 'no_provider');
   assert.match(noProvider.error || '', /AI fix needs an AI key/);
+});
+
+test('handleFix returns the fixed code block from the AI provider', async () => {
+  const requests: { url: string; body: any }[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const body = JSON.parse(String(init?.body || '{}'));
+    requests.push({ url, body });
+    return new Response(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: 'Here is the fixed program:\n```python\nfrom vex import *\nbrain = Brain()\nwait(10, MSEC)\n```\n',
+            },
+          },
+        ],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+  try {
+    const code = 'from vex import *\nbrain = Brain()\nwait(10)';
+    const robotText = 'Target platform: VEXcode V5 Python\nPort 2: Motor';
+    const res = (await handleFix(
+      { groq: 'test-groq', groqModel: 'groq-fix-test' },
+      {
+        code,
+        robotText,
+        warnings: [{ line: 3, level: 'error', message: 'Port 1 has no part.' }],
+      },
+    )) as { ok: boolean; fixed?: string; provider?: string; model?: string };
+
+    assert.equal(res.ok, true);
+    assert.equal(res.fixed, 'from vex import *\nbrain = Brain()\nwait(10, MSEC)');
+    assert.equal(res.provider, 'groq');
+    assert.equal(res.model, 'groq-fix-test');
+    assert.equal(requests.length, 1);
+    assert.match(requests[0].url, /api\.groq\.com\/openai\/v1\/chat\/completions/);
+    assert.equal(requests[0].body.model, 'groq-fix-test');
+    assert.equal(requests[0].body.temperature, 0.1);
+    const [system, user] = requests[0].body.messages;
+    assert.equal(requests[0].body.messages.length, 2);
+    assert.equal(system.role, 'system');
+    assert.match(system.content, /VEX Lab Code Fixer/);
+    assert.equal(user.role, 'user');
+    assert.match(user.content, /Target platform: VEXcode V5 Python/);
+    assert.ok(user.content.includes('- Line 3 (error): Port 1 has no part.'));
+    assert.ok(user.content.includes('CURRENT CODE:\n```python\n' + code + '\n```'));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('handleFix returns provider_error for malformed AI replies', async () => {
+  const originalFetch = globalThis.fetch;
+  let reply = '';
+  let calls = 0;
+  globalThis.fetch = (async () => {
+    calls += 1;
+    return new Response(
+      JSON.stringify({ choices: [{ message: { content: reply } }] }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+  }) as typeof fetch;
+  const env = { groq: 'test-groq', groqModel: 'groq-fix-test' };
+  const body = {
+    code: 'from vex import *\nbrain = Brain()',
+    warnings: [{ line: 2, level: 'error', message: 'Brain is not connected.' }],
+  };
+  try {
+    const cases = [
+      {
+        label: 'prose without a code block',
+        reply: 'I could not fix this program.',
+        error: /did not contain a complete Python code block/,
+      },
+      {
+        label: 'unclosed Python code fence',
+        reply: '```python\nfrom vex import *\nbrain = Brain()',
+        error: /did not contain a complete Python code block/,
+      },
+      {
+        label: 'closed JavaScript fence',
+        reply: '```javascript\nlet x = 1;\n```',
+        error: /did not contain a complete Python code block/,
+      },
+      {
+        label: 'refusal inside a Python fence',
+        reply: '```python\nI cannot fix this program.\n```',
+        error: /did not contain a complete Python code block/,
+      },
+      {
+        label: 'comment-only Python fence',
+        reply: '```python\n# I cannot fix this program.\n```',
+        error: /did not contain a complete Python code block/,
+      },
+      {
+        label: 'empty answer',
+        reply: '   ',
+        error: /Groq gave an empty answer/,
+      },
+    ];
+    for (const item of cases) {
+      reply = item.reply;
+      const res = (await handleFix(env, body)) as { ok: boolean; code?: string; error?: string; fixed?: string };
+      assert.equal(res.ok, false, item.label);
+      assert.equal(res.code, 'provider_error', item.label);
+      assert.match(res.error || '', item.error, item.label);
+      assert.equal(res.fixed, undefined, item.label);
+    }
+    assert.equal(calls, cases.length);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('/fix route returns the fixed code from the AI provider', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '```python\nfrom vex import *\nbrain = Brain()\n```' } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch;
+  try {
+    await withFixRoute({ groq: 'test-groq', groqModel: 'groq-fix-test' }, async (baseUrl) => {
+      const res = await postJson(
+        baseUrl + '/fix',
+        JSON.stringify({
+          code: 'from vex import *\nbrain = Brain()',
+          warnings: [{ line: 2, level: 'error', message: 'Brain is not connected.' }],
+          robotText: 'Target platform: VEXcode V5 Python',
+        }),
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers['content-type'], 'application/json; charset=utf-8');
+      assert.equal(res.headers['cache-control'], 'no-store');
+      assert.deepEqual(res.json, {
+        ok: true,
+        fixed: 'from vex import *\nbrain = Brain()',
+        provider: 'groq',
+        model: 'groq-fix-test',
+      });
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('/fix route returns provider_error when the AI reply is malformed', async () => {
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async () =>
+    new Response(
+      JSON.stringify({
+        choices: [{ message: { content: '```python\nI cannot fix this program.\n```' } }],
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    )) as typeof fetch;
+  try {
+    await withFixRoute({ groq: 'test-groq', groqModel: 'groq-fix-test' }, async (baseUrl) => {
+      const res = await postJson(
+        baseUrl + '/fix',
+        JSON.stringify({
+          code: 'from vex import *\nbrain = Brain()',
+          warnings: [{ line: 2, level: 'error', message: 'Brain is not connected.' }],
+        }),
+      );
+      assert.equal(res.status, 200);
+      assert.equal(res.headers['content-type'], 'application/json; charset=utf-8');
+      assert.deepEqual(res.json, {
+        ok: false,
+        code: 'provider_error',
+        error: 'The AI reply did not contain a complete Python code block. Try again.',
+      });
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
