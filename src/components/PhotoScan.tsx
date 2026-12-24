@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties } from 'react';
 import type { AiStatus, ScanItem } from '../api';
 import { aiScan } from '../api';
 import { CATEGORY_META, PARTS, getPart } from '../parts';
+import { PartArt } from './PartArt';
 
 interface Props {
   robotName: string;
@@ -371,8 +373,8 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
                     {crops[r.partId] && (
                       <img className="scan-crop" src={crops[r.partId]} alt={`Photo crop of ${part.name}`} />
                     )}
-                    <span className="badge" style={{ background: meta.color }}>
-                      {part.short}
+                    <span className="part-pic" style={{ '--part-accent': meta.color } as CSSProperties}>
+                      <PartArt partId={part.id} />
                     </span>
                     <div className="scan-info">
                       <span className="scan-name">{part.name}</span>

@@ -23,6 +23,7 @@ export interface DragInfo {
 
 export interface Ghost {
   partId: string;
+  rotation: Rotation;
   x: number;
   y: number;
   offsetX: number;

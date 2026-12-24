@@ -31,7 +31,6 @@ export type MotorRole = 'left' | 'right' | 'arm' | 'intake' | 'unused';
 export interface Part {
   id: string;
   name: string;
-  short: string;
   category: Category;
   /** Width in grid cells when the part is not rotated. */
   w: number;

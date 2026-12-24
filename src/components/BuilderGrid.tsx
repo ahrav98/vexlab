@@ -1,6 +1,7 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Robot } from '../types';
 import { CATEGORY_META, CELL, COLS, ROWS, dims, getPart } from '../parts';
+import { PartArt } from './PartArt';
 
 export interface GridMarker {
   /** Center in grid cells. */
@@ -95,7 +96,7 @@ export function BuilderGrid({
                 }
               }}
             >
-              <span className="placed-short">{part.short}</span>
+              <PartArt partId={p.partId} rotation={p.rotation} className="placed-art" />
               {w >= 3 && h >= 2 && <span className="placed-label">{p.label}</span>}
               {p.port && <span className="placed-port">P{p.port}</span>}
             </div>

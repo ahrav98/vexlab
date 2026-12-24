@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
 import { CATEGORIES, CATEGORY_META, PARTS, partFitsKit } from '../parts';
+import { PartArt } from './PartArt';
 import type { KitFilter } from '../parts';
 
 interface Props {
@@ -62,8 +63,8 @@ export function Library({ onStartDrag, onPlace }: Props) {
                     if (e.detail === 0) onPlace(p.id);
                   }}
                 >
-                  <span className="badge" style={{ background: meta.color }}>
-                    {p.short}
+                  <span className="part-pic" style={{ '--part-accent': meta.color } as CSSProperties}>
+                    <PartArt partId={p.id} />
                   </span>
                   <span className="lib-text">
                     <span className="lib-name">{p.name}</span>

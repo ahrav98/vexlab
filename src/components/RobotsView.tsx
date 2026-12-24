@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import type { Robot } from '../types';
 import { getPart, robotCounts } from '../parts';
 import { TEMPLATES } from '../templates';
+import { PartArt } from './PartArt';
 
 interface Props {
   robots: Robot[];
@@ -80,7 +81,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
                   if (!part) return null;
                   return (
                     <span key={`${tp.partId}-${i}`} className="preview-chip">
-                      {part.short}
+                      <PartArt partId={part.id} />
                     </span>
                   );
                 })}
@@ -114,7 +115,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
                     if (!part) return null;
                     return (
                       <span key={p.id} className="preview-chip">
-                        {part.short}
+                        <PartArt partId={part.id} />
                       </span>
                     );
                   })

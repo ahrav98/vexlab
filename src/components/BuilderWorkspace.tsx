@@ -7,6 +7,7 @@ import { BuilderGrid } from './BuilderGrid';
 import { Scene3D } from './Scene3D';
 import { Inspector } from './Inspector';
 import { DryRunBar } from './DryRunBar';
+import { PartArt } from './PartArt';
 
 /** The 2D/3D builder, part library, and inspector. It reads all builder state from context. */
 export function BuilderWorkspace() {
@@ -146,7 +147,7 @@ export function BuilderWorkspace() {
             height: ghost.h * CELL - 4,
           }}
         >
-          {ghostPart.short}
+          <PartArt partId={ghost.partId} rotation={ghost.rotation} />
         </div>
       )}
     </main>

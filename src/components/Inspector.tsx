@@ -1,6 +1,8 @@
+import type { CSSProperties } from 'react';
 import type { MotorRole, PlacedPart, Robot, RobotHardware } from '../types';
 import { CATEGORY_META, getPart, maxPorts, robotCounts } from '../parts';
 import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
+import { PartArt } from './PartArt';
 import { RobotCheck } from './RobotCheck';
 import { HardwareSettings } from './HardwareSettings';
 
@@ -30,8 +32,8 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
         </div>
 
         <div className="selected-card">
-          <span className="badge big" style={{ background: color }}>
-            {part.short}
+          <span className="part-pic big" style={{ '--part-accent': color } as CSSProperties}>
+            <PartArt partId={part.id} />
           </span>
           <div>
             <div className="selected-name">{part.name}</div>
@@ -148,7 +150,12 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
           {placed.map(({ placed: p, part: pt }) => (
             <li key={p.id}>
               <button type="button" className="part-row" onClick={() => onSelect(p.id)}>
-                <span className="dot" style={{ background: CATEGORY_META[pt!.category].color }} aria-hidden="true" />
+                <span
+                  className="part-pic small"
+                  style={{ '--part-accent': CATEGORY_META[pt!.category].color } as CSSProperties}
+                >
+                  <PartArt partId={pt!.id} />
+                </span>
                 <span className="part-row-name">{p.label}</span>
                 {pt!.port && <span className="part-row-port">{p.port ? `Port ${p.port}` : 'No port'}</span>}
               </button>

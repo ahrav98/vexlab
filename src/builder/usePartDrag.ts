@@ -28,6 +28,7 @@ export function usePartDrag({ robotRef, addPlaced, movePlaced, selectPart, showT
     const { w, h } = dims(part, info.rotation);
     setGhost({
       partId: info.partId,
+      rotation: info.rotation,
       x: info.x,
       y: info.y,
       offsetX: info.offsetX,
