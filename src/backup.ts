@@ -1,6 +1,6 @@
 import { cleanChatList } from './clipboard';
 import type { ChatMsg } from './clipboard';
-import { normalizeRobot } from './storage';
+import { cloneRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
 import type { Robot } from './types';
 
@@ -61,6 +61,48 @@ export function parseBackup(text: string): BackupResult {
     }
   }
   return { ok: true, robots, chats };
+}
+
+export interface PendingBackupRobot {
+  robot: Robot;
+  id: string;
+  chats: ChatMsg[] | null;
+}
+
+/** Prepare a parsed backup for the latest app state, with new ids for each added robot. */
+export function prepareBackupRestore(parsed: Extract<BackupResult, { ok: true }>): PendingBackupRobot[] {
+  return parsed.robots.map((robot) => {
+    const oldChats = parsed.chats[robot.id];
+    return {
+      robot,
+      id: newId(),
+      chats: oldChats && oldChats.length > 0 ? cleanChatList(oldChats) : null,
+    };
+  });
+}
+
+/** Add backup chats to the latest chat map and keep all current chats. */
+export function mergeBackupChats(
+  chats: Record<string, ChatMsg[]>,
+  pending: PendingBackupRobot[],
+): Record<string, ChatMsg[]> {
+  const next = { ...chats };
+  for (const item of pending) {
+    if (item.chats) next[item.id] = item.chats;
+  }
+  return next;
+}
+
+/** Add backup robots to the latest robot list with unique names. */
+export function mergeBackupRobots(robots: Robot[], pending: PendingBackupRobot[], now = Date.now()): Robot[] {
+  const names = robots.map((r) => r.name);
+  const added: Robot[] = [];
+  for (const item of pending) {
+    const name = uniqueRobotName(item.robot.name, names);
+    names.push(name);
+    added.push({ ...cloneRobot(item.robot), id: item.id, name, createdAt: now, updatedAt: now });
+  }
+  return [...robots, ...added];
 }
 
 function toBase64Url(bytes: Uint8Array): string {

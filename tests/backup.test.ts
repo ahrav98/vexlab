@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createElement } from 'react';
+import type { Dispatch, SetStateAction } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BACKUP_VERSION,
   buildBackup,
@@ -13,6 +16,9 @@ import { cleanChatList, cleanChatMsg } from '../src/clipboard.ts';
 import type { ChatMsg } from '../src/clipboard.ts';
 import { COLS, ROWS, dims, getPart } from '../src/parts.ts';
 import { cloneRobot, createRobot, normalizeRobot, uniqueRobotName } from '../src/storage.ts';
+import type { AppState } from '../src/storage.ts';
+import { useRobotCommands } from '../src/useRobotCommands.ts';
+import type { UseBuilderResult } from '../src/builder/useBuilder.ts';
 import type { Robot, SavedProgram } from '../src/types.ts';
 import { iqRobotParts, mkRobot, v5ArmRobot, v5DriveParts } from './helpers.ts';
 
@@ -154,6 +160,95 @@ test('parseBackup drops unsafe chat sources and keeps http links', () => {
     { title: 'Also good', url: 'http://example.com' },
   ]);
   assert.equal('sources' in res.chats.r1[1], false);
+});
+
+test('restoreBackup keeps robots and chats changed during a slow file read', async () => {
+  const backupRobot = mkRobot('Robot 2', [], []);
+  const backupArm = mkRobot('Backup Arm', [], []);
+  const backupChat: ChatMsg[] = [{ id: 'b1', role: 'assistant', mode: 'vex', content: 'From backup', ts: 2 }];
+  const backupText = buildBackup(
+    { robots: [backupRobot, backupArm], currentId: backupRobot.id },
+    { [backupRobot.id]: backupChat },
+  );
+
+  let releaseRead!: () => void;
+  const readGate = new Promise<void>((resolve) => {
+    releaseRead = resolve;
+  });
+  const file = {
+    size: backupText.length,
+    text: async () => {
+      await readGate;
+      return backupText;
+    },
+  } as unknown as File;
+
+  const original = mkRobot('My First Robot', [], []);
+  const addedDuringRead = mkRobot('Robot 2', [], []);
+  const duringReadMsg: ChatMsg = { id: 'c1', role: 'user', mode: 'vex', content: 'Sent during read', ts: 1 };
+  let state: AppState = { robots: [original], currentId: original.id };
+  let chats: Record<string, ChatMsg[]> = {};
+  const toasts: string[] = [];
+  const setState: Dispatch<SetStateAction<AppState>> = (action) => {
+    state = typeof action === 'function' ? (action as (prev: AppState) => AppState)(state) : action;
+  };
+  const setChats: Dispatch<SetStateAction<Record<string, ChatMsg[]>>> = (action) => {
+    chats =
+      typeof action === 'function'
+        ? (action as (prev: Record<string, ChatMsg[]>) => Record<string, ChatMsg[]>)(chats)
+        : action;
+  };
+
+  let rendered: ReturnType<typeof useRobotCommands> | undefined;
+  function Harness() {
+    rendered = useRobotCommands({
+      state,
+      setState,
+      robotRef: { current: original },
+      changeCurrent: () => {},
+      forgetHistory: () => {},
+      builder: { selectPart: () => {}, closeDryRun: () => {}, setView: () => {} } as unknown as UseBuilderResult,
+      setView: () => {},
+      shareUrl: null,
+      setShareUrl: () => {},
+      chats,
+      setChats,
+      showToast: (text) => toasts.push(text),
+    });
+    return null;
+  }
+
+  const g = globalThis as unknown as { window?: unknown };
+  const hadWindow = Object.prototype.hasOwnProperty.call(g, 'window');
+  const originalWindow = g.window;
+  g.window = { scrollTo: () => {} };
+  try {
+    renderToStaticMarkup(createElement(Harness));
+    const commands = rendered;
+    assert.ok(commands);
+
+    const restorePromise = commands.restoreBackup(file);
+    // Edits made while file.text() is still waiting:
+    state = { robots: [...state.robots, addedDuringRead], currentId: addedDuringRead.id };
+    chats = { ...chats, [original.id]: [duringReadMsg] };
+    releaseRead();
+    await restorePromise;
+
+    assert.equal(state.robots.length, 4);
+    assert.deepEqual(state.robots.slice(0, 2), [original, addedDuringRead]);
+    const restoredRobot2 = state.robots[2];
+    const restoredArm = state.robots[3];
+    assert.equal(restoredRobot2.name, 'Robot 2 (2)');
+    assert.equal(restoredArm.name, 'Backup Arm');
+    assert.equal(state.currentId, restoredRobot2.id);
+    assert.deepEqual(chats[original.id], [duringReadMsg]);
+    assert.deepEqual(chats[restoredRobot2.id], backupChat);
+    assert.equal(restoredArm.id in chats, false);
+    assert.deepEqual(toasts, ['Added 2 robots from the backup.']);
+  } finally {
+    if (hadWindow) g.window = originalWindow;
+    else delete g.window;
+  }
 });
 
 test('normalizeRobot drops unknown parts, fixes bad values, and moves overlapping parts', () => {

@@ -1,15 +1,24 @@
 import { useEffect } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
-import { cloneRobot, createRobot, newId, uniqueRobotName } from './storage';
+import { createRobot, newId, uniqueRobotName } from './storage';
 import type { ChangeOptions } from './history';
 import type { AppView, Robot } from './types';
 import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
-import { buildBackup, buildShareLink, downloadText, parseBackup, parseShareHash } from './backup';
+import {
+  buildBackup,
+  buildShareLink,
+  downloadText,
+  mergeBackupChats,
+  mergeBackupRobots,
+  parseBackup,
+  parseShareHash,
+  prepareBackupRestore,
+} from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
 import { hardwareNote, resolveHardware } from './hardware';
-import { cleanChatList, copyText } from './clipboard';
+import { copyText } from './clipboard';
 import type { ChatMsg } from './clipboard';
 import { placeScannedParts } from './photoBuild';
 import type { UseBuilderResult } from './builder/useBuilder';
@@ -228,26 +237,20 @@ export function useRobotCommands({
       showToast(parsed.error);
       return;
     }
-    const names = state.robots.map((r) => r.name);
-    const nextChats: Record<string, ChatMsg[]> = { ...chats };
-    const added: Robot[] = [];
-    const now = Date.now();
-    for (const oldRobot of parsed.robots) {
-      const freshId = newId();
-      const name = uniqueRobotName(oldRobot.name, names);
-      names.push(name);
-      added.push({ ...cloneRobot(oldRobot), id: freshId, name, createdAt: now, updatedAt: now });
-      const oldChats = parsed.chats[oldRobot.id];
-      if (oldChats && oldChats.length > 0) nextChats[freshId] = cleanChatList(oldChats);
-    }
-    if (added.length === 0) {
+    const pending = prepareBackupRestore(parsed);
+    if (pending.length === 0) {
       showToast('This backup has no usable robots in it.');
       return;
     }
-    setChats(nextChats);
-    setState((s) => ({ robots: [...s.robots, ...added], currentId: added[0].id }));
+    const now = Date.now();
+    // Use updaters so edits made while the backup file loads are not overwritten.
+    setChats((prev) => mergeBackupChats(prev, pending));
+    setState((s) => ({
+      robots: mergeBackupRobots(s.robots, pending, now),
+      currentId: pending[0].id,
+    }));
     resetBuilder({ openBuilder: true });
-    showToast(`Added ${added.length} robot${added.length === 1 ? '' : 's'} from the backup.`);
+    showToast(`Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`);
   }
 
   function openShare() {
