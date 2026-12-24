@@ -7,6 +7,9 @@ import {
   FIELD_IN,
   FIELD_PAD,
   FIELD_VIEW,
+  LEG_SPEED_MAX,
+  LEG_SPEED_MIN,
+  LEG_SPEED_STEP,
   MARK_HANDLE_OFFSET,
   MAX_MARKS,
   MAX_WAYPOINTS,
@@ -14,13 +17,17 @@ import {
   buildRouteCode,
   buildRouteTimeline,
   clampCoord,
+  clampLegSpeed,
   clampMark,
   cleanPathPlan,
   copyPathPlan,
+  defaultLegOptions,
   defaultPathPlan,
   findRouteHits,
   formatNum,
   headingTo,
+  legFacing,
+  legOptions,
   markAtPoint,
   markLabel,
   markShortLabel,
@@ -28,7 +35,7 @@ import {
   resetRoutePlan,
   resizeFieldMark,
 } from '../pathPlan';
-import type { FieldMarkKind, PathPlan, RouteHit } from '../pathPlan';
+import type { FieldMarkKind, LegOptions, PathPlan, RouteHit } from '../pathPlan';
 import {
   MAX_NAMED_ROUTES,
   ROUTE_NAME_MAX,
@@ -66,7 +73,6 @@ const MIN_HANDLE_IN = 5.4;
 const HANDLE_HIT_R = 5;
 const MARKER_HIT_R = 7.5;
 const RESIZE_HIT_R = 5.2;
-
 /** Keep a handle's hit circle clear of its own marker and the next marker at the other end of the leg. */
 function handleHitRadius(len: number, legLen: number): number {
   return Math.min(HANDLE_HIT_R, Math.max(2, Math.min(len, legLen - len) - 1));
@@ -109,6 +115,55 @@ function routeWithDraft(routes: NamedPathRoute[], activeId: string, name: string
   return routes.map((route) => (route.id === activeId ? { ...route, name, plan: cleanPathPlan(plan) } : route));
 }
 
+/** Speed box that lets the user type a value, then clamps it when the box loses focus. */
+function LegSpeedInput({ speed, label, onChange }: { speed: number; label: string; onChange: (speed: number) => void }) {
+  const [draft, setDraft] = useState(String(speed));
+
+  useEffect(() => {
+    setDraft(String(speed));
+  }, [speed]);
+
+  function commit(raw: string) {
+    if (raw.trim() === '') {
+      setDraft(String(speed));
+      return;
+    }
+    const next = clampLegSpeed(Number(raw), speed);
+    setDraft(String(next));
+    if (next !== speed) onChange(next);
+  }
+
+  return (
+    <input
+      className="planner-leg-speed-input"
+      type="number"
+      inputMode="numeric"
+      min={LEG_SPEED_MIN}
+      max={LEG_SPEED_MAX}
+      step={LEG_SPEED_STEP}
+      value={draft}
+      aria-label={label}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const n = Number(raw);
+        if (raw.trim() !== '' && Number.isFinite(n) && n >= LEG_SPEED_MIN && n <= LEG_SPEED_MAX) {
+          const next = clampLegSpeed(n, speed);
+          if (next !== speed) onChange(next);
+        }
+      }}
+      onFocus={(e) => e.currentTarget.select()}
+      onBlur={(e) => commit(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          e.currentTarget.blur();
+        }
+      }}
+    />
+  );
+}
+
 export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: Props) {
   const [initialBook] = useState<PathRouteBook>(() => loadPathBook(robot.id));
   const [routes, setRoutes] = useState<NamedPathRoute[]>(initialBook.routes);
@@ -141,8 +196,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const firstError = codeResult.issues.find((issue) => issue.level === 'error')?.message;
   const routeSummary = `${plan.waypoints.length} waypoint${plan.waypoints.length === 1 ? '' : 's'} · ${analysis.turnCount} turn${analysis.turnCount === 1 ? '' : 's'} · ${formatNum(analysis.totalInches)} in`;
   const activeRoute = routes.find((route) => route.id === activeId) ?? routes[0];
-  const dirty =
-    routeName !== activeRoute.name || JSON.stringify(cleanPathPlan(plan)) !== JSON.stringify(activeRoute.plan);
+  const cleanPlan = cleanPathPlan(plan);
+  const dirty = routeName !== activeRoute.name || JSON.stringify(cleanPlan) !== JSON.stringify(activeRoute.plan);
   const activeDisplayName = routeName.trim() || 'Unnamed route';
   const atRouteLimit = routes.length >= MAX_NAMED_ROUTES;
   const placingCopy =
@@ -472,7 +527,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     commit((prev) =>
-      prev.waypoints.length >= MAX_WAYPOINTS ? prev : { ...prev, waypoints: [...prev.waypoints, { id: newId(), x, y }] },
+      prev.waypoints.length >= MAX_WAYPOINTS
+        ? prev
+        : { ...prev, waypoints: [...prev.waypoints, { id: newId(), x, y, ...defaultLegOptions() }] },
     );
   }
 
@@ -518,7 +575,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     commit((prevPlan) =>
       prevPlan.waypoints.length >= MAX_WAYPOINTS
         ? prevPlan
-        : { ...prevPlan, waypoints: [...prevPlan.waypoints, { id: newId(), x: add.x, y: add.y }] },
+        : { ...prevPlan, waypoints: [...prevPlan.waypoints, { id: newId(), x: add.x, y: add.y, ...defaultLegOptions() }] },
     );
   }
 
@@ -529,11 +586,22 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     });
   }
 
+  function updateLegOptions(id: string, patch: Partial<LegOptions>) {
+    commit((prev) => ({
+      ...prev,
+      waypoints: prev.waypoints.map((w) => {
+        if (w.id !== id) return w;
+        const next = { ...legOptions(w), ...patch };
+        return { ...w, ...next, speed: clampLegSpeed(next.speed) };
+      }),
+    }));
+  }
+
   function addFinalTurn() {
     if (plan.waypoints.length === 0 || analysis.driveCount === 0) return;
     const last = plan.waypoints[plan.waypoints.length - 1];
     const prevPoint = plan.waypoints.length >= 2 ? plan.waypoints[plan.waypoints.length - 2] : plan.start;
-    const arrival = headingTo(prevPoint, last);
+    const arrival = legFacing(prevPoint, last, legOptions(last).reverse);
     commit((prev) => ({ ...prev, finalHeading: normHeading(Math.round(arrival + 90)) }));
   }
 
@@ -633,7 +701,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       else if (prev.finalHeading !== null) current = prev.finalHeading;
       else {
         const prevPoint = idx === 0 ? prev.start : prev.waypoints[idx - 1];
-        current = headingTo(prevPoint, wp);
+        current = legFacing(prevPoint, wp, legOptions(wp).reverse);
       }
       return applyTurnHeading(prev, idx, normHeading(current + delta));
     });
@@ -696,9 +764,11 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     const heading = last
       ? plan.finalHeading !== null
         ? plan.finalHeading
-        : headingTo(prev, wp)
-      : headingTo(wp, next);
-    const legLen = last ? Math.hypot(wp.x - prev.x, wp.y - prev.y) : Math.hypot(next.x - wp.x, next.y - wp.y);
+        : legFacing(prev, wp, legOptions(wp).reverse)
+      : next
+        ? headingTo(wp, next)
+        : headingTo(prev, wp);
+    const legLen = last ? Math.hypot(wp.x - prev.x, wp.y - prev.y) : next ? Math.hypot(next.x - wp.x, next.y - wp.y) : 0;
     const len = clamp(legLen * 0.5, MIN_HANDLE_IN, TURN_HANDLE_IN);
     return {
       heading,
@@ -719,8 +789,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
           <h1>Path planner</h1>
           <p>
             Plan an autonomous route on a top-down field. Keep several named routes for this robot, then switch, duplicate,
-            save, or delete them. Drag the start point, waypoints, and turn arrows. Tap the field to add a waypoint. Choose
-            Obstacle or Game piece, then tap the field where it should go.
+            save, or delete them. Drag the start point, waypoints, and turn arrows. Tap the field to add a waypoint. Set each
+            leg's speed, reverse, and rolling turn in Leg options. Choose Obstacle or Game piece, then tap the field where it
+            should go.
           </p>
         </div>
         <div className="planner-actions">
@@ -1264,9 +1335,10 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
           </div>
           <p className="canvas-foot">
             Drag the start point and its blue arrow to set where the robot starts and which way it faces. Drag a waypoint or
-            its arrow to change the next leg and turn. Choose an obstacle or game piece, tap the field to place it, then drag
-            it to move it. Drag its handle to resize it. Arrow keys make small moves; hold Shift for 6 in. or 15°. Delete
-            removes a focused waypoint or mark.
+            its arrow to change the next leg and turn. Each leg has its own speed, reverse, and rolling-turn option. Reverse
+            legs face away from the waypoint. A rolling turn rounds the corner at the start of a leg while the robot drives.
+            Choose an obstacle or game piece, tap the field to place it, then drag it to move it. Drag its handle to resize it.
+            Arrow keys make small moves; hold Shift for 6 in. or 15°. Delete removes a focused waypoint or mark.
           </p>
         </section>
 
@@ -1288,6 +1360,75 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
               </ol>
             ) : (
               <p className="planner-empty">No drive steps yet. Add a waypoint to make a route.</p>
+            )}
+
+            {plan.waypoints.length > 0 && (
+              <div className="planner-points-wrap">
+                <h3>Leg options</h3>
+                <ul className="planner-legs">
+                  {plan.waypoints.map((wp, i) => {
+                    const options = legOptions(wp);
+                    const from = i === 0 ? plan.start : plan.waypoints[i - 1];
+                    const fromPoint = from ?? plan.start;
+                    const legLength = Math.hypot(wp.x - fromPoint.x, wp.y - fromPoint.y);
+                    return (
+                      <li key={wp.id} className="planner-leg-row">
+                        <div className="planner-leg-head">
+                          <strong>Leg {i + 1}</strong>
+                          <span className="planner-leg-path">
+                            {i === 0 ? 'Start' : `Waypoint ${i}`} → Waypoint {i + 1}
+                          </span>
+                          <span className="planner-leg-distance">
+                            {legLength < 1 ? 'Under 1 in.' : `${formatNum(legLength)} in.`}
+                          </span>
+                        </div>
+                        <div className="planner-leg-fields">
+                          <label className="planner-leg-field">
+                            <span>Speed</span>
+                            <LegSpeedInput
+                              key={`${activeId}-${wp.id}`}
+                              speed={options.speed}
+                              label={`Leg ${i + 1} speed percent`}
+                              onChange={(speed) => updateLegOptions(wp.id, { speed })}
+                            />
+                            <span>%</span>
+                          </label>
+                          <label className="planner-leg-field planner-leg-check">
+                            <input
+                              type="checkbox"
+                              checked={options.reverse}
+                              aria-label={`Leg ${i + 1} reverse`}
+                              onChange={(e) => updateLegOptions(wp.id, { reverse: e.target.checked })}
+                            />
+                            Reverse
+                          </label>
+                          <label
+                            className="planner-leg-field planner-leg-check"
+                            title="Round the corner at the start of this leg while driving. Needs a turn and the same drive direction as the previous leg."
+                          >
+                            <input
+                              type="checkbox"
+                              checked={options.rollingTurn}
+                              aria-label={`Leg ${i + 1} rolling turn`}
+                              onChange={(e) => updateLegOptions(wp.id, { rollingTurn: e.target.checked })}
+                            />
+                            Rolling turn
+                          </label>
+                        </div>
+                        {options.rollingTurn && analysis.rollingNotes[i] && (
+                          <p className="planner-leg-note" role="status">
+                            {analysis.rollingNotes[i]}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+                <p className="planner-leg-hint">
+                  Reverse backs the robot along the leg. A rolling turn rounds the corner at the start of a leg while driving.
+                  It starts on leg 2 and needs a turn with the same drive direction as the leg before it.
+                </p>
+              </div>
             )}
 
             {plan.waypoints.length > 0 && (

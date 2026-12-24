@@ -2,20 +2,27 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FIELD_IN,
+  LEG_SPEED_MAX,
+  LEG_SPEED_MIN,
   MARK_HANDLE_OFFSET,
   MARK_LIMITS,
   MAX_MARKS,
   MAX_WAYPOINTS,
+  ROUTE_SPEED,
   analyzeRoute,
   buildRoute,
   buildRouteCode,
   buildRouteTimeline,
+  clampLegSpeed,
   cleanPathPlan,
   copyPathPlan,
+  defaultLegOptions,
   defaultPathPlan,
   findRouteHits,
   formatNum,
   headingTo,
+  legFacing,
+  legOptions,
   markAtPoint,
   markLabel,
   markShortLabel,
@@ -31,7 +38,7 @@ import { getPart, partPlatform } from '../src/parts.ts';
 import { iqRobot, v5ArmRobot, v5Drive, mkPart, mkRobot, noMotorRobot, oneMotorRobot } from './helpers.ts';
 
 function planWith(
-  waypoints: { x: number; y: number }[],
+  waypoints: { x: number; y: number; speed?: number; reverse?: boolean; rollingTurn?: boolean }[],
   start = { x: 72, y: 120, heading: 0 },
   finalHeading: number | null = null,
   marks: FieldMark[] = [],
@@ -70,7 +77,13 @@ test('the default plan is a short straight route inside the field', () => {
   assert.ok(plan.start.x >= 0 && plan.start.x <= FIELD_IN && plan.start.y >= 0 && plan.start.y <= FIELD_IN);
   const analysis = analyzeRoute(plan);
   assert.equal(analysis.steps.length, 1);
-  assert.deepEqual(analysis.steps[0], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  assert.deepEqual(analysis.steps[0], {
+    kind: 'drive',
+    inches: 48,
+    direction: 'forward',
+    speed: ROUTE_SPEED,
+    label: 'Drive forward 48 in.',
+  });
   assert.equal(analysis.totalInches, 48);
   assert.equal(analysis.turnCount, 0);
   assert.equal(analysis.driveCount, 1);
@@ -81,9 +94,9 @@ test('a right-angle corner turns at the waypoint before the next drive', () => {
   const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }]);
   const analysis = analyzeRoute(plan);
   assert.deepEqual(analysis.steps, [
-    { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' },
-    { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' },
-    { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' },
+    { kind: 'drive', inches: 48, direction: 'forward', speed: 50, label: 'Drive forward 48 in.' },
+    { kind: 'turn', direction: 'right', degrees: 90, speed: 50, label: 'Turn right 90°' },
+    { kind: 'drive', inches: 48, direction: 'forward', speed: 50, label: 'Drive forward 48 in.' },
   ]);
   assert.equal(analysis.turnCount, 1);
   assert.equal(analysis.driveCount, 2);
@@ -96,8 +109,20 @@ test('a right-angle corner turns at the waypoint before the next drive', () => {
 test('start heading and final heading add turns at the start and at the last waypoint', () => {
   const startTurn = planWith([{ x: 72, y: 72 }], { x: 72, y: 120, heading: 90 });
   const a1 = analyzeRoute(startTurn);
-  assert.deepEqual(a1.steps[0], { kind: 'turn', direction: 'left', degrees: 90, label: 'Turn left 90°' });
-  assert.deepEqual(a1.steps[1], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  assert.deepEqual(a1.steps[0], {
+    kind: 'turn',
+    direction: 'left',
+    degrees: 90,
+    speed: 50,
+    label: 'Turn left 90°',
+  });
+  assert.deepEqual(a1.steps[1], {
+    kind: 'drive',
+    inches: 48,
+    direction: 'forward',
+    speed: 50,
+    label: 'Drive forward 48 in.',
+  });
   assert.deepEqual(a1.turnsAt[0], { direction: 'left', degrees: 90 });
 
   const finalRight = analyzeRoute(planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }], { x: 72, y: 120, heading: 0 }, 180));
@@ -105,6 +130,7 @@ test('start heading and final heading add turns at the start and at the last way
     kind: 'turn',
     direction: 'right',
     degrees: 90,
+    speed: 50,
     label: 'Turn right 90°',
   });
   assert.equal(finalRight.turnCount, 2);
@@ -115,6 +141,7 @@ test('start heading and final heading add turns at the start and at the last way
     kind: 'turn',
     direction: 'left',
     degrees: 90,
+    speed: 50,
     label: 'Turn left 90°',
   });
   assert.deepEqual(finalLeft.turnsAt[2], { direction: 'left', degrees: 90 });
@@ -146,7 +173,13 @@ test('tiny or overlapping legs are skipped without bad numbers', () => {
   const plan = planWith([{ x: 72, y: 120 }, { x: 72, y: 72 }]);
   const steps = buildRoute(plan);
   assert.equal(steps.length, 1);
-  assert.deepEqual(steps[0], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  assert.deepEqual(steps[0], {
+    kind: 'drive',
+    inches: 48,
+    direction: 'forward',
+    speed: 50,
+    label: 'Drive forward 48 in.',
+  });
   for (const s of steps) {
     assert.ok(s.kind === 'drive' ? Number.isFinite(s.inches) : Number.isFinite(s.degrees));
   }
@@ -430,6 +463,301 @@ test('resetRoutePlan resets the route and keeps the field marks', () => {
   assert.deepEqual(reset.waypoints, defaultPathPlan().waypoints);
   assert.equal(reset.finalHeading, null);
   assert.deepEqual(reset.marks, marks);
+});
+
+test('leg options default safely, clamp stored values, and copy with the route', () => {
+  assert.deepEqual(defaultLegOptions(), { speed: ROUTE_SPEED, reverse: false, rollingTurn: false });
+  assert.deepEqual(legOptions(undefined), defaultLegOptions());
+  assert.deepEqual(legOptions({}), defaultLegOptions());
+  assert.equal(clampLegSpeed(undefined), ROUTE_SPEED);
+  assert.equal(clampLegSpeed(''), ROUTE_SPEED);
+  assert.equal(clampLegSpeed('abc'), ROUTE_SPEED);
+  assert.equal(clampLegSpeed(1), LEG_SPEED_MIN);
+  assert.equal(clampLegSpeed(999), LEG_SPEED_MAX);
+  assert.equal(clampLegSpeed('62.6'), 63);
+  assert.equal(clampLegSpeed(-5, 75), LEG_SPEED_MIN);
+
+  assert.equal(legFacing({ x: 72, y: 72 }, { x: 120, y: 72 }), 90);
+  assert.equal(legFacing({ x: 72, y: 72 }, { x: 120, y: 72 }, true), 270);
+
+  const cleaned = cleanPathPlan({
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [
+      { id: 'a', x: 72, y: 80, speed: 80, reverse: true, rollingTurn: true },
+      { id: 'b', x: 90, y: 80, speed: 500, reverse: 'yes', rollingTurn: 1 },
+      { id: 'c', x: 60, y: 80, speed: 2, reverse: false, rollingTurn: false },
+    ],
+    finalHeading: null,
+  });
+  assert.deepEqual(legOptions(cleaned.waypoints[0]), { speed: 80, reverse: true, rollingTurn: true });
+  assert.deepEqual(legOptions(cleaned.waypoints[1]), { speed: LEG_SPEED_MAX, reverse: false, rollingTurn: false });
+  assert.deepEqual(legOptions(cleaned.waypoints[2]), { speed: LEG_SPEED_MIN, reverse: false, rollingTurn: false });
+
+  const plan = planWith([{ x: 72, y: 72, speed: 75, reverse: true, rollingTurn: true }]);
+  let n = 0;
+  const copy = copyPathPlan(plan, () => `copy-${(n += 1)}`);
+  assert.deepEqual(legOptions(copy.waypoints[0]), { speed: 75, reverse: true, rollingTurn: true });
+  copy.waypoints[0].speed = 20;
+  copy.waypoints[0].reverse = false;
+  assert.equal(plan.waypoints[0].speed, 75);
+  assert.equal(plan.waypoints[0].reverse, true);
+});
+
+test('route analysis applies per-leg speed and reverse, and keeps point turns when a rolling turn cannot apply', () => {
+  const plan = planWith(
+    [
+      { x: 72, y: 72, speed: 30 },
+      { x: 120, y: 72, speed: 80, reverse: true, rollingTurn: true },
+    ],
+    { x: 72, y: 120, heading: 0 },
+    0,
+  );
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.steps, [
+    { kind: 'drive', inches: 48, direction: 'forward', speed: 30, label: 'Drive forward 48 in. at 30%' },
+    { kind: 'turn', direction: 'left', degrees: 90, speed: 80, label: 'Turn left 90° at 80%' },
+    { kind: 'drive', inches: 48, direction: 'reverse', speed: 80, label: 'Drive reverse 48 in. at 80%' },
+    { kind: 'turn', direction: 'right', degrees: 90, speed: 80, label: 'Turn right 90° at 80%' },
+  ]);
+  assert.deepEqual(analysis.turnsAt, [null, { direction: 'left', degrees: 90 }, { direction: 'right', degrees: 90 }]);
+  assert.deepEqual(analysis.rollingNotes, [null, 'Rolling turn needs the previous leg to drive the same way.']);
+  assert.equal(analysis.totalInches, 96);
+  assert.equal(analysis.turnCount, 2);
+  assert.equal(analysis.driveCount, 2);
+
+  const reverseFirst = analyzeRoute(planWith([{ x: 72, y: 72, reverse: true }], { x: 72, y: 120, heading: 0 }));
+  assert.equal(reverseFirst.steps[0].kind, 'turn');
+  assert.equal(reverseFirst.steps[0].kind === 'turn' ? reverseFirst.steps[0].direction : '', 'right');
+  assert.equal(reverseFirst.steps[0].kind === 'turn' ? reverseFirst.steps[0].degrees : 0, 180);
+  assert.deepEqual(reverseFirst.steps[1], {
+    kind: 'drive',
+    inches: 48,
+    direction: 'reverse',
+    speed: 50,
+    label: 'Drive reverse 48 in.',
+  });
+  assert.deepEqual(reverseFirst.turnsAt[0], { direction: 'right', degrees: 180 });
+
+  const rollingFirst = analyzeRoute(planWith([{ x: 72, y: 72, speed: 70, rollingTurn: true }]));
+  assert.equal(rollingFirst.steps.length, 1);
+  assert.deepEqual(rollingFirst.steps[0], {
+    kind: 'drive',
+    inches: 48,
+    direction: 'forward',
+    speed: 70,
+    label: 'Drive forward 48 in. at 70%',
+  });
+  assert.equal(rollingFirst.rollingNotes[0], 'Rolling turn starts on the second leg.');
+
+  const rollingStraight = analyzeRoute(planWith([{ x: 72, y: 72 }, { x: 72, y: 24, rollingTurn: true }]));
+  assert.equal(rollingStraight.steps.length, 2);
+  assert.deepEqual(rollingStraight.rollingNotes, [null, 'There is no turn at the start of this leg.']);
+});
+
+test('a forward rolling turn rounds the corner with an arc and shortens both drives', () => {
+  const plan = planWith(
+    [
+      { x: 72, y: 72, speed: 30 },
+      { x: 120, y: 72, speed: 80, rollingTurn: true },
+    ],
+    { x: 72, y: 120, heading: 0 },
+    0,
+  );
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.rollingNotes, [null, null]);
+  assert.equal(analysis.steps.length, 4);
+  assert.deepEqual(analysis.steps[0], {
+    kind: 'drive',
+    inches: 36,
+    direction: 'forward',
+    speed: 30,
+    label: 'Drive forward 36 in. at 30%',
+  });
+  const arc = analysis.steps[1];
+  assert.equal(arc.kind, 'arc');
+  if (arc.kind !== 'arc') assert.fail('expected a rolling arc');
+  assert.equal(arc.direction, 'right');
+  assert.equal(arc.degrees, 90);
+  assert.ok(Math.abs(arc.radius - 12) < 1e-9);
+  assert.equal(arc.speed, 80);
+  assert.equal(arc.reverse, false);
+  assert.equal(arc.legIndex, 1);
+  assert.equal(arc.label, 'Rolling turn right 90° · 18.8 in. arc at 80%');
+  assert.deepEqual(analysis.steps[2], {
+    kind: 'drive',
+    inches: 36,
+    direction: 'forward',
+    speed: 80,
+    label: 'Drive forward 36 in. at 80%',
+  });
+  assert.deepEqual(analysis.steps[3], {
+    kind: 'turn',
+    direction: 'left',
+    degrees: 90,
+    speed: 80,
+    label: 'Turn left 90° at 80%',
+  });
+  assert.deepEqual(analysis.turnsAt, [null, { direction: 'right', degrees: 90 }, { direction: 'left', degrees: 90 }]);
+  assert.equal(analysis.totalInches, 90.8);
+  assert.equal(analysis.turnCount, 2);
+  assert.equal(analysis.driveCount, 2);
+});
+
+test('a reverse rolling turn uses the same arc geometry while backing', () => {
+  const plan = planWith(
+    [
+      { x: 72, y: 120, reverse: true },
+      { x: 120, y: 120, reverse: true, rollingTurn: true, speed: 60 },
+    ],
+    { x: 72, y: 72, heading: 0 },
+  );
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.rollingNotes, [null, null]);
+  assert.deepEqual(analysis.steps, [
+    { kind: 'drive', inches: 36, direction: 'reverse', speed: 50, label: 'Drive reverse 36 in.' },
+    {
+      kind: 'arc',
+      direction: 'left',
+      degrees: 90,
+      radius: 12,
+      speed: 60,
+      reverse: true,
+      legIndex: 1,
+      label: 'Rolling turn left 90° · 18.8 in. arc at 60%',
+    },
+    { kind: 'drive', inches: 36, direction: 'reverse', speed: 60, label: 'Drive reverse 36 in. at 60%' },
+  ]);
+  assert.deepEqual(analysis.turnsAt, [null, { direction: 'left', degrees: 90 }, null]);
+  assert.equal(analysis.totalInches, 90.8);
+  assert.equal(analysis.turnCount, 1);
+  assert.equal(analysis.driveCount, 2);
+});
+
+test('route code uses rolling arcs with motor spins for V5 and IQ', () => {
+  const forwardPlan = planWith(
+    [
+      { x: 72, y: 72, speed: 30 },
+      { x: 120, y: 72, speed: 80, rollingTurn: true },
+    ],
+    { x: 72, y: 120, heading: 0 },
+    0,
+  );
+  const v5 = buildRouteCode(v5Drive(), forwardPlan);
+  assert.equal(v5.ok, true);
+  assert.deepEqual(v5.issues, []);
+  assert.match(v5.code, /drivetrain\.drive_for\(FORWARD, 36, INCHES, 30, PERCENT\)/);
+  assert.match(v5.code, /# Rolling turn right 90° around a 12 in\. radius/);
+  assert.match(v5.code, /right_motor = Motor\(Ports\.PORT2, GearSetting\.RATIO_18_1, True\).*reversed/);
+  assert.match(v5.code, /right_motor\.spin_for\(REVERSE, [\d.]+, DEGREES, 80, PERCENT, False\)/);
+  assert.match(v5.code, /left_motor\.spin_for\(FORWARD, [\d.]+, DEGREES, 80, PERCENT\)\n/);
+  assert.match(v5.code, /drivetrain\.drive_for\(FORWARD, 36, INCHES, 80, PERCENT\)/);
+  assert.match(v5.code, /drivetrain\.turn_for\(LEFT, 90, DEGREES, 80, PERCENT\)\n/);
+  assert.equal(/drivetrain\.turn_for\(RIGHT, 90/.test(v5.code), false);
+  assert.equal(v5.code.includes('drive_for(FORWARD, 48, INCHES'), false);
+  assert.deepEqual(checkCode(v5Drive(), v5.code).warnings, []);
+  // V5 defaults: track 295 mm, wheel 319.19 mm. The left wheel is on the outside of a right turn.
+  const v5Left = Number(/left_motor\.spin_for\(FORWARD, ([\d.]+), DEGREES, 80/.exec(v5.code)![1]);
+  const v5Right = Number(/right_motor\.spin_for\(REVERSE, ([\d.]+), DEGREES, 80/.exec(v5.code)![1]);
+  assert.ok(Math.abs(v5Left - 801) < 2);
+  assert.ok(Math.abs(v5Right - 279) < 2);
+  assert.ok(v5Left > v5Right);
+
+  const iq = buildRouteCode(iqRobot(), forwardPlan);
+  assert.equal(iq.ok, true);
+  assert.match(iq.code, /right_motor\.spin_for\(REVERSE, [\d.]+, DEGREES, 80, PERCENT, False\)/);
+  assert.match(iq.code, /left_motor\.spin_for\(FORWARD, [\d.]+, DEGREES, 80, PERCENT\)\n/);
+  assert.deepEqual(checkCode(iqRobot(), iq.code).warnings, []);
+
+  const reversePlan = planWith(
+    [
+      { x: 72, y: 120, reverse: true },
+      { x: 120, y: 120, reverse: true, rollingTurn: true, speed: 60 },
+    ],
+    { x: 72, y: 72, heading: 0 },
+  );
+  const reverse = buildRouteCode(v5Drive(), reversePlan);
+  assert.equal(reverse.ok, true);
+  assert.match(reverse.code, /right_motor\.spin_for\(FORWARD, [\d.]+, DEGREES, 60, PERCENT, False\)/);
+  assert.match(reverse.code, /left_motor\.spin_for\(REVERSE, [\d.]+, DEGREES, 60, PERCENT\)\n/);
+  assert.match(reverse.code, /drivetrain\.drive_for\(REVERSE, 36, INCHES, 60, PERCENT\)/);
+  assert.equal(/drivetrain\.turn_for\(LEFT, 90/.test(reverse.code), false);
+  assert.deepEqual(checkCode(v5Drive(), reverse.code).warnings, []);
+
+  const straight = buildRouteCode(v5Drive(), planWith([{ x: 72, y: 72, speed: 70, rollingTurn: true }]));
+  assert.equal(straight.ok, true);
+  assert.equal(straight.code.includes('spin_for'), false, 'a straight rolling leg has no arc');
+  assert.equal(straight.code.includes('turn_for'), false);
+
+  // Reversed motor flags flip the command direction, and the gear ratio scales motor degrees.
+  const geared = v5Drive();
+  geared.hardware = { reverseLeft: true, reverseRight: false, gearRatio: 2 };
+  const custom = buildRouteCode(geared, forwardPlan);
+  assert.equal(custom.ok, true);
+  assert.match(custom.code, /right_motor\.spin_for\(FORWARD, [\d.]+, DEGREES, 80, PERCENT, False\)/);
+  assert.match(custom.code, /left_motor\.spin_for\(REVERSE, [\d.]+, DEGREES, 80, PERCENT\)\n/);
+  const gearedLeft = Number(/left_motor\.spin_for\(REVERSE, ([\d.]+), DEGREES, 80/.exec(custom.code)![1]);
+  const gearedRight = Number(/right_motor\.spin_for\(FORWARD, ([\d.]+), DEGREES, 80/.exec(custom.code)![1]);
+  assert.ok(Math.abs(gearedLeft - v5Left * 2) < 1);
+  assert.ok(Math.abs(gearedRight - v5Right * 2) < 1);
+  assert.deepEqual(checkCode(geared, custom.code).warnings, []);
+});
+
+test('route dry run uses per-leg speed and reverse, and curves through rolling turns', () => {
+  const base = buildRouteTimeline(planWith([{ x: 72, y: 72 }]));
+  const fast = buildRouteTimeline(planWith([{ x: 72, y: 72, speed: 100 }]));
+  const slow = buildRouteTimeline(planWith([{ x: 72, y: 72, speed: 25 }]));
+  assert.equal(base[1].duration, 1460);
+  assert.equal(fast[1].duration, 730);
+  assert.equal(slow[1].duration, 2920);
+  assert.equal(fast[1].label, 'Drive forward 48 in. at 100%');
+  assert.equal(slow[1].label, 'Drive forward 48 in. at 25%');
+
+  const reverse = buildRouteTimeline(planWith([{ x: 120, y: 72, reverse: true }], { x: 72, y: 72, heading: 90 }));
+  assert.equal(reverse.length, 3);
+  assert.deepEqual(reverse[1], { x: 72, y: 72, heading: 270, label: 'Turn right 180°', duration: 1170 });
+  assert.deepEqual(reverse[2], { x: 120, y: 72, heading: 270, label: 'Drive reverse 48 in.', duration: 1460 });
+
+  const rollingPlan = planWith(
+    [
+      { x: 72, y: 72, speed: 30 },
+      { x: 120, y: 72, speed: 80, rollingTurn: true },
+    ],
+    { x: 72, y: 120, heading: 0 },
+    0,
+  );
+  const rolling = buildRouteTimeline(rollingPlan);
+  assert.equal(rolling.length, 7);
+  assert.deepEqual(rolling[0], { x: 72, y: 120, heading: 0, label: 'Start position', duration: 450 });
+  assert.deepEqual(rolling[1], { x: 72, y: 84, heading: 0, label: 'Drive forward 36 in. at 30%', duration: 2033 });
+  const arcLabel = 'Rolling turn right 90° · 18.8 in. arc at 80%';
+  assert.deepEqual(rolling[2], { x: 73.6, y: 78, heading: 30, label: arcLabel, duration: 182 });
+  assert.deepEqual(rolling[3], { x: 78, y: 73.6, heading: 60, label: arcLabel, duration: 182 });
+  assert.deepEqual(rolling[4], { x: 84, y: 72, heading: 90, label: arcLabel, duration: 184 });
+  assert.equal(rolling[3].y, 73.6, 'the midpoint of the arc is off the straight line between its ends');
+  assert.deepEqual(rolling[5], { x: 120, y: 72, heading: 90, label: 'Drive forward 36 in. at 80%', duration: 763 });
+  assert.deepEqual(rolling[6], { x: 120, y: 72, heading: 0, label: 'Turn left 90° at 80%', duration: 506 });
+  for (const frame of rolling) {
+    assert.ok(Number.isFinite(frame.x) && Number.isFinite(frame.y) && Number.isFinite(frame.heading));
+    assert.ok(Number.isFinite(frame.duration) && frame.duration > 0);
+  }
+
+  const reverseRolling = buildRouteTimeline(
+    planWith(
+      [
+        { x: 72, y: 120, reverse: true },
+        { x: 120, y: 120, reverse: true, rollingTurn: true, speed: 60 },
+      ],
+      { x: 72, y: 72, heading: 0 },
+    ),
+  );
+  assert.equal(reverseRolling.length, 6);
+  assert.deepEqual(reverseRolling[0], { x: 72, y: 72, heading: 0, label: 'Start position', duration: 450 });
+  assert.deepEqual(reverseRolling[1], { x: 72, y: 108, heading: 0, label: 'Drive reverse 36 in.', duration: 1220 });
+  const reverseArc = 'Rolling turn left 90° · 18.8 in. arc at 60%';
+  assert.deepEqual(reverseRolling[2], { x: 73.6, y: 114, heading: 330, label: reverseArc, duration: 243 });
+  assert.deepEqual(reverseRolling[3], { x: 78, y: 118.4, heading: 300, label: reverseArc, duration: 243 });
+  assert.deepEqual(reverseRolling[4], { x: 84, y: 120, heading: 270, label: reverseArc, duration: 245 });
+  assert.deepEqual(reverseRolling[5], { x: 120, y: 120, heading: 270, label: 'Drive reverse 36 in. at 60%', duration: 1017 });
 });
 
 test('mark overlap and resize helpers keep marks inside the field and inside their limits', () => {
