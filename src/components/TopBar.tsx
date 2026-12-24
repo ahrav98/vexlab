@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import type { AppView } from '../types';
 
 interface Props {
@@ -27,6 +28,19 @@ export function TopBar({
   onShare,
   onNewRobot,
 }: Props) {
+  const tabsRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const nav = tabsRef.current;
+    const active = nav?.querySelector<HTMLElement>('.tab.active');
+    if (!nav || !active) return;
+    const navRect = nav.getBoundingClientRect();
+    const activeRect = active.getBoundingClientRect();
+    if (activeRect.left < navRect.left || activeRect.right > navRect.right) {
+      nav.scrollLeft += activeRect.left - navRect.left - (nav.clientWidth - activeRect.width) / 2;
+    }
+  }, [view]);
+
   return (
     <header className="topbar">
       <div className="brand">
@@ -58,7 +72,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-actions">
-        <nav className="tabs" aria-label="Views">
+        <nav className="tabs" ref={tabsRef} aria-label="Views">
           <button type="button" className={view === 'builder' ? 'tab active' : 'tab'} onClick={() => onOpenView('builder')}>
             Builder
           </button>

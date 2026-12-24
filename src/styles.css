@@ -922,27 +922,72 @@ p {
   }
 }
 
-@media (max-width: 760px) {
+@media (max-width: 760px), (max-width: 950px) and (max-height: 480px) and (orientation: landscape) {
   .topbar {
-    padding: 10px 14px;
-    gap: 10px;
+    position: static;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  .brand-logo {
+    height: 26px;
   }
 
   .brand-sub {
     display: none;
   }
 
+  .topbar-actions {
+    display: contents;
+  }
+
+  .topbar-actions .btn {
+    order: 1;
+    min-height: 34px;
+    padding: 6px 10px;
+    font-size: 13px;
+  }
+
+  .topbar-actions .btn:first-of-type {
+    margin-left: auto;
+  }
+
   .topbar-mid {
-    order: 3;
+    order: 2;
     flex-basis: 100%;
+    gap: 8px;
   }
 
   .robot-name {
     flex: 1 1 auto;
   }
 
-  .topbar-actions {
-    margin-left: auto;
+  .tabs {
+    order: 3;
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    max-width: 100%;
+    padding: 3px;
+    gap: 2px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .tabs::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tab {
+    flex: 0 0 auto;
+    padding: 7px 10px;
+    font-size: 13px;
+    white-space: nowrap;
+  }
+
+  .tab:focus-visible {
+    outline-offset: -2px;
   }
 
   .workspace {
@@ -2103,13 +2148,6 @@ p {
     font-size: 12px;
   }
 
-  .tabs {
-    flex-wrap: wrap;
-  }
-
-  .tab {
-    padding: 8px 10px;
-  }
 }
 
 /* ---------- Kit filter (library) ---------- */
