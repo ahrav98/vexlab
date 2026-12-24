@@ -1,5 +1,7 @@
 import { cleanChatList } from './clipboard';
 import type { ChatMsg } from './clipboard';
+import { cleanRobotPathBook } from './pathStore';
+import type { PathRouteBook } from './pathStore';
 import { cloneRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
 import type { Robot } from './types';
@@ -7,8 +9,19 @@ import type { Robot } from './types';
 export const BACKUP_APP = 'VEX Lab';
 export const BACKUP_VERSION = 1;
 
-/** Make a backup file with all robots and chats. */
-export function buildBackup(state: AppState, chats: Record<string, ChatMsg[]>): string {
+/** Make a backup file with all robots, chats, saved routes, and field marks. */
+export function buildBackup(
+  state: AppState,
+  chats: Record<string, ChatMsg[]>,
+  paths: Record<string, PathRouteBook> = {},
+): string {
+  const cleanPaths: Record<string, PathRouteBook> = {};
+  for (const robot of state.robots) {
+    const book = paths[robot.id];
+    if (!book) continue;
+    const cleaned = cleanRobotPathBook(robot, book);
+    if (cleaned) cleanPaths[robot.id] = cleaned;
+  }
   return JSON.stringify(
     {
       app: BACKUP_APP,
@@ -16,6 +29,7 @@ export function buildBackup(state: AppState, chats: Record<string, ChatMsg[]>): 
       exportedAt: new Date().toISOString(),
       robots: state.robots,
       chats,
+      paths: cleanPaths,
     },
     null,
     2,
@@ -23,10 +37,10 @@ export function buildBackup(state: AppState, chats: Record<string, ChatMsg[]>): 
 }
 
 export type BackupResult =
-  | { ok: true; robots: Robot[]; chats: Record<string, ChatMsg[]> }
+  | { ok: true; robots: Robot[]; chats: Record<string, ChatMsg[]>; paths: Record<string, PathRouteBook> }
   | { ok: false; error: string };
 
-/** Read a backup file and check every robot and chat message. */
+/** Read a backup file and check every robot, chat message, and saved route. */
 export function parseBackup(text: string): BackupResult {
   let data: unknown;
   try {
@@ -37,7 +51,7 @@ export function parseBackup(text: string): BackupResult {
   if (!data || typeof data !== 'object') {
     return { ok: false, error: 'That file is not a VEX Lab backup.' };
   }
-  const raw = data as { version?: unknown; robots?: unknown; chats?: unknown };
+  const raw = data as { version?: unknown; robots?: unknown; chats?: unknown; paths?: unknown };
   if (typeof raw.version === 'number' && raw.version > BACKUP_VERSION) {
     return { ok: false, error: 'That backup came from a newer version of VEX Lab. Update the app and try again.' };
   }
@@ -60,13 +74,24 @@ export function parseBackup(text: string): BackupResult {
       if (cleaned.length > 0) chats[robotId] = cleaned;
     }
   }
-  return { ok: true, robots, chats };
+  const paths: Record<string, PathRouteBook> = {};
+  if (raw.paths && typeof raw.paths === 'object' && !Array.isArray(raw.paths)) {
+    const robotsById = new Map(robots.map((robot) => [robot.id, robot]));
+    for (const [robotId, rawBook] of Object.entries(raw.paths as Record<string, unknown>)) {
+      const robot = robotsById.get(robotId);
+      if (!robot) continue;
+      const cleaned = cleanRobotPathBook(robot, rawBook);
+      if (cleaned) paths[robotId] = cleaned;
+    }
+  }
+  return { ok: true, robots, chats, paths };
 }
 
 export interface PendingBackupRobot {
   robot: Robot;
   id: string;
   chats: ChatMsg[] | null;
+  pathBook: PathRouteBook | null;
 }
 
 /** Prepare a parsed backup for the latest app state, with new ids for each added robot. */
@@ -77,6 +102,7 @@ export function prepareBackupRestore(parsed: Extract<BackupResult, { ok: true }>
       robot,
       id: newId(),
       chats: oldChats && oldChats.length > 0 ? cleanChatList(oldChats) : null,
+      pathBook: parsed.paths[robot.id] ?? null,
     };
   });
 }

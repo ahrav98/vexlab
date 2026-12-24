@@ -24,7 +24,7 @@ import { cleanFixUndo, restoreProgramsByFix } from './fixUndo';
 import { placeScannedParts } from './photoBuild';
 import { designToPlacedParts } from './design';
 import type { DesignLayout } from './design';
-import { deletePathPlan } from './pathStore';
+import { deletePathPlan, loadPathBooksForBackup, pathFieldForRobot, savePathBook } from './pathStore';
 import type { UseBuilderResult } from './builder/types';
 
 interface Options {
@@ -297,7 +297,8 @@ export function useRobotCommands({
   // ----- Backup and share -----
 
   function saveBackup() {
-    const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats);
+    const paths = loadPathBooksForBackup(state.robots);
+    const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats, paths);
     const stamp = new Date().toISOString().slice(0, 10);
     downloadText(`vexlab-backup-${stamp}.json`, data, 'application/json');
     showToast(`Backup saved with ${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}. Keep the file safe.`);
@@ -332,8 +333,14 @@ export function useRobotCommands({
       robots: mergeBackupRobots(s.robots, pending, now),
       currentId: pending[0].id,
     }));
+    let pathsFailed = false;
+    for (const item of pending) {
+      if (!item.pathBook) continue;
+      if (!savePathBook(item.id, item.pathBook, pathFieldForRobot(item.robot))) pathsFailed = true;
+    }
     resetBuilder({ openBuilder: true });
-    showToast(`Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`);
+    const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`;
+    showToast(pathsFailed ? `${added} Some routes could not be saved because browser storage is full or blocked.` : added);
   }
 
   function openShare() {

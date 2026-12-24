@@ -1,18 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { IQ_FIELD, defaultPathPlan } from '../src/pathPlan.ts';
+import { IQ_FIELD, cleanPathPlan, defaultPathPlan } from '../src/pathPlan.ts';
 import {
   MAX_NAMED_ROUTES,
+  ROUTE_FILE_APP,
+  ROUTE_FILE_KIND,
+  ROUTE_FILE_VERSION,
   ROUTE_NAME_MAX,
+  buildRouteFile,
   cleanPathBook,
   deletePathPlan,
   loadPathBook,
   loadPathBookReport,
+  loadPathBooksForBackup,
   nextDuplicateRouteName,
   nextRouteName,
+  parseRouteFile,
   savePathBook,
+  uniqueRouteName,
 } from '../src/pathStore.ts';
 import type { NamedPathRoute, PathRouteBook } from '../src/pathStore.ts';
+import { iqRobot, mkRobot, v5DriveParts } from './helpers.ts';
 
 function withMemoryStorage(run: (store: Map<string, string>) => void): void {
   const g = globalThis as unknown as { localStorage?: unknown };
@@ -228,6 +236,123 @@ test('nextDuplicateRouteName picks a free copy name and numbers extra copies', (
   assert.match(longCopy, / copy$/);
   assert.equal(nextDuplicateRouteName([mkRoute('a', longCopy)], longCopy).length, ROUTE_NAME_MAX);
   assert.equal(nextDuplicateRouteName([mkRoute('a', longCopy)], longCopy).endsWith(' copy 2'), true);
+});
+
+test('loadPathBooksForBackup reads saved routes for current robots and fits each field', () => {
+  withMemoryStorage((store) => {
+    const v5 = mkRobot('V5 Bot', v5DriveParts());
+    const iq = iqRobot();
+    const fresh = mkRobot('Fresh Bot', []);
+    const book: PathRouteBook = {
+      activeId: 'right',
+      routes: [
+        { id: 'left', name: 'Left auto', plan: planA },
+        { id: 'right', name: 'Right auto', plan: planB },
+      ],
+    };
+    store.set(
+      'vexlab.paths.v1',
+      JSON.stringify({
+        [v5.id]: book,
+        [iq.id]: {
+          start: { x: 120, y: 130, heading: 0 },
+          waypoints: [{ id: 'w1', x: 130, y: 120 }],
+          finalHeading: 90,
+          marks: [{ id: 'o1', kind: 'obstacle', x: 120, y: 120, w: 48, h: 48 }],
+        },
+        'deleted-robot': book,
+      }),
+    );
+
+    const books = loadPathBooksForBackup([v5, iq, fresh]);
+    assert.deepEqual(Object.keys(books).sort(), [iq.id, v5.id].sort());
+    assert.equal(books[v5.id].activeId, 'right');
+    assert.deepEqual(
+      books[v5.id].routes.map((route) => route.name),
+      ['Left auto', 'Right auto'],
+    );
+    assert.equal(books[v5.id].routes[1].plan.marks[0].kind, 'obstacle');
+    assert.deepEqual(books[iq.id].routes[0].plan.start, { x: 60, y: 84, heading: 0 });
+    assert.deepEqual(
+      books[iq.id].routes[0].plan.marks.map((mark) => [mark.x, mark.y, mark.w, mark.h]),
+      [[48, 72, 48, 48]],
+    );
+  });
+});
+
+test('buildRouteFile and parseRouteFile round-trip a route with field marks and fit the field', () => {
+  const plan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 35, reverse: true, rollingTurn: true }],
+    finalHeading: 90,
+    marks: [
+      { id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 },
+      { id: 'g1', kind: 'piece' as const, x: 36, y: 60, w: 12, h: 12 },
+    ],
+  };
+  const text = buildRouteFile('  Left auto  ', plan);
+  const raw = JSON.parse(text) as { app: string; kind: string; version: number; field: { width: number }; route: { name: string } };
+  assert.equal(raw.app, ROUTE_FILE_APP);
+  assert.equal(raw.kind, ROUTE_FILE_KIND);
+  assert.equal(raw.version, ROUTE_FILE_VERSION);
+  assert.equal(raw.field.width, 144);
+  assert.equal(raw.route.name, 'Left auto');
+
+  const res = parseRouteFile(text);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.name, 'Left auto');
+  assert.equal(res.adjusted, false);
+  assert.deepEqual(res.plan, cleanPathPlan(plan));
+  assert.equal(res.plan.waypoints[0].speed, 35);
+  assert.equal(res.plan.waypoints[0].reverse, true);
+  assert.equal(res.plan.waypoints[0].rollingTurn, true);
+  assert.deepEqual(res.plan.marks, plan.marks);
+
+  const iq = parseRouteFile(text, IQ_FIELD);
+  assert.equal(iq.ok, true);
+  if (!iq.ok) return;
+  assert.equal(iq.adjusted, true, 'a V5 route imported on an IQ field reports moved points');
+  assert.equal(iq.plan.start.x, 60);
+  assert.equal(iq.plan.waypoints[0].x, 60);
+  assert.deepEqual(
+    iq.plan.marks.map((mark) => [mark.x, mark.y]),
+    [[60, 84], [36, 60]],
+  );
+});
+
+test('parseRouteFile rejects bad files and fills a missing name', () => {
+  const good = { app: ROUTE_FILE_APP, kind: ROUTE_FILE_KIND, version: ROUTE_FILE_VERSION, route: { name: 'R', plan: planA } };
+  const bad = [
+    ['{nope', /not valid JSON/],
+    ['null', /not a VEX Lab route file/],
+    ['[]', /not a VEX Lab route file/],
+    [JSON.stringify({ ...good, kind: 'backup' }), /not a VEX Lab route file/],
+    [JSON.stringify({ ...good, version: ROUTE_FILE_VERSION + 1 }), /newer version/],
+    [JSON.stringify({ ...good, route: null }), /no route in it/],
+    [JSON.stringify({ ...good, route: { name: 'R', plan: null } }), /no route plan/],
+    [JSON.stringify({ ...good, route: { name: 'R', plan: [] } }), /no route plan/],
+    [JSON.stringify({ ...good, route: { name: 'R', plan: {} } }), /no usable route/],
+  ] as const;
+  for (const [text, pattern] of bad) {
+    const res = parseRouteFile(text);
+    assert.equal(res.ok, false, `expected failure for ${text}`);
+    if (!res.ok) assert.match(res.error, pattern);
+  }
+  const unnamed = parseRouteFile(JSON.stringify({ ...good, route: { name: '   ', plan: planA } }));
+  assert.equal(unnamed.ok, true);
+  if (unnamed.ok) assert.equal(unnamed.name, 'Imported route');
+});
+
+test('uniqueRouteName keeps a free name and numbers a duplicate', () => {
+  assert.equal(uniqueRouteName('Left auto', ['Right auto']), 'Left auto');
+  assert.equal(uniqueRouteName('Left auto', ['left auto']), 'Left auto (2)');
+  assert.equal(uniqueRouteName('Left auto', ['Left auto', 'Left auto (2)']), 'Left auto (3)');
+  assert.equal(uniqueRouteName('   ', []), 'Imported route');
+  const long = 'x'.repeat(ROUTE_NAME_MAX + 10);
+  const name = uniqueRouteName(long, [long.slice(0, ROUTE_NAME_MAX)]);
+  assert.equal(name.length, ROUTE_NAME_MAX);
+  assert.match(name, / \(2\)$/);
 });
 
 test('IQ route books use the 6 ft × 8 ft field for defaults and stored points', () => {

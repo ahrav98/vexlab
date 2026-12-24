@@ -10,11 +10,15 @@ import {
   encodeShareRobot,
   parseBackup,
   parseShareHash,
+  prepareBackupRestore,
   safeFilename,
 } from '../src/backup.ts';
 import { cleanChatList, cleanChatMsg } from '../src/clipboard.ts';
 import type { ChatMsg } from '../src/clipboard.ts';
 import { COLS, ROWS, dims, getPart } from '../src/parts.ts';
+import { cleanPathPlan, defaultPathPlan } from '../src/pathPlan.ts';
+import { loadPathBook } from '../src/pathStore.ts';
+import type { PathRouteBook } from '../src/pathStore.ts';
 import { cloneRobot, createRobot, normalizeRobot, uniqueRobotName } from '../src/storage.ts';
 import type { AppState } from '../src/storage.ts';
 import { useRobotCommands } from '../src/useRobotCommands.ts';
@@ -80,6 +84,190 @@ test('buildBackup and parseBackup round-trip robots, programs, and chats', () =>
   assert.equal(res.chats[robot.id].length, 2);
   assert.equal(res.chats[robot.id][1].provider, 'groq');
   assert.deepEqual(res.chats[robot.id][1].sources, [{ title: 'VEX', url: 'https://www.vexrobotics.com/' }]);
+});
+
+test('buildBackup and parseBackup round-trip saved routes and field marks', () => {
+  const robot = mkRobot('Route Bot', v5DriveParts());
+  const markedPlan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 30, reverse: true, rollingTurn: true }],
+    finalHeading: 90,
+    marks: [
+      { id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 },
+      { id: 'g1', kind: 'piece' as const, x: 36, y: 60, w: 12, h: 12 },
+    ],
+  };
+  const book: PathRouteBook = {
+    activeId: 'right',
+    routes: [
+      { id: 'left', name: 'Left auto', plan: markedPlan },
+      { id: 'right', name: 'Right auto', plan: defaultPathPlan() },
+    ],
+  };
+  const text = buildBackup({ robots: [robot], currentId: robot.id }, {}, { [robot.id]: book });
+  const raw = JSON.parse(text) as { paths?: Record<string, unknown> };
+  assert.ok(raw.paths && raw.paths[robot.id]);
+
+  const res = parseBackup(text);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  const saved = res.paths[robot.id];
+  assert.equal(saved.activeId, 'right');
+  assert.deepEqual(
+    saved.routes.map((route) => route.name),
+    ['Left auto', 'Right auto'],
+  );
+  assert.deepEqual(saved.routes[0].plan, cleanPathPlan(markedPlan));
+  assert.deepEqual(saved.routes[0].plan.marks, markedPlan.marks);
+  assert.equal(saved.routes[0].plan.waypoints[0].speed, 30);
+  assert.equal(saved.routes[0].plan.waypoints[0].reverse, true);
+  assert.equal(saved.routes[0].plan.waypoints[0].rollingTurn, true);
+
+  const pending = prepareBackupRestore(res);
+  assert.equal(pending.length, 1);
+  assert.notEqual(pending[0].id, robot.id);
+  assert.deepEqual(pending[0].pathBook, saved);
+});
+
+test('parseBackup cleans saved routes, fits each robot field, and drops unknown robot routes', () => {
+  const plan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72 }],
+    finalHeading: null,
+    marks: [],
+  };
+  const text = JSON.stringify({
+    robots: [
+      { id: 'v5', name: 'V5', parts: [] },
+      { id: 'iq1', name: 'IQ', parts: iqRobotParts() },
+    ],
+    paths: {
+      v5: {
+        activeId: 'gone',
+        routes: [
+          { id: 'a', name: '  Left  ', plan },
+          { id: 'a', name: '', plan: plan },
+          'junk',
+        ],
+      },
+      iq1: {
+        start: { x: 120, y: 130, heading: 0 },
+        waypoints: [{ id: 'w1', x: 130, y: 120 }],
+        finalHeading: 90,
+        marks: [{ id: 'o1', kind: 'obstacle', x: 120, y: 120, w: 48, h: 48 }],
+      },
+      missing: { routes: [{ id: 'x', name: 'X', plan }] },
+      empty: { routes: [] },
+      badRoutes: { routes: [null, 'junk', { id: 'x', name: 'X', plan: {} }] },
+      junk: 'nope',
+    },
+  });
+  const res = parseBackup(text);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.deepEqual(Object.keys(res.paths).sort(), ['iq1', 'v5']);
+  assert.equal(res.paths.v5.activeId, 'a');
+  assert.deepEqual(
+    res.paths.v5.routes.map((route) => route.name),
+    ['Left', 'Route 2'],
+  );
+  assert.equal(new Set(res.paths.v5.routes.map((route) => route.id)).size, 2);
+  assert.deepEqual(res.paths.iq1.routes[0].plan.start, { x: 60, y: 84, heading: 0 });
+  assert.deepEqual(
+    res.paths.iq1.routes[0].plan.marks.map((mark) => [mark.x, mark.y, mark.w, mark.h]),
+    [[48, 72, 48, 48]],
+  );
+});
+
+test('restoreBackup saves Path planner routes for an added robot under its new id', async () => {
+  const original = mkRobot('My First Robot', [], []);
+  const backupRobot = mkRobot('Route Bot', v5DriveParts(), []);
+  const markedPlan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 35, reverse: true, rollingTurn: false }],
+    finalHeading: null,
+    marks: [{ id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 }],
+  };
+  const book: PathRouteBook = {
+    activeId: 'r1',
+    routes: [{ id: 'r1', name: 'Left auto', plan: markedPlan }],
+  };
+  const backupText = buildBackup({ robots: [backupRobot], currentId: backupRobot.id }, {}, { [backupRobot.id]: book });
+  const file = { size: backupText.length, text: async () => backupText } as unknown as File;
+
+  const store = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage?: unknown; window?: unknown };
+  const hadStorage = Object.prototype.hasOwnProperty.call(g, 'localStorage');
+  const originalStorage = g.localStorage;
+  const hadWindow = Object.prototype.hasOwnProperty.call(g, 'window');
+  const originalWindow = g.window;
+  g.localStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+  };
+  g.window = { scrollTo: () => {} };
+
+  let state: AppState = { robots: [original], currentId: original.id };
+  const toasts: string[] = [];
+  const setState: Dispatch<SetStateAction<AppState>> = (action) => {
+    state = typeof action === 'function' ? (action as (prev: AppState) => AppState)(state) : action;
+  };
+  let rendered: ReturnType<typeof useRobotCommands> | undefined;
+  function Harness() {
+    rendered = useRobotCommands({
+      state,
+      setState,
+      robotRef: { current: original },
+      changeCurrent: () => {},
+      forgetHistory: () => {},
+      builder: { selectPart: () => {}, closeDryRun: () => {}, setView: () => {} } as unknown as UseBuilderResult,
+      setView: () => {},
+      shareUrl: null,
+      setShareUrl: () => {},
+      chats: {},
+      setChats: () => {},
+      showToast: (text) => toasts.push(text),
+    });
+    return null;
+  }
+  try {
+    renderToStaticMarkup(createElement(Harness));
+    const commands = rendered;
+    assert.ok(commands);
+    await commands.restoreBackup(file);
+
+    const restored = state.robots.find((robot) => robot.name === 'Route Bot');
+    assert.ok(restored);
+    assert.notEqual(restored!.id, backupRobot.id);
+    const loaded = loadPathBook(restored!.id);
+    assert.equal(loaded.activeId, 'r1');
+    assert.equal(loaded.routes[0].name, 'Left auto');
+    assert.deepEqual(loaded.routes[0].plan, cleanPathPlan(markedPlan));
+    assert.deepEqual(loaded.routes[0].plan.marks, markedPlan.marks);
+    assert.deepEqual(toasts, ['Added 1 robot from the backup.']);
+
+    // A full storage space still adds the robot, but warns that routes were not saved.
+    g.localStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    await commands.restoreBackup(file);
+    assert.equal(state.robots.length, 3);
+    assert.match(toasts[1], /^Added 1 robot from the backup\. Some routes could not be saved/);
+  } finally {
+    if (hadStorage) g.localStorage = originalStorage;
+    else delete g.localStorage;
+    if (hadWindow) g.window = originalWindow;
+    else delete g.window;
+  }
 });
 
 test('parseBackup rejects files that are not VEX Lab backups', () => {

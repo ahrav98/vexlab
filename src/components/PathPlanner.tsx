@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { Robot } from '../types';
+import { downloadText, safeFilename } from '../backup';
 import { loadState, newId } from '../storage';
 import {
   FIELD_CELL_IN,
@@ -43,10 +44,13 @@ import type { FieldMarkKind, FieldSize, LegOptions, PathPlan, RouteHit, StartPre
 import {
   MAX_NAMED_ROUTES,
   ROUTE_NAME_MAX,
+  buildRouteFile,
   loadPathBookReport,
   nextDuplicateRouteName,
   nextRouteName,
+  parseRouteFile,
   savePathBook,
+  uniqueRouteName,
 } from '../pathStore';
 import type { NamedPathRoute, PathRouteBook } from '../pathStore';
 import { robotPlatform } from '../codegen';
@@ -79,6 +83,12 @@ const MARKER_HIT_R = 7.5;
 const RESIZE_HIT_R = 5.2;
 /** Smallest touch target in CSS pixels for drag and resize controls. */
 const MIN_TOUCH_TARGET_PX = 44;
+
+const PLACING_COPY = {
+  obstacle: { article: 'an', noun: 'obstacle', button: '+ Obstacle' },
+  piece: { article: 'a', noun: 'game piece', button: '+ Game piece' },
+} satisfies Record<FieldMarkKind, { article: 'a' | 'an'; noun: string; button: string }>;
+const PLACING_KINDS = Object.keys(PLACING_COPY) as FieldMarkKind[];
 
 /** Keep a handle's hit circle clear of its own marker and the next marker at the other end of the leg. */
 function handleHitRadius(len: number, legLen: number): number {
@@ -197,6 +207,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const [storageError, setStorageError] = useState<string | null>(null);
   const [fieldScale, setFieldScale] = useState(4);
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const routeFileRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<DragTarget | null>(null);
   const pendingMarkFocusRef = useRef<string | null>(null);
   const dryRun = useDryRun();
@@ -242,12 +253,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const canMirror = JSON.stringify(mirrorPathPlan(plan, field)) !== JSON.stringify(cleanPlan);
   const activeDisplayName = routeName.trim() || 'Unnamed route';
   const atRouteLimit = routes.length >= MAX_NAMED_ROUTES;
-  const placingCopy =
-    placingMark === 'obstacle'
-      ? { kind: 'obstacle' as const, noun: 'obstacle', button: '+ Obstacle' }
-      : placingMark === 'piece'
-        ? { kind: 'piece' as const, noun: 'game piece', button: '+ Game piece' }
-        : null;
+  const placing = placingMark ? { kind: placingMark, ...PLACING_COPY[placingMark] } : null;
 
   const latestRouteRef = useRef({ routes, activeId, plan, routeName, dirty });
   latestRouteRef.current = { routes, activeId, plan, routeName, dirty };
@@ -274,12 +280,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   useEffect(() => {
     const id = pendingMarkFocusRef.current;
     if (!id) return;
-    const mark = Array.from(svgRef.current?.querySelectorAll<SVGElement>('[data-mark-id]') ?? []).find(
-      (el) => el.getAttribute('data-mark-id') === id,
-    );
-    if (!mark) return;
     pendingMarkFocusRef.current = null;
-    mark.focus();
+    svgRef.current?.querySelector<SVGElement>(`[data-mark-id="${id}"]`)?.focus();
   }, [plan.marks]);
 
   useEffect(() => {
@@ -457,6 +459,59 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     onNotify?.(`Deleted “${deletedName}”. Active route is “${next.name}”.`);
   }
 
+  function exportRoute() {
+    const name = cleanRouteName(routeName, activeRoute.name);
+    downloadText(`vex-route-${safeFilename(name, 'route')}.json`, buildRouteFile(name, plan, field), 'application/json');
+    onNotify?.(`Exported route “${name}”.`);
+  }
+
+  async function importRouteFile(file: File) {
+    if (file.size > 500_000) {
+      onNotify?.('That route file is too large. Use a VEX Lab route file under 500 KB.');
+      return;
+    }
+    let text = '';
+    try {
+      text = await file.text();
+    } catch {
+      onNotify?.('The app could not read that route file.');
+      return;
+    }
+    const parsed = parseRouteFile(text, field);
+    if (!parsed.ok) {
+      onNotify?.(parsed.error);
+      return;
+    }
+    const latest = latestRouteRef.current;
+    if (latest.routes.length >= MAX_NAMED_ROUTES) {
+      onNotify?.(`This robot has the most routes (${MAX_NAMED_ROUTES}). Delete a route before importing.`);
+      return;
+    }
+    const latestActive = latest.routes.find((route) => route.id === latest.activeId) ?? latest.routes[0];
+    const savedDraft = latest.dirty ? cleanRouteName(latest.routeName, latestActive?.name ?? 'Route') : null;
+    const baseRoutes = savedDraft ? routeWithDraft(latest.routes, latest.activeId, savedDraft, latest.plan, field) : latest.routes;
+    const name = uniqueRouteName(parsed.name, baseRoutes.map((route) => route.name));
+    const imported: NamedPathRoute = { id: newId(), name, plan: parsed.plan };
+    const nextRoutes = [...baseRoutes, imported];
+    if (!persistBook(nextRoutes, imported.id)) {
+      onNotify?.(
+        savedDraft
+          ? `Could not save “${savedDraft}” before importing. Browser storage is blocked or full.`
+          : `Could not import “${name}”. Browser storage is blocked or full.`,
+      );
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setRoutes(nextRoutes);
+    setActiveId(imported.id);
+    setPlan(imported.plan);
+    setRouteName(imported.name);
+    setConfirmDelete(false);
+    let message = name === parsed.name ? `Imported “${name}”.` : `Imported “${parsed.name}” as “${name}”.`;
+    if (parsed.adjusted) message += ` Points outside the ${field.label} field were moved inside.`;
+    onNotify?.(message);
+  }
+
   function pointerPoint(clientX: number, clientY: number): { x: number; y: number } {
     const svg = svgRef.current;
     if (!svg) return { x: field.width / 2, y: field.height / 2 };
@@ -497,15 +552,18 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     return applyTurnHeading(prev, idx, dir, fixedRadius);
   }
 
+  function placeMarkAtPointer(e: ReactPointerEvent<SVGElement>, point: { x: number; y: number }): boolean {
+    if (!placingMark) return false;
+    e.preventDefault();
+    placeMarkAt(placingMark, point);
+    return true;
+  }
+
   function startDrag(e: ReactPointerEvent<SVGElement>, target: DragTarget) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    if (placingMark) {
-      placeMarkAt(placingMark, pointerPoint(e.clientX, e.clientY));
-      return;
-    }
-    setPlacingMark(null);
+    if (placeMarkAtPointer(e, pointerPoint(e.clientX, e.clientY))) return;
     let dragTarget = target;
     if (target.kind === 'mark-resize') {
       const mark = plan.marks.find((m) => m.id === target.id);
@@ -587,10 +645,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   function onFieldPointerDown(e: ReactPointerEvent<SVGRectElement>) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const p = pointerPoint(e.clientX, e.clientY);
-    if (placingMark) {
-      placeMarkAt(placingMark, p);
-      return;
-    }
+    if (placeMarkAtPointer(e, p)) return;
     addWaypointAt(p);
   }
 
@@ -682,8 +737,12 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       onNotify?.(`This field has the most marks (${MAX_MARKS}).`);
       return;
     }
+    if (placingMark === kind) {
+      setPlacingMark(null);
+      return;
+    }
     if (dryRun.bar) dryRun.close();
-    setPlacingMark((prev) => (prev === kind ? null : kind));
+    setPlacingMark(kind);
   }
 
   function placeMarkAt(kind: FieldMarkKind, point: { x: number; y: number }) {
@@ -859,45 +918,37 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             Plan an autonomous route on a top-down field. Keep several named routes for this robot, then switch, duplicate,
             save, or delete them. Drag the start point, waypoints, and turn arrows. Tap the field to add a waypoint. Set each
             leg's speed, reverse, and rolling turn in Leg options. Choose Obstacle or Game piece, then tap the field where it
-            should go.
+            should go. Use Export route to download the current route, including unsaved changes, and its field marks. Use
+            Import route to add one from a file.
           </p>
         </div>
         <div className="planner-actions">
           <button type="button" className="btn accent" onClick={addWaypoint} disabled={!canAdd}>
             + Add waypoint
           </button>
-          <button
-            type="button"
-            className={`btn${placingMark === 'obstacle' ? ' placing' : ''}`}
-            onClick={() => toggleMarkPlacement('obstacle')}
-            disabled={!canAddMark}
-            aria-pressed={placingMark === 'obstacle'}
-            title={
-              !canAddMark
-                ? `This field has the most marks (${MAX_MARKS}).`
-                : placingMark === 'obstacle'
-                  ? 'Cancel placing an obstacle'
-                  : 'Choose a spot on the field for a new obstacle'
-            }
-          >
-            + Obstacle
-          </button>
-          <button
-            type="button"
-            className={`btn${placingMark === 'piece' ? ' placing' : ''}`}
-            onClick={() => toggleMarkPlacement('piece')}
-            disabled={!canAddMark}
-            aria-pressed={placingMark === 'piece'}
-            title={
-              !canAddMark
-                ? `This field has the most marks (${MAX_MARKS}).`
-                : placingMark === 'piece'
-                  ? 'Cancel placing a game piece'
-                  : 'Choose a spot on the field for a new game piece'
-            }
-          >
-            + Game piece
-          </button>
+          {PLACING_KINDS.map((kind) => {
+            const copy = PLACING_COPY[kind];
+            const active = placingMark === kind;
+            return (
+              <button
+                key={kind}
+                type="button"
+                className={`btn${active ? ' placing' : ''}`}
+                onClick={() => toggleMarkPlacement(kind)}
+                disabled={!canAddMark}
+                aria-pressed={active}
+                title={
+                  !canAddMark
+                    ? `This field has the most marks (${MAX_MARKS}).`
+                    : active
+                      ? `Cancel placing ${copy.article} ${copy.noun}`
+                      : `Choose a spot on the field for a new ${copy.noun}`
+                }
+              >
+                {copy.button}
+              </button>
+            );
+          })}
           <button
             type="button"
             className="btn"
@@ -970,6 +1021,36 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             </button>
             <button
               type="button"
+              className="btn"
+              onClick={exportRoute}
+              title={`Download “${activeDisplayName}” and its field marks as a route file. Unsaved changes on this route are included.`}
+            >
+              Export route
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => routeFileRef.current?.click()}
+              disabled={atRouteLimit}
+              aria-describedby={atRouteLimit ? 'planner-route-limit' : undefined}
+              title={atRouteLimit ? `This robot has the most routes (${MAX_NAMED_ROUTES}).` : 'Add a saved route from a route file'}
+            >
+              Import route
+            </button>
+            <input
+              ref={routeFileRef}
+              className="visually-hidden"
+              type="file"
+              accept=".json,application/json"
+              aria-label="Import route file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) void importRouteFile(file);
+              }}
+            />
+            <button
+              type="button"
               className="btn danger"
               onClick={() => {
                 setPlacingMark(null);
@@ -985,7 +1066,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
 
         {atRouteLimit && (
           <p id="planner-route-limit" className="planner-route-limit" role="status">
-            Route limit reached ({MAX_NAMED_ROUTES} routes). Delete a route to add or duplicate one.
+            Route limit reached ({MAX_NAMED_ROUTES} routes). Delete a route to add, duplicate, or import one.
           </p>
         )}
 
@@ -1110,16 +1191,16 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             color side.
           </p>
 
-          {placingCopy && (
+          {placing && (
             <div className="planner-place-hint">
               <p role="status">
-                Tap the field where the new {placingCopy.noun} should go. Press Escape or choose {placingCopy.button} again
-                to cancel.
+                Tap the field where the new {placing.noun} should go. Press Escape or choose {placing.button} again to
+                cancel.
               </p>
               <button
                 type="button"
                 className="planner-mini-btn"
-                onClick={() => placeMarkAt(placingCopy.kind, { x: field.width / 2, y: field.height / 2 })}
+                onClick={() => placeMarkAt(placing.kind, { x: field.width / 2, y: field.height / 2 })}
               >
                 Place at center
               </button>
@@ -1147,8 +1228,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
               viewBox={`${-FIELD_PAD} ${-FIELD_PAD} ${fieldViewW} ${fieldViewH}`}
               style={{ aspectRatio: `${fieldViewW} / ${fieldViewH}` }}
               aria-label={
-                placingCopy
-                  ? `Placing a ${placingCopy.noun}. Tap the field at the spot for the new ${placingCopy.noun}.`
+                placing
+                  ? `Placing ${placing.article} ${placing.noun}. Tap the field at the spot for the new ${placing.noun}.`
                   : 'Top-down field. Drag the start point, waypoints, turn arrows, obstacles, and game pieces. Tap empty field to add a waypoint.'
               }
               onPointerMove={onPointerMove}

@@ -1,9 +1,14 @@
-import { V5_FIELD, cleanPathPlan, defaultPathPlan, planOutsideField } from './pathPlan';
+import { robotPlatform } from './codegen';
+import { V5_FIELD, cleanPathPlan, defaultPathPlan, fieldForPlatform, planOutsideField } from './pathPlan';
 import type { FieldSize, PathPlan } from './pathPlan';
+import type { Robot } from './types';
 
 const PATH_KEY = 'vexlab.paths.v1';
 export const MAX_NAMED_ROUTES = 20;
 export const ROUTE_NAME_MAX = 40;
+export const ROUTE_FILE_APP = 'VEX Lab';
+export const ROUTE_FILE_KIND = 'path-route';
+export const ROUTE_FILE_VERSION = 1;
 
 export interface NamedPathRoute {
   id: string;
@@ -52,12 +57,37 @@ function uniqueRouteId(value: unknown, index: number, used: Set<string>): string
 }
 
 /** Make a stored route book safe to use. Old single plans become a book with one named route. */
+function looksLikePlan(value: Record<string, unknown>): boolean {
+  return Boolean(value.start) || Array.isArray(value.waypoints) || Array.isArray(value.marks);
+}
+
+function hasUsablePathBook(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const raw = value as Record<string, unknown>;
+  if (!Array.isArray(raw.routes)) return looksLikePlan(raw);
+  return raw.routes.slice(0, MAX_NAMED_ROUTES).some((item) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+    const plan = (item as Record<string, unknown>).plan;
+    return Boolean(plan && typeof plan === 'object' && !Array.isArray(plan) && looksLikePlan(plan as Record<string, unknown>));
+  });
+}
+
+/** Field size for a robot's kit. */
+export function pathFieldForRobot(robot: Robot): FieldSize {
+  return fieldForPlatform(robotPlatform(robot));
+}
+
+/** Clean a saved route book for a robot's field. Returns null when the value has no usable route. */
+export function cleanRobotPathBook(robot: Robot, value: unknown): PathRouteBook | null {
+  if (!hasUsablePathBook(value)) return null;
+  return cleanPathBook(value, pathFieldForRobot(robot));
+}
+
 export function cleanPathBook(value: unknown, field: FieldSize = V5_FIELD): PathRouteBook {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultBook(field);
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.routes)) {
-    const looksLikePlan = Boolean(raw.start || Array.isArray(raw.waypoints) || Array.isArray(raw.marks));
-    if (!looksLikePlan) return defaultBook(field);
+    if (!looksLikePlan(raw)) return defaultBook(field);
     return {
       activeId: 'route-1',
       routes: [{ id: 'route-1', name: 'Route 1', plan: cleanPathPlan(raw, field) }],
@@ -78,6 +108,81 @@ export function cleanPathBook(value: unknown, field: FieldSize = V5_FIELD): Path
   const activeRaw = typeof raw.activeId === 'string' ? raw.activeId : '';
   const activeId = routes.some((route) => route.id === activeRaw) ? activeRaw : routes[0].id;
   return { activeId, routes };
+}
+
+/** A unique name for an imported route: keep the name or add " (2)", " (3)", and so on. */
+export function uniqueRouteName(base: string, existing: Iterable<string>): string {
+  const clean = cleanRouteName(base, 'Imported route');
+  const used = new Set(Array.from(existing, (name) => name.trim().toLowerCase()));
+  if (!used.has(clean.toLowerCase())) return clean;
+  for (let n = 2; n < 1000; n += 1) {
+    const suffix = ` (${n})`;
+    const candidate = clean.slice(0, ROUTE_NAME_MAX - suffix.length).trimEnd() + suffix;
+    if (!used.has(candidate.toLowerCase())) return candidate;
+  }
+  return clean;
+}
+
+/** A portable route file with the route name, plan, and field marks. */
+export function buildRouteFile(name: string, plan: PathPlan, field: FieldSize = V5_FIELD): string {
+  return JSON.stringify(
+    {
+      app: ROUTE_FILE_APP,
+      kind: ROUTE_FILE_KIND,
+      version: ROUTE_FILE_VERSION,
+      exportedAt: new Date().toISOString(),
+      field: { width: field.width, height: field.height, label: field.label },
+      route: {
+        name: cleanRouteName(name, 'Route'),
+        plan: cleanPathPlan(plan, field),
+      },
+    },
+    null,
+    2,
+  );
+}
+
+export type RouteFileParseResult =
+  | { ok: true; name: string; plan: PathPlan; adjusted: boolean }
+  | { ok: false; error: string };
+
+/** Read one exported route file and fit it to the current robot's field. */
+export function parseRouteFile(text: string, field: FieldSize = V5_FIELD): RouteFileParseResult {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'That file is not a VEX Lab route. It is not valid JSON.' };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: 'That file is not a VEX Lab route file.' };
+  }
+  const raw = data as Record<string, unknown>;
+  if (raw.app !== ROUTE_FILE_APP || raw.kind !== ROUTE_FILE_KIND) {
+    return { ok: false, error: 'That file is not a VEX Lab route file.' };
+  }
+  if (typeof raw.version === 'number' && raw.version > ROUTE_FILE_VERSION) {
+    return { ok: false, error: 'That route file came from a newer version of VEX Lab. Update the app and try again.' };
+  }
+  const routeRaw = raw.route;
+  if (!routeRaw || typeof routeRaw !== 'object' || Array.isArray(routeRaw)) {
+    return { ok: false, error: 'That route file has no route in it.' };
+  }
+  const route = routeRaw as Record<string, unknown>;
+  const planRaw = route.plan;
+  if (!planRaw || typeof planRaw !== 'object' || Array.isArray(planRaw)) {
+    return { ok: false, error: 'That route file has no route plan in it.' };
+  }
+  const rawPlan = planRaw as Record<string, unknown>;
+  if (!rawPlan.start && !Array.isArray(rawPlan.waypoints) && !Array.isArray(rawPlan.marks)) {
+    return { ok: false, error: 'That route file has no usable route in it.' };
+  }
+  return {
+    ok: true,
+    name: cleanRouteName(route.name, 'Imported route'),
+    plan: cleanPathPlan(rawPlan, field),
+    adjusted: planOutsideField(rawPlan, field),
+  };
 }
 
 /** The first free default name: Route 1, Route 2, and so on. */
@@ -133,6 +238,18 @@ export function loadPathBookReport(robotId: string, field: FieldSize = V5_FIELD)
 
 export function loadPathBook(robotId: string, field: FieldSize = V5_FIELD): PathRouteBook {
   return loadPathBookReport(robotId, field).book;
+}
+
+/** All saved route books for the current robots, cleaned for each robot's field. */
+export function loadPathBooksForBackup(robots: Robot[]): Record<string, PathRouteBook> {
+  const all = readAll();
+  const books: Record<string, PathRouteBook> = {};
+  for (const robot of robots) {
+    if (!(robot.id in all)) continue;
+    const cleaned = cleanRobotPathBook(robot, all[robot.id]);
+    if (cleaned) books[robot.id] = cleaned;
+  }
+  return books;
 }
 
 export function savePathBook(robotId: string, book: PathRouteBook, field: FieldSize = V5_FIELD): boolean {
