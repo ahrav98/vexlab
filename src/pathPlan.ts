@@ -10,15 +10,32 @@ import {
   scaleDuration,
 } from './hardware';
 import type { HardwareOptions } from './hardware';
-import type { Robot } from './types';
+import type { Platform, Robot } from './types';
 
-/** The planner field is a 12 ft square VEX field. All plan coordinates are inches from the top-left corner. */
+/** V5 field width in inches. All plan coordinates are inches from the top-left corner. */
 export const FIELD_IN = 144;
 /** Grid square size on the field view, in inches. */
 export const FIELD_CELL_IN = 12;
 /** Empty space around the field in the SVG viewBox, for handles that extend past the field edge. */
 export const FIELD_PAD = 10;
-export const FIELD_VIEW = FIELD_IN + FIELD_PAD * 2;
+
+/** Field size in inches, with a short label for the field view. */
+export interface FieldSize {
+  width: number;
+  height: number;
+  label: string;
+}
+
+/** V5 field: 12 ft × 12 ft. */
+export const V5_FIELD: FieldSize = { width: FIELD_IN, height: FIELD_IN, label: '12 ft × 12 ft' };
+/** IQ field: 6 ft wide × 8 ft tall. */
+export const IQ_FIELD: FieldSize = { width: 72, height: 96, label: '6 ft × 8 ft' };
+export const FIELD_VIEW = V5_FIELD.width + FIELD_PAD * 2;
+
+/** Field size for a robot kit. */
+export function fieldForPlatform(platform: Platform): FieldSize {
+  return platform === 'iq' ? IQ_FIELD : V5_FIELD;
+}
 /** Plan points stay this far from the field edge. */
 export const PATH_MARGIN_IN = 12;
 export const MAX_WAYPOINTS = 8;
@@ -171,9 +188,14 @@ export function formatNum(n: number): string {
   return Number.isInteger(r) ? String(r) : r.toFixed(1);
 }
 
-export function clampCoord(n: number): number {
-  if (!Number.isFinite(n)) return FIELD_IN / 2;
-  return Math.round(clamp(n, PATH_MARGIN_IN, FIELD_IN - PATH_MARGIN_IN));
+export function clampCoord(n: number, max = FIELD_IN): number {
+  if (!Number.isFinite(n)) return max / 2;
+  return Math.round(clamp(n, PATH_MARGIN_IN, max - PATH_MARGIN_IN));
+}
+
+/** Keep a field point inside the safe route margin for the field width and height. */
+export function clampPoint(point: { x: number; y: number }, field: FieldSize = V5_FIELD): { x: number; y: number } {
+  return { x: clampCoord(point.x, field.width), y: clampCoord(point.y, field.height) };
 }
 
 /** Keep a leg speed in percent inside the allowed range, rounded to a whole percent. */
@@ -214,25 +236,54 @@ export function clampMarkSize(kind: FieldMarkKind, w: number, h: number): { w: n
   };
 }
 
-export function clampMark(mark: FieldMark): FieldMark {
+/** Keep a mark size in range and its whole shape inside the field. */
+export function clampMark(mark: FieldMark, field: FieldSize = V5_FIELD): FieldMark {
   const kind: FieldMarkKind = mark.kind === 'piece' ? 'piece' : 'obstacle';
-  const { w, h } = clampMarkSize(kind, mark.w, mark.h);
-  const rawX = Number.isFinite(mark.x) ? mark.x : FIELD_IN / 2;
-  const rawY = Number.isFinite(mark.y) ? mark.y : FIELD_IN / 2;
+  const sized = clampMarkSize(kind, mark.w, mark.h);
+  let w = Math.min(sized.w, field.width);
+  let h = Math.min(sized.h, field.height);
+  if (kind === 'piece') {
+    const size = Math.min(w, h);
+    w = size;
+    h = size;
+  }
+  const rawX = Number.isFinite(mark.x) ? mark.x : field.width / 2;
+  const rawY = Number.isFinite(mark.y) ? mark.y : field.height / 2;
   return {
     ...mark,
     kind,
     w,
     h,
-    x: Math.round(clamp(rawX, Math.ceil(w / 2), Math.floor(FIELD_IN - w / 2))),
-    y: Math.round(clamp(rawY, Math.ceil(h / 2), Math.floor(FIELD_IN - h / 2))),
+    x: Math.round(clamp(rawX, Math.ceil(w / 2), Math.floor(field.width - w / 2))),
+    y: Math.round(clamp(rawY, Math.ceil(h / 2), Math.floor(field.height - h / 2))),
   };
 }
 
 /** Make a default-size mark centered on a tapped field point, kept inside the field. */
-export function markAtPoint(kind: FieldMarkKind, id: string, point: { x: number; y: number }): FieldMark {
+export function markAtPoint(
+  kind: FieldMarkKind,
+  id: string,
+  point: { x: number; y: number },
+  field: FieldSize = V5_FIELD,
+): FieldMark {
   const size = MARK_LIMITS[kind].default;
-  return clampMark({ id, kind, x: point.x, y: point.y, w: size, h: size });
+  return clampMark({ id, kind, x: point.x, y: point.y, w: size, h: size }, field);
+}
+
+/** Center of a mark's resize handle, just outside its bottom-right corner. */
+export function markHandlePoint(mark: FieldMark): { x: number; y: number } {
+  return { x: mark.x + mark.w / 2 + MARK_HANDLE_OFFSET, y: mark.y + mark.h / 2 + MARK_HANDLE_OFFSET };
+}
+
+/**
+ * Pick the gesture for a pointer on a mark: resize only when the pointer is clearly closer
+ * to the corner handle than to the mark center. This keeps drag usable when touch targets overlap.
+ */
+export function pickMarkGesture(mark: FieldMark, point: { x: number; y: number }): 'drag' | 'resize' {
+  const handle = markHandlePoint(mark);
+  const toHandle = Math.hypot(point.x - handle.x, point.y - handle.y);
+  const toCenter = Math.hypot(point.x - mark.x, point.y - mark.y);
+  return toHandle < toCenter * 0.7 ? 'resize' : 'drag';
 }
 
 /** Normalize an angle to 0 to 360 degrees, rounded to 0.1 degrees. */
@@ -268,43 +319,110 @@ export function describeTurn(direction: 'left' | 'right', degrees: number): stri
   return `Turn ${direction} ${formatNum(degrees)}°`;
 }
 
-export function defaultPathPlan(): PathPlan {
+export type StartPresetId = 'left' | 'center' | 'right';
+
+/** One starting position preset on the bottom edge of the field. */
+export interface StartPresetSpot {
+  id: StartPresetId;
+  label: string;
+  x: number;
+  y: number;
+  heading: number;
+}
+
+/** Starting position presets from left to right along the bottom edge. */
+export const START_PRESET_IDS: StartPresetId[] = ['left', 'center', 'right'];
+
+/** Safe starting positions for a field: left, center, and right at the bottom, facing up. */
+export function startPresets(field: FieldSize = V5_FIELD): StartPresetSpot[] {
+  const y = clampCoord(field.height - 20, field.height);
+  const xFor = (fraction: number) => clampCoord(field.width * fraction, field.width);
+  return [
+    { id: 'left', label: 'Left', x: xFor(1 / 6), y, heading: 0 },
+    { id: 'center', label: 'Center', x: xFor(1 / 2), y, heading: 0 },
+    { id: 'right', label: 'Right', x: xFor(5 / 6), y, heading: 0 },
+  ];
+}
+
+/** Pick one starting position preset for a field. */
+export function startPresetAt(field: FieldSize, id: StartPresetId): StartPresetSpot {
+  return startPresets(field).find((spot) => spot.id === id) ?? startPresets(field)[1];
+}
+
+/** Which starting position preset the start point uses, or null after a drag or turn. */
+export function activeStartPreset(
+  plan: PathPlan,
+  field: FieldSize = V5_FIELD,
+  spots: StartPresetSpot[] = startPresets(field),
+): StartPresetId | null {
+  if (normHeading(plan.start.heading) !== 0) return null;
+  const match = spots.find((spot) => Math.abs(spot.x - plan.start.x) < 0.5 && Math.abs(spot.y - plan.start.y) < 0.5);
+  return match?.id ?? null;
+}
+
+/** Compass heading after a left-right mirror. */
+export function mirrorHeading(heading: number): number {
+  return normHeading(360 - normHeading(heading));
+}
+
+/** Mirror the start, route, turns, and marks left to right for the other color side. */
+export function mirrorPathPlan(plan: PathPlan, field: FieldSize = V5_FIELD): PathPlan {
+  return cleanPathPlan(
+    {
+      start: {
+        x: field.width - plan.start.x,
+        y: plan.start.y,
+        heading: mirrorHeading(plan.start.heading),
+      },
+      waypoints: plan.waypoints.map((waypoint) => ({ ...waypoint, x: field.width - waypoint.x })),
+      finalHeading: plan.finalHeading === null ? null : mirrorHeading(plan.finalHeading),
+      marks: plan.marks.map((mark) => ({ ...mark, x: field.width - mark.x })),
+    },
+    field,
+  );
+}
+
+export function defaultPathPlan(field: FieldSize = V5_FIELD): PathPlan {
+  const x = clampCoord(field.width / 2, field.width);
   return {
-    start: { x: 72, y: 124, heading: 0 },
-    waypoints: [{ id: 'wp-1', x: 72, y: 76, ...defaultLegOptions() }],
+    start: { x, y: clampCoord(field.height - 20, field.height), heading: 0 },
+    waypoints: [{ id: 'wp-1', x, y: clampCoord(field.height - 68, field.height), ...defaultLegOptions() }],
     finalHeading: null,
     marks: [],
   };
 }
 
 /** Reset the start, waypoints, and turns. Field marks stay on the field. */
-export function resetRoutePlan(plan: PathPlan): PathPlan {
-  return { ...defaultPathPlan(), marks: plan.marks };
+export function resetRoutePlan(plan: PathPlan, field: FieldSize = V5_FIELD): PathPlan {
+  return { ...defaultPathPlan(field), marks: plan.marks };
 }
 
 /** Deep-copy a route with new waypoint and mark IDs so edits to the copy stay separate. */
-export function copyPathPlan(plan: PathPlan, makeId: () => string): PathPlan {
-  return cleanPathPlan({
-    start: { ...plan.start },
-    waypoints: plan.waypoints.map((waypoint) => ({ ...waypoint, id: makeId() })),
-    finalHeading: plan.finalHeading,
-    marks: plan.marks.map((mark) => ({ ...mark, id: makeId() })),
-  });
+export function copyPathPlan(plan: PathPlan, makeId: () => string, field: FieldSize = V5_FIELD): PathPlan {
+  return cleanPathPlan(
+    {
+      start: { ...plan.start },
+      waypoints: plan.waypoints.map((waypoint) => ({ ...waypoint, id: makeId() })),
+      finalHeading: plan.finalHeading,
+      marks: plan.marks.map((mark) => ({ ...mark, id: makeId() })),
+    },
+    field,
+  );
 }
 
-/** Make a loaded value safe to use. Junk becomes the default plan; out-of-range values are clamped. */
-export function cleanPathPlan(value: unknown): PathPlan {
-  if (!value || typeof value !== 'object') return defaultPathPlan();
+/** Make a loaded value safe to use. Junk becomes the default plan; out-of-range values are clamped to the field. */
+export function cleanPathPlan(value: unknown, field: FieldSize = V5_FIELD): PathPlan {
+  if (!value || typeof value !== 'object') return defaultPathPlan(field);
   const raw = value as Record<string, unknown>;
-  if (!raw.start && !Array.isArray(raw.waypoints) && !Array.isArray(raw.marks)) return defaultPathPlan();
-  const def = defaultPathPlan();
+  if (!raw.start && !Array.isArray(raw.waypoints) && !Array.isArray(raw.marks)) return defaultPathPlan(field);
+  const def = defaultPathPlan(field);
   const startRaw = raw.start && typeof raw.start === 'object' ? (raw.start as Record<string, unknown>) : {};
   const startX = Number(startRaw.x);
   const startY = Number(startRaw.y);
   const startHeading = Number(startRaw.heading);
   const start = {
-    x: Number.isFinite(startX) ? clampCoord(startX) : def.start.x,
-    y: Number.isFinite(startY) ? clampCoord(startY) : def.start.y,
+    x: Number.isFinite(startX) ? clampCoord(startX, field.width) : def.start.x,
+    y: Number.isFinite(startY) ? clampCoord(startY, field.height) : def.start.y,
     heading: Number.isFinite(startHeading) ? normHeading(startHeading) : def.start.heading,
   };
   const waypoints: PathPoint[] = [];
@@ -321,8 +439,8 @@ export function cleanPathPlan(value: unknown): PathPlan {
       while (waypoints.some((p) => p.id === id)) id = `${id}-b`;
       waypoints.push({
         id,
-        x: clampCoord(x),
-        y: clampCoord(y),
+        x: clampCoord(x, field.width),
+        y: clampCoord(y, field.height),
         speed: clampLegSpeed(w.speed),
         reverse: w.reverse === true,
         rollingTurn: w.rollingTurn === true,
@@ -346,10 +464,51 @@ export function cleanPathPlan(value: unknown): PathPlan {
       let id = typeof m.id === 'string' && m.id.trim() ? m.id.trim().slice(0, 40) : '';
       if (!id || marks.some((p) => p.id === id)) id = `mark-${marks.length + 1}`;
       while (marks.some((p) => p.id === id)) id = `${id}-b`;
-      marks.push(clampMark({ id, kind, x, y, w: Number(m.w), h: Number(m.h) }));
+      marks.push(clampMark({ id, kind, x, y, w: Number(m.w), h: Number(m.h) }, field));
     }
   }
   return { start, waypoints, finalHeading, marks };
+}
+
+/** True when stored plan points or marks sit outside the safe bounds for the field. */
+export function planOutsideField(value: unknown, field: FieldSize = V5_FIELD): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const raw = value as Record<string, unknown>;
+  const pointOutside = (point: unknown): boolean => {
+    if (!point || typeof point !== 'object') return false;
+    const p = point as Record<string, unknown>;
+    const x = Number(p.x);
+    const y = Number(p.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+    return (
+      x < PATH_MARGIN_IN || x > field.width - PATH_MARGIN_IN || y < PATH_MARGIN_IN || y > field.height - PATH_MARGIN_IN
+    );
+  };
+  if (pointOutside(raw.start)) return true;
+  if (Array.isArray(raw.waypoints) && raw.waypoints.some(pointOutside)) return true;
+  if (Array.isArray(raw.marks)) {
+    for (const item of raw.marks) {
+      if (!item || typeof item !== 'object') continue;
+      const m = item as Record<string, unknown>;
+      if (m.kind !== 'obstacle' && m.kind !== 'piece') continue;
+      const x = Number(m.x);
+      const y = Number(m.y);
+      const w = Number(m.w);
+      const h = Number(m.h);
+      if (![x, y, w, h].every(Number.isFinite)) continue;
+      const size = clampMarkSize(m.kind, w, h);
+      if (size.w > field.width || size.h > field.height) return true;
+      if (
+        x - size.w / 2 < 0 ||
+        x + size.w / 2 > field.width ||
+        y - size.h / 2 < 0 ||
+        y + size.h / 2 > field.height
+      ) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function markOrdinal(marks: FieldMark[], mark: FieldMark): number {
@@ -451,10 +610,14 @@ export function marksOverlap(a: FieldMark, b: FieldMark): boolean {
 }
 
 /** Resize a mark around its center from a resize-handle pointer position (field inches). */
-export function resizeFieldMark(mark: FieldMark, p: { x: number; y: number }): FieldMark {
+export function resizeFieldMark(
+  mark: FieldMark,
+  p: { x: number; y: number },
+  field: FieldSize = V5_FIELD,
+): FieldMark {
   const limits = MARK_LIMITS[mark.kind];
-  const maxW = Math.min(limits.max, 2 * Math.min(mark.x, FIELD_IN - mark.x));
-  const maxH = Math.min(limits.max, 2 * Math.min(mark.y, FIELD_IN - mark.y));
+  const maxW = Math.min(limits.max, 2 * Math.min(mark.x, field.width - mark.x));
+  const maxH = Math.min(limits.max, 2 * Math.min(mark.y, field.height - mark.y));
   const hiW = Math.max(limits.min, maxW);
   const hiH = Math.max(limits.min, maxH);
   const wantW = Math.max(0, Math.abs(p.x - mark.x) - MARK_HANDLE_OFFSET) * 2;
@@ -649,13 +812,16 @@ export function buildRouteTimeline(plan: PathPlan, options?: HardwareOptions): R
   const { steps } = analyzeRoute(plan);
   if (steps.length === 0) return [];
   const platform = options?.platform ?? 'v5';
+  const field = fieldForPlatform(platform);
   const hardware = resolveHardware(options?.hardware, platform);
   const scales = dryRunScales(hardware, platform);
+  const startX = clamp(Number.isFinite(plan.start.x) ? plan.start.x : field.width / 2, 0, field.width);
+  const startY = clamp(Number.isFinite(plan.start.y) ? plan.start.y : field.height / 2, 0, field.height);
   const frames: RouteFrame[] = [
-    { x: round1(plan.start.x), y: round1(plan.start.y), heading: normHeading(plan.start.heading), label: 'Start position', duration: 450 },
+    { x: round1(startX), y: round1(startY), heading: normHeading(plan.start.heading), label: 'Start position', duration: 450 },
   ];
-  let x = plan.start.x;
-  let y = plan.start.y;
+  let x = startX;
+  let y = startY;
   let heading = normHeading(plan.start.heading);
   for (let i = 0; i < steps.length; i += 1) {
     const step = steps[i];
@@ -703,14 +869,14 @@ export function buildRouteTimeline(plan: PathPlan, options?: HardwareOptions): R
       }
       const cosEnd = Math.cos(delta);
       const sinEnd = Math.sin(delta);
-      x = clamp(cx + rx * cosEnd - ry * sinEnd, 0, FIELD_IN);
-      y = clamp(cy + rx * sinEnd + ry * cosEnd, 0, FIELD_IN);
+      x = clamp(cx + rx * cosEnd - ry * sinEnd, 0, field.width);
+      y = clamp(cy + rx * sinEnd + ry * cosEnd, 0, field.height);
       heading = normHeading(heading + turnSign * step.degrees);
     } else {
       const rad = (heading * Math.PI) / 180;
       const sign = step.direction === 'reverse' ? -1 : 1;
-      x = clamp(x + Math.sin(rad) * step.inches * sign, 0, FIELD_IN);
-      y = clamp(y - Math.cos(rad) * step.inches * sign, 0, FIELD_IN);
+      x = clamp(x + Math.sin(rad) * step.inches * sign, 0, field.width);
+      y = clamp(y - Math.cos(rad) * step.inches * sign, 0, field.height);
       frames.push({
         x: round1(x),
         y: round1(y),

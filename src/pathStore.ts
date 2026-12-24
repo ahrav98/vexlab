@@ -1,5 +1,5 @@
-import { cleanPathPlan, defaultPathPlan } from './pathPlan';
-import type { PathPlan } from './pathPlan';
+import { V5_FIELD, cleanPathPlan, defaultPathPlan, planOutsideField } from './pathPlan';
+import type { FieldSize, PathPlan } from './pathPlan';
 
 const PATH_KEY = 'vexlab.paths.v1';
 export const MAX_NAMED_ROUTES = 20;
@@ -27,10 +27,10 @@ function readAll(): Record<string, unknown> {
   }
 }
 
-function defaultBook(): PathRouteBook {
+function defaultBook(field: FieldSize): PathRouteBook {
   return {
     activeId: 'route-1',
-    routes: [{ id: 'route-1', name: 'Route 1', plan: defaultPathPlan() }],
+    routes: [{ id: 'route-1', name: 'Route 1', plan: defaultPathPlan(field) }],
   };
 }
 
@@ -52,15 +52,15 @@ function uniqueRouteId(value: unknown, index: number, used: Set<string>): string
 }
 
 /** Make a stored route book safe to use. Old single plans become a book with one named route. */
-export function cleanPathBook(value: unknown): PathRouteBook {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultBook();
+export function cleanPathBook(value: unknown, field: FieldSize = V5_FIELD): PathRouteBook {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultBook(field);
   const raw = value as Record<string, unknown>;
   if (!Array.isArray(raw.routes)) {
     const looksLikePlan = Boolean(raw.start || Array.isArray(raw.waypoints) || Array.isArray(raw.marks));
-    if (!looksLikePlan) return defaultBook();
+    if (!looksLikePlan) return defaultBook(field);
     return {
       activeId: 'route-1',
-      routes: [{ id: 'route-1', name: 'Route 1', plan: cleanPathPlan(raw) }],
+      routes: [{ id: 'route-1', name: 'Route 1', plan: cleanPathPlan(raw, field) }],
     };
   }
   const routes: NamedPathRoute[] = [];
@@ -72,9 +72,9 @@ export function cleanPathBook(value: unknown): PathRouteBook {
     if (!route.plan || typeof route.plan !== 'object' || Array.isArray(route.plan)) continue;
     const id = uniqueRouteId(route.id, routes.length, usedIds);
     const name = cleanRouteName(route.name, `Route ${routes.length + 1}`);
-    routes.push({ id, name, plan: cleanPathPlan(route.plan) });
+    routes.push({ id, name, plan: cleanPathPlan(route.plan, field) });
   }
-  if (routes.length === 0) return defaultBook();
+  if (routes.length === 0) return defaultBook(field);
   const activeRaw = typeof raw.activeId === 'string' ? raw.activeId : '';
   const activeId = routes.some((route) => route.id === activeRaw) ? activeRaw : routes[0].id;
   return { activeId, routes };
@@ -106,15 +106,39 @@ export function nextDuplicateRouteName(routes: NamedPathRoute[], sourceName: str
   return name;
 }
 
-export function loadPathBook(robotId: string): PathRouteBook {
-  const raw = readAll()[robotId];
-  return raw ? cleanPathBook(raw) : defaultBook();
+/** Stored plans in a book, or the single plan from an old save. */
+function rawPlans(raw: unknown): unknown[] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+  const book = raw as Record<string, unknown>;
+  if (Array.isArray(book.routes)) {
+    return book.routes.map((item) => (item && typeof item === 'object' ? (item as Record<string, unknown>).plan : null));
+  }
+  return [raw];
 }
 
-export function savePathBook(robotId: string, book: PathRouteBook): boolean {
+export interface PathBookLoad {
+  book: PathRouteBook;
+  /** True when a stored plan had points or marks outside the field and had to be moved inside. */
+  adjusted: boolean;
+}
+
+/** Load a route book and report whether any stored route needed clamping into the field. */
+export function loadPathBookReport(robotId: string, field: FieldSize = V5_FIELD): PathBookLoad {
+  const raw = readAll()[robotId];
+  if (!raw) return { book: defaultBook(field), adjusted: false };
+  const book = cleanPathBook(raw, field);
+  const adjusted = rawPlans(raw).some((plan) => planOutsideField(plan, field));
+  return { book, adjusted };
+}
+
+export function loadPathBook(robotId: string, field: FieldSize = V5_FIELD): PathRouteBook {
+  return loadPathBookReport(robotId, field).book;
+}
+
+export function savePathBook(robotId: string, book: PathRouteBook, field: FieldSize = V5_FIELD): boolean {
   try {
     const all = readAll();
-    all[robotId] = cleanPathBook(book);
+    all[robotId] = cleanPathBook(book, field);
     localStorage.setItem(PATH_KEY, JSON.stringify(all));
     return true;
   } catch {

@@ -4,42 +4,46 @@ import type { Robot } from '../types';
 import { loadState, newId } from '../storage';
 import {
   FIELD_CELL_IN,
-  FIELD_IN,
   FIELD_PAD,
-  FIELD_VIEW,
   LEG_SPEED_MAX,
   LEG_SPEED_MIN,
   LEG_SPEED_STEP,
   MARK_HANDLE_OFFSET,
   MAX_MARKS,
   MAX_WAYPOINTS,
+  activeStartPreset,
   analyzeRoute,
   buildRouteCode,
   buildRouteTimeline,
-  clampCoord,
   clampLegSpeed,
   clampMark,
+  clampPoint,
   cleanPathPlan,
   copyPathPlan,
   defaultLegOptions,
   defaultPathPlan,
+  fieldForPlatform,
   findRouteHits,
   formatNum,
   headingTo,
   legFacing,
   legOptions,
   markAtPoint,
+  markHandlePoint,
   markLabel,
   markShortLabel,
+  mirrorPathPlan,
   normHeading,
+  pickMarkGesture,
   resetRoutePlan,
   resizeFieldMark,
+  startPresets,
 } from '../pathPlan';
-import type { FieldMarkKind, LegOptions, PathPlan, RouteHit } from '../pathPlan';
+import type { FieldMarkKind, FieldSize, LegOptions, PathPlan, RouteHit, StartPresetId } from '../pathPlan';
 import {
   MAX_NAMED_ROUTES,
   ROUTE_NAME_MAX,
-  loadPathBook,
+  loadPathBookReport,
   nextDuplicateRouteName,
   nextRouteName,
   savePathBook,
@@ -73,6 +77,9 @@ const MIN_HANDLE_IN = 5.4;
 const HANDLE_HIT_R = 5;
 const MARKER_HIT_R = 7.5;
 const RESIZE_HIT_R = 5.2;
+/** Smallest touch target in CSS pixels for drag and resize controls. */
+const MIN_TOUCH_TARGET_PX = 44;
+
 /** Keep a handle's hit circle clear of its own marker and the next marker at the other end of the leg. */
 function handleHitRadius(len: number, legLen: number): number {
   return Math.min(HANDLE_HIT_R, Math.max(2, Math.min(len, legLen - len) - 1));
@@ -111,8 +118,14 @@ function cleanRouteName(value: string, fallback: string): string {
   return value.trim().slice(0, ROUTE_NAME_MAX) || fallback;
 }
 
-function routeWithDraft(routes: NamedPathRoute[], activeId: string, name: string, plan: PathPlan): NamedPathRoute[] {
-  return routes.map((route) => (route.id === activeId ? { ...route, name, plan: cleanPathPlan(plan) } : route));
+function routeWithDraft(
+  routes: NamedPathRoute[],
+  activeId: string,
+  name: string,
+  plan: PathPlan,
+  field: FieldSize,
+): NamedPathRoute[] {
+  return routes.map((route) => (route.id === activeId ? { ...route, name, plan: cleanPathPlan(plan, field) } : route));
 }
 
 /** Speed box that lets the user type a value, then clamps it when the box loses focus. */
@@ -165,7 +178,15 @@ function LegSpeedInput({ speed, label, onChange }: { speed: number; label: strin
 }
 
 export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: Props) {
-  const [initialBook] = useState<PathRouteBook>(() => loadPathBook(robot.id));
+  const platform = robotPlatform(robot);
+  const field = fieldForPlatform(platform);
+  const fieldViewW = field.width + FIELD_PAD * 2;
+  const fieldViewH = field.height + FIELD_PAD * 2;
+  const [initialLoad] = useState(() => loadPathBookReport(robot.id, field));
+  const initialBook = initialLoad.book;
+  const fieldNotice = initialLoad.adjusted
+    ? `Saved routes that went outside the ${field.label} field were moved inside.`
+    : null;
   const [routes, setRoutes] = useState<NamedPathRoute[]>(initialBook.routes);
   const [activeId, setActiveId] = useState(initialBook.activeId);
   const firstRoute = initialBook.routes.find((route) => route.id === initialBook.activeId) ?? initialBook.routes[0];
@@ -174,6 +195,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [placingMark, setPlacingMark] = useState<FieldMarkKind | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
+  const [fieldScale, setFieldScale] = useState(4);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const dragRef = useRef<DragTarget | null>(null);
   const pendingMarkFocusRef = useRef<string | null>(null);
@@ -181,8 +203,25 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
 
   useEffect(() => {
     // Runs once for the loaded book. Later changes are saved by their route actions.
-    if (!savePathBook(robot.id, { activeId, routes })) setStorageError(ROUTE_STORAGE_ERROR);
+    if (!savePathBook(robot.id, { activeId, routes }, field)) setStorageError(ROUTE_STORAGE_ERROR);
   }, []);
+
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const update = () => {
+      const width = svg.getBoundingClientRect().width;
+      if (width > 0) setFieldScale(width / fieldViewW);
+    };
+    update();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', update);
+      return () => window.removeEventListener('resize', update);
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(svg);
+    return () => observer.disconnect();
+  }, [fieldViewW]);
 
   const analysis = analyzeRoute(plan);
   const points = [plan.start, ...plan.waypoints];
@@ -196,8 +235,11 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const firstError = codeResult.issues.find((issue) => issue.level === 'error')?.message;
   const routeSummary = `${plan.waypoints.length} waypoint${plan.waypoints.length === 1 ? '' : 's'} · ${analysis.turnCount} turn${analysis.turnCount === 1 ? '' : 's'} · ${formatNum(analysis.totalInches)} in`;
   const activeRoute = routes.find((route) => route.id === activeId) ?? routes[0];
-  const cleanPlan = cleanPathPlan(plan);
+  const cleanPlan = cleanPathPlan(plan, field);
   const dirty = routeName !== activeRoute.name || JSON.stringify(cleanPlan) !== JSON.stringify(activeRoute.plan);
+  const presetSpots = startPresets(field);
+  const activePreset = activeStartPreset(plan, field, presetSpots);
+  const canMirror = JSON.stringify(mirrorPathPlan(plan, field)) !== JSON.stringify(cleanPlan);
   const activeDisplayName = routeName.trim() || 'Unnamed route';
   const atRouteLimit = routes.length >= MAX_NAMED_ROUTES;
   const placingCopy =
@@ -259,15 +301,15 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       // Do not bring routes back if the robot was deleted.
       if (!loadState().robots.some((r) => r.id === robotIdRef.current)) return;
       const name = cleanRouteName(latest.routeName, saved.name);
-      const nextRoutes = routeWithDraft(latest.routes, latest.activeId, name, latest.plan);
-      if (!savePathBook(robotIdRef.current, { activeId: latest.activeId, routes: nextRoutes })) {
+      const nextRoutes = routeWithDraft(latest.routes, latest.activeId, name, latest.plan, field);
+      if (!savePathBook(robotIdRef.current, { activeId: latest.activeId, routes: nextRoutes }, field)) {
         notifyRef.current?.('Could not save your route changes before leaving. Browser storage is blocked or full.');
       }
     };
   }, []);
 
   function persistBook(nextRoutes: NamedPathRoute[], nextActiveId: string): boolean {
-    const ok = savePathBook(robot.id, { activeId: nextActiveId, routes: nextRoutes });
+    const ok = savePathBook(robot.id, { activeId: nextActiveId, routes: nextRoutes }, field);
     setStorageError(ok ? null : ROUTE_STORAGE_ERROR);
     return ok;
   }
@@ -285,7 +327,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     if (!dirty) return;
-    const nextRoutes = routeWithDraft(routes, activeId, cleanName, plan);
+    const nextRoutes = routeWithDraft(routes, activeId, cleanName, plan, field);
     if (!persistBook(nextRoutes, activeId)) {
       onNotify?.('Could not save this route. Browser storage is blocked or full.');
       return;
@@ -302,7 +344,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!target) return;
     if (dirty) {
       const savedName = cleanRouteName(routeName, activeRoute.name);
-      const nextRoutes = routeWithDraft(routes, activeId, savedName, plan);
+      const nextRoutes = routeWithDraft(routes, activeId, savedName, plan, field);
       if (!persistBook(nextRoutes, target.id)) {
         onNotify?.(`Could not save “${savedName}” before switching. Browser storage is blocked or full.`);
         return;
@@ -333,9 +375,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     const savedDraft = dirty ? cleanRouteName(routeName, activeRoute.name) : null;
-    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan) : routes;
+    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan, field) : routes;
     const name = nextRouteName(baseRoutes);
-    const fresh: NamedPathRoute = { id: newId(), name, plan: defaultPathPlan() };
+    const fresh: NamedPathRoute = { id: newId(), name, plan: defaultPathPlan(field) };
     const nextRoutes = [...baseRoutes, fresh];
     if (!persistBook(nextRoutes, fresh.id)) {
       onNotify?.(
@@ -364,9 +406,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     const savedDraft = dirty ? cleanRouteName(routeName, activeRoute.name) : null;
-    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan) : routes;
+    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan, field) : routes;
     const name = nextDuplicateRouteName(baseRoutes, savedDraft ?? activeRoute.name);
-    const copy: NamedPathRoute = { id: newId(), name, plan: copyPathPlan(plan, () => newId()) };
+    const copy: NamedPathRoute = { id: newId(), name, plan: copyPathPlan(plan, () => newId(), field) };
     const nextRoutes = [...baseRoutes, copy];
     if (!persistBook(nextRoutes, copy.id)) {
       onNotify?.(
@@ -417,9 +459,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
 
   function pointerPoint(clientX: number, clientY: number): { x: number; y: number } {
     const svg = svgRef.current;
-    if (!svg) return { x: FIELD_IN / 2, y: FIELD_IN / 2 };
+    if (!svg) return { x: field.width / 2, y: field.height / 2 };
     const ctm = svg.getScreenCTM();
-    if (!ctm) return { x: FIELD_IN / 2, y: FIELD_IN / 2 };
+    if (!ctm) return { x: field.width / 2, y: field.height / 2 };
     const pt = svg.createSVGPoint();
     pt.x = clientX;
     pt.y = clientY;
@@ -434,9 +476,11 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       const next = prev.waypoints[idx + 1];
       const radius = fixedRadius ?? Math.max(1, Math.hypot(next.x - base.x, next.y - base.y));
       const rad = (dir * Math.PI) / 180;
-      const x = clampCoord(base.x + Math.sin(rad) * radius);
-      const y = clampCoord(base.y - Math.cos(rad) * radius);
-      return { ...prev, waypoints: prev.waypoints.map((w, i) => (i === idx + 1 ? { ...w, x, y } : w)) };
+      const point = clampPoint(
+        { x: base.x + Math.sin(rad) * radius, y: base.y - Math.cos(rad) * radius },
+        field,
+      );
+      return { ...prev, waypoints: prev.waypoints.map((w, i) => (i === idx + 1 ? { ...w, x: point.x, y: point.y } : w)) };
     }
     return { ...prev, finalHeading: normHeading(dir) };
   }
@@ -462,14 +506,21 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     setPlacingMark(null);
-    if (target.kind === 'turn') {
-      const idx = plan.waypoints.findIndex((w) => w.id === target.id);
+    let dragTarget = target;
+    if (target.kind === 'mark-resize') {
+      const mark = plan.marks.find((m) => m.id === target.id);
+      if (mark && pickMarkGesture(mark, pointerPoint(e.clientX, e.clientY)) === 'drag') {
+        dragTarget = { kind: 'mark', id: target.id };
+      }
+    }
+    if (dragTarget.kind === 'turn') {
+      const idx = plan.waypoints.findIndex((w) => w.id === dragTarget.id);
       const next = idx >= 0 ? plan.waypoints[idx + 1] : undefined;
       const base = plan.waypoints[idx];
       const radius = next && base ? Math.max(1, Math.hypot(next.x - base.x, next.y - base.y)) : undefined;
-      dragRef.current = { ...target, radius };
+      dragRef.current = { ...dragTarget, radius };
     } else {
-      dragRef.current = target;
+      dragRef.current = dragTarget;
     }
     svgRef.current?.setPointerCapture(e.pointerId);
   }
@@ -481,13 +532,14 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     // Keep the dry-run bar in place until the drag ends. Removing it mid-drag would shift
     // the field under the pointer and move the drop point.
     if (target.kind === 'start') {
-      const x = clampCoord(p.x);
-      const y = clampCoord(p.y);
-      setPlan((prev) => ({ ...prev, start: { ...prev.start, x, y } }));
+      const point = clampPoint(p, field);
+      setPlan((prev) => ({ ...prev, start: { ...prev.start, x: point.x, y: point.y } }));
     } else if (target.kind === 'waypoint') {
-      const x = clampCoord(p.x);
-      const y = clampCoord(p.y);
-      setPlan((prev) => ({ ...prev, waypoints: prev.waypoints.map((w) => (w.id === target.id ? { ...w, x, y } : w)) }));
+      const point = clampPoint(p, field);
+      setPlan((prev) => ({
+        ...prev,
+        waypoints: prev.waypoints.map((w) => (w.id === target.id ? { ...w, x: point.x, y: point.y } : w)),
+      }));
     } else if (target.kind === 'start-heading') {
       setPlan((prev) => ({
         ...prev,
@@ -496,12 +548,12 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     } else if (target.kind === 'mark') {
       setPlan((prev) => ({
         ...prev,
-        marks: prev.marks.map((m) => (m.id === target.id ? clampMark({ ...m, x: p.x, y: p.y }) : m)),
+        marks: prev.marks.map((m) => (m.id === target.id ? clampMark({ ...m, x: p.x, y: p.y }, field) : m)),
       }));
     } else if (target.kind === 'mark-resize') {
       setPlan((prev) => ({
         ...prev,
-        marks: prev.marks.map((m) => (m.id === target.id ? resizeFieldMark(m, p) : m)),
+        marks: prev.marks.map((m) => (m.id === target.id ? resizeFieldMark(m, p, field) : m)),
       }));
     } else {
       setPlan((prev) => turnPlanTo(prev, target.id, p, target.radius));
@@ -520,8 +572,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       onNotify?.(`This route has the most waypoints (${MAX_WAYPOINTS}).`);
       return;
     }
-    const x = clampCoord(p.x);
-    const y = clampCoord(p.y);
+    const { x, y } = clampPoint(p, field);
     if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 4)) {
       onNotify?.('A waypoint is here already. Drag it to move it.');
       return;
@@ -550,9 +601,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     const heading = prev ? headingTo(prev, last) : plan.start.heading;
     let spot: { x: number; y: number } | null = null;
     for (const dist of [24, 36, 48, 18, 12]) {
-      const p = along(last, heading, dist);
-      const x = clampCoord(p.x);
-      const y = clampCoord(p.y);
+      const p = clampPoint(along(last, heading, dist), field);
+      const { x, y } = p;
       if (Math.hypot(x - last.x, y - last.y) < 8) continue;
       if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 8)) continue;
       spot = { x, y };
@@ -560,8 +610,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     }
     if (!spot) {
       for (const [dx, dy] of [[24, 0], [-24, 0], [0, 24], [0, -24]]) {
-        const x = clampCoord(last.x + dx);
-        const y = clampCoord(last.y + dy);
+        const { x, y } = clampPoint({ x: last.x + dx, y: last.y + dy }, field);
         if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 8)) continue;
         spot = { x, y };
         break;
@@ -610,7 +659,22 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   }
 
   function resetPlan() {
-    commit((prev) => resetRoutePlan(prev));
+    commit((prev) => resetRoutePlan(prev, field));
+  }
+
+  function setStartPreset(id: StartPresetId) {
+    const spot = presetSpots.find((item) => item.id === id);
+    if (!spot) return;
+    commit((prev) => ({ ...prev, start: { x: spot.x, y: spot.y, heading: spot.heading } }));
+  }
+
+  function mirrorRoute() {
+    if (!canMirror) {
+      onNotify?.('This route is already the same on both sides.');
+      return;
+    }
+    commit((prev) => mirrorPathPlan(prev, field));
+    onNotify?.('Mirrored the route for the other color side.');
   }
 
   function toggleMarkPlacement(kind: FieldMarkKind) {
@@ -628,7 +692,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       setPlacingMark(null);
       return;
     }
-    const mark = markAtPoint(kind, newId(), point);
+    const mark = markAtPoint(kind, newId(), point, field);
     pendingMarkFocusRef.current = mark.id;
     commit((prev) => (prev.marks.length >= MAX_MARKS ? prev : { ...prev, marks: [...prev.marks, mark] }));
   }
@@ -655,7 +719,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     e.preventDefault();
     commit((prev) => ({
       ...prev,
-      marks: prev.marks.map((m) => (m.id === id ? clampMark({ ...m, x: m.x + d[0], y: m.y + d[1] }) : m)),
+      marks: prev.marks.map((m) => (m.id === id ? clampMark({ ...m, x: m.x + d[0], y: m.y + d[1] }, field) : m)),
     }));
   }
 
@@ -672,7 +736,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
           ? resizeFieldMark(m, {
               x: m.x + (m.w + delta) / 2 + MARK_HANDLE_OFFSET,
               y: m.y + (m.h + delta) / 2 + MARK_HANDLE_OFFSET,
-            })
+            }, field)
           : m,
       ),
     }));
@@ -684,7 +748,6 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       onNotify?.(hitWarning(hits, 'before the dry run'));
       return;
     }
-    const platform = robotPlatform(robot);
     const hardware = resolveHardware(robot.hardware, platform);
     const frames = buildRouteTimeline(plan, { hardware: robot.hardware, platform });
     if (frames.length === 0) return;
@@ -724,16 +787,18 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!d) return;
     e.preventDefault();
     if (kind === 'start') {
-      commit((prev) => ({
-        ...prev,
-        start: { ...prev.start, x: clampCoord(prev.start.x + d[0]), y: clampCoord(prev.start.y + d[1]) },
-      }));
+      commit((prev) => {
+        const next = clampPoint({ x: prev.start.x + d[0], y: prev.start.y + d[1] }, field);
+        return { ...prev, start: { ...prev.start, x: next.x, y: next.y } };
+      });
     } else {
       commit((prev) => ({
         ...prev,
-        waypoints: prev.waypoints.map((w) =>
-          w.id === id ? { ...w, x: clampCoord(w.x + d[0]), y: clampCoord(w.y + d[1]) } : w,
-        ),
+        waypoints: prev.waypoints.map((w) => {
+          if (w.id !== id) return w;
+          const next = clampPoint({ x: w.x + d[0], y: w.y + d[1] }, field);
+          return { ...w, x: next.x, y: next.y };
+        }),
       }));
     }
   }
@@ -780,7 +845,10 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     };
   });
 
-  const gridLines = Array.from({ length: FIELD_IN / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
+  const verticalGridLines = Array.from({ length: field.width / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
+  const horizontalGridLines = Array.from({ length: field.height / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
+  const minTouchIn = MIN_TOUCH_TARGET_PX / Math.max(fieldScale, 0.01);
+  const resizeHitR = Math.max(RESIZE_HIT_R, minTouchIn / 2);
 
   return (
     <main className="planner-view">
@@ -927,6 +995,12 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
           </p>
         )}
 
+        {fieldNotice && (
+          <p className="planner-route-notice" role="status">
+            {fieldNotice}
+          </p>
+        )}
+
         {confirmDelete && (
           <div
             className="planner-route-confirm"
@@ -982,7 +1056,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
         <section className="panel planner-field-panel" aria-label="Field view">
           <div className="planner-field-head">
             <span className="planner-field-title">
-              Field <span className="muted">· 12 ft × 12 ft · start at bottom</span>
+              Field <span className="muted">· {field.label} · start at bottom</span>
             </span>
             <button
               type="button"
@@ -995,6 +1069,47 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             </button>
           </div>
 
+          <div className="planner-field-tools">
+            <div
+              className="planner-start-presets"
+              role="group"
+              aria-label="Starting position presets"
+              title="Start presets move the start point only. Waypoints and marks stay in place."
+            >
+              <span className="planner-tool-label">Start</span>
+              {presetSpots.map((spot) => (
+                <button
+                  key={spot.id}
+                  type="button"
+                  className={`planner-mini-btn${activePreset === spot.id ? ' active' : ''}`}
+                  aria-pressed={activePreset === spot.id}
+                  onClick={() => setStartPreset(spot.id)}
+                  title={`Start at the bottom ${spot.id}, facing up (x ${spot.x}, y ${spot.y} in). Moves the start point only.`}
+                >
+                  {spot.label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn"
+              onClick={mirrorRoute}
+              disabled={!canMirror}
+              title={
+                canMirror
+                  ? 'Mirror the start, route, and marks left to right for the other color side.'
+                  : 'This route is already the same on both sides.'
+              }
+              aria-label="Mirror for the other color side"
+            >
+              Mirror for other color side
+            </button>
+          </div>
+          <p className="planner-tool-hint">
+            Start presets move the start point only. Mirror flips the start, route, and marks left to right for the other
+            color side.
+          </p>
+
           {placingCopy && (
             <div className="planner-place-hint">
               <p role="status">
@@ -1004,7 +1119,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
               <button
                 type="button"
                 className="planner-mini-btn"
-                onClick={() => placeMarkAt(placingCopy.kind, { x: FIELD_IN / 2, y: FIELD_IN / 2 })}
+                onClick={() => placeMarkAt(placingCopy.kind, { x: field.width / 2, y: field.height / 2 })}
               >
                 Place at center
               </button>
@@ -1029,7 +1144,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             <svg
               ref={svgRef}
               className={`planner-svg${placingMark ? ' placing' : ''}`}
-              viewBox={`${-FIELD_PAD} ${-FIELD_PAD} ${FIELD_VIEW} ${FIELD_VIEW}`}
+              viewBox={`${-FIELD_PAD} ${-FIELD_PAD} ${fieldViewW} ${fieldViewH}`}
+              style={{ aspectRatio: `${fieldViewW} / ${fieldViewH}` }}
               aria-label={
                 placingCopy
                   ? `Placing a ${placingCopy.noun}. Tap the field at the spot for the new ${placingCopy.noun}.`
@@ -1043,23 +1159,23 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                 className="planner-bg"
                 x={0}
                 y={0}
-                width={FIELD_IN}
-                height={FIELD_IN}
+                width={field.width}
+                height={field.height}
                 rx={2}
                 onPointerDown={onFieldPointerDown}
               />
               <g pointerEvents="none" aria-hidden="true">
-                {gridLines.map((v) => (
-                  <line key={`v${v}`} className="planner-grid-line" x1={v} y1={0} x2={v} y2={FIELD_IN} />
+                {verticalGridLines.map((v) => (
+                  <line key={`v${v}`} className="planner-grid-line" x1={v} y1={0} x2={v} y2={field.height} />
                 ))}
-                {gridLines.map((v) => (
-                  <line key={`h${v}`} className="planner-grid-line" x1={0} y1={v} x2={FIELD_IN} y2={v} />
+                {horizontalGridLines.map((v) => (
+                  <line key={`h${v}`} className="planner-grid-line" x1={0} y1={v} x2={field.width} y2={v} />
                 ))}
-                <line className="planner-grid-center" x1={FIELD_IN / 2} y1={0} x2={FIELD_IN / 2} y2={FIELD_IN} />
-                <line className="planner-grid-center" x1={0} y1={FIELD_IN / 2} x2={FIELD_IN} y2={FIELD_IN / 2} />
-                <rect className="planner-border" x={0} y={0} width={FIELD_IN} height={FIELD_IN} rx={2} />
-                <text className="planner-field-scale" x={0} y={FIELD_IN + 8}>
-                  12 ft × 12 ft field · 1 square = 12 in.
+                <line className="planner-grid-center" x1={field.width / 2} y1={0} x2={field.width / 2} y2={field.height} />
+                <line className="planner-grid-center" x1={0} y1={field.height / 2} x2={field.width} y2={field.height / 2} />
+                <rect className="planner-border" x={0} y={0} width={field.width} height={field.height} rx={2} />
+                <text className="planner-field-scale" x={0} y={field.height + 8}>
+                  {field.label} field · 1 square = 12 in.
                 </text>
               </g>
 
@@ -1076,12 +1192,38 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                 const obstacle = m.kind === 'obstacle';
                 const cornerX = m.x + m.w / 2;
                 const cornerY = m.y + m.h / 2;
-                const handleX = cornerX + MARK_HANDLE_OFFSET;
-                const handleY = cornerY + MARK_HANDLE_OFFSET;
+                const handle = markHandlePoint(m);
+                const handleX = handle.x;
+                const handleY = handle.y;
                 const sizeText = `${formatNum(m.w)} × ${formatNum(m.h)} in`;
                 const aria = `${label} at x ${Math.round(m.x)}, y ${Math.round(m.y)} inches, ${sizeText}. Drag or use arrow keys to move. Delete removes it.`;
+                const hitW = Math.max(m.w, minTouchIn);
+                const hitH = Math.max(m.h, minTouchIn);
                 return (
                   <g key={m.id} className={`planner-mark-group ${m.kind}${hit ? ' hit' : ''}`}>
+                    {obstacle ? (
+                      <rect
+                        className="planner-mark-hit obstacle"
+                        aria-hidden="true"
+                        x={m.x - hitW / 2}
+                        y={m.y - hitH / 2}
+                        width={hitW}
+                        height={hitH}
+                        pointerEvents="all"
+                        onPointerDown={(e) => startDrag(e, { kind: 'mark', id: m.id })}
+                      />
+                    ) : (
+                      <ellipse
+                        className="planner-mark-hit piece"
+                        aria-hidden="true"
+                        cx={m.x}
+                        cy={m.y}
+                        rx={hitW / 2}
+                        ry={hitH / 2}
+                        pointerEvents="all"
+                        onPointerDown={(e) => startDrag(e, { kind: 'mark', id: m.id })}
+                      />
+                    )}
                     {obstacle ? (
                       <rect
                         className="planner-mark-shape obstacle"
@@ -1145,7 +1287,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                         className="planner-mark-resize-hit"
                         cx={handleX}
                         cy={handleY}
-                        r={RESIZE_HIT_R}
+                        r={resizeHitR}
                         pointerEvents="all"
                       />
                       <rect
@@ -1277,8 +1419,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                   if (!turn || !p) return null;
                   const text = `${turn.direction === 'right' ? 'R' : 'L'} ${formatNum(turn.degrees)}°`;
                   const w = text.length * 2.5 + 5;
-                  const bx = clamp(p.x + 7, 2, FIELD_IN - w - 2);
-                  const by = clamp(p.y - 13, 2, FIELD_IN - 10);
+                  const bx = clamp(p.x + 7, 2, field.width - w - 2);
+                  const by = clamp(p.y - 13, 2, field.height - 10);
                   return (
                     <g key={`turn-badge-${i}`} className={`planner-turn-label ${turn.direction}`}>
                       <rect x={bx} y={by} width={w} height={8} rx={2.5} />
@@ -1296,8 +1438,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                 className="planner-robot"
                 aria-hidden="true"
                 style={{
-                  left: `${((dryRun.marker.x + FIELD_PAD) / FIELD_VIEW) * 100}%`,
-                  top: `${((dryRun.marker.y + FIELD_PAD) / FIELD_VIEW) * 100}%`,
+                  left: `${((dryRun.marker.x + FIELD_PAD) / fieldViewW) * 100}%`,
+                  top: `${((dryRun.marker.y + FIELD_PAD) / fieldViewH) * 100}%`,
                   transform: `translate(-50%, -50%) rotate(${dryRun.marker.heading}deg)`,
                   transitionDuration: `${dryRun.marker.duration}ms`,
                 }}
@@ -1335,7 +1477,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
           </div>
           <p className="canvas-foot">
             Drag the start point and its blue arrow to set where the robot starts and which way it faces. Drag a waypoint or
-            its arrow to change the next leg and turn. Each leg has its own speed, reverse, and rolling-turn option. Reverse
+            its arrow to change the next leg and turn.             Each leg has its own speed, reverse, and rolling-turn option. Reverse
             legs face away from the waypoint. A rolling turn rounds the corner at the start of a leg while the robot drives.
             Choose an obstacle or game piece, tap the field to place it, then drag it to move it. Drag its handle to resize it.
             Arrow keys make small moves; hold Shift for 6 in. or 15°. Delete removes a focused waypoint or mark.

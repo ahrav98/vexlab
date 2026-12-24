@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   FIELD_IN,
+  IQ_FIELD,
   LEG_SPEED_MAX,
   LEG_SPEED_MIN,
   MARK_HANDLE_OFFSET,
@@ -9,28 +10,40 @@ import {
   MAX_MARKS,
   MAX_WAYPOINTS,
   ROUTE_SPEED,
+  START_PRESET_IDS,
+  V5_FIELD,
+  activeStartPreset,
   analyzeRoute,
   buildRoute,
   buildRouteCode,
   buildRouteTimeline,
   clampLegSpeed,
+  clampPoint,
   cleanPathPlan,
   copyPathPlan,
   defaultLegOptions,
   defaultPathPlan,
+  fieldForPlatform,
   findRouteHits,
   formatNum,
   headingTo,
   legFacing,
   legOptions,
   markAtPoint,
+  markHandlePoint,
   markLabel,
   markShortLabel,
   marksOverlap,
+  mirrorHeading,
+  mirrorPathPlan,
   normHeading,
+  pickMarkGesture,
+  planOutsideField,
   resetRoutePlan,
   resizeFieldMark,
   shortestTurn,
+  startPresetAt,
+  startPresets,
 } from '../src/pathPlan.ts';
 import type { FieldMark, PathPlan } from '../src/pathPlan.ts';
 import { checkCode } from '../src/codeCheck.ts';
@@ -760,6 +773,27 @@ test('route dry run uses per-leg speed and reverse, and curves through rolling t
   assert.deepEqual(reverseRolling[5], { x: 120, y: 120, heading: 270, label: 'Drive reverse 36 in. at 60%', duration: 1017 });
 });
 
+test('markHandlePoint and pickMarkGesture keep drag and resize gestures apart', () => {
+  const piece: FieldMark = { id: 'g1', kind: 'piece', x: 100, y: 48, w: 12, h: 12 };
+  assert.deepEqual(markHandlePoint(piece), { x: 108.5, y: 56.5 });
+  assert.equal(pickMarkGesture(piece, { x: 100, y: 48 }), 'drag');
+  assert.equal(pickMarkGesture(piece, { x: 109, y: 48 }), 'drag');
+  assert.equal(pickMarkGesture(piece, markHandlePoint(piece)), 'resize');
+  assert.equal(pickMarkGesture(piece, { x: 116, y: 56.5 }), 'resize');
+  assert.equal(pickMarkGesture(piece, { x: 106, y: 54 }), 'resize');
+
+  const tiny: FieldMark = { id: 'g2', kind: 'piece', x: 100, y: 60, w: 6, h: 6 };
+  assert.equal(pickMarkGesture(tiny, { x: 100, y: 60 }), 'drag');
+  assert.equal(pickMarkGesture(tiny, { x: 94, y: 54 }), 'drag');
+  assert.equal(pickMarkGesture(tiny, markHandlePoint(tiny)), 'resize');
+  assert.equal(pickMarkGesture(tiny, { x: 107.5, y: 65.5 }), 'resize');
+
+  const obstacle: FieldMark = { id: 'o1', kind: 'obstacle', x: 40, y: 48, w: 24, h: 24 };
+  assert.deepEqual(markHandlePoint(obstacle), { x: 54.5, y: 62.5 });
+  assert.equal(pickMarkGesture(obstacle, { x: 40, y: 48 }), 'drag');
+  assert.equal(pickMarkGesture(obstacle, markHandlePoint(obstacle)), 'resize');
+});
+
 test('mark overlap and resize helpers keep marks inside the field and inside their limits', () => {
   const obstacle: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 72, w: 24, h: 24 };
   assert.equal(marksOverlap(obstacle, { ...obstacle, x: 96 }), false, 'touching edges do not overlap');
@@ -1114,8 +1148,18 @@ test('route dry run uses hardware timing and keeps default timing unchanged', ()
   assert.equal(wide[1].duration, 1460);
   assert.equal(wide[2].duration, 1620);
 
-  const iqFast = buildRouteTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'iq' });
-  assert.deepEqual(iqFast, base, 'IQ ignores the V5 cartridge and keeps default timing');
+  const iqPlan = planWith([{ x: 12, y: 28 }, { x: 60, y: 28 }], { x: 12, y: 76, heading: 0 });
+  const iqBase = buildRouteTimeline(iqPlan, { platform: 'iq' });
+  const iqFast = buildRouteTimeline(iqPlan, { hardware: { cartridge: 'blue' }, platform: 'iq' });
+  assert.deepEqual(iqFast, iqBase, 'IQ ignores the V5 cartridge and keeps default timing');
+  assert.deepEqual(
+    iqBase.map((frame) => [frame.label, frame.duration]),
+    base.map((frame) => [frame.label, frame.duration]),
+  );
+  for (const frame of iqBase) {
+    assert.ok(frame.x >= 0 && frame.x <= IQ_FIELD.width);
+    assert.ok(frame.y >= 0 && frame.y <= IQ_FIELD.height);
+  }
 });
 
 test('a route code can use the arm robot drive pair and extra parts do not block it', () => {
@@ -1126,4 +1170,184 @@ test('a route code can use the arm robot drive pair and extra parts do not block
   assert.match(res.code, /gyro = Inertial\(Ports\.PORT5\)/);
   assert.match(res.code, /SmartDrive\(left_motor, right_motor, gyro, 319\.19/);
   assert.deepEqual(checkCode(v5ArmRobot(), res.code).warnings, []);
+});
+
+test('field sizes match each kit and default plans stay inside the field', () => {
+  assert.deepEqual(fieldForPlatform('v5'), { width: 144, height: 144, label: '12 ft × 12 ft' });
+  assert.deepEqual(fieldForPlatform('iq'), { width: 72, height: 96, label: '6 ft × 8 ft' });
+  assert.deepEqual(defaultPathPlan(fieldForPlatform('v5')), defaultPathPlan());
+  assert.equal(defaultPathPlan().start.x, 72);
+  assert.equal(defaultPathPlan().start.y, 124);
+
+  const iq = defaultPathPlan(fieldForPlatform('iq'));
+  assert.deepEqual(iq.start, { x: 36, y: 76, heading: 0 });
+  assert.equal(iq.waypoints[0].x, 36);
+  assert.equal(iq.waypoints[0].y, 28);
+  const iqSteps = analyzeRoute(iq).steps;
+  assert.equal(iqSteps[0].kind, 'drive');
+  assert.equal(iqSteps[0].kind === 'drive' ? iqSteps[0].inches : 0, 48);
+
+  const cleaned = cleanPathPlan(
+    {
+      start: { x: 140, y: 140, heading: 450 },
+      waypoints: [
+        { id: 'a', x: 10, y: 95 },
+        { id: 'b', x: 90, y: 10 },
+      ],
+      finalHeading: 90,
+      marks: [
+        { id: 'o', kind: 'obstacle', x: 5, y: 95, w: 96, h: 96 },
+        { id: 'g', kind: 'piece', x: 70, y: 5, w: 12, h: 12 },
+      ],
+    },
+    IQ_FIELD,
+  );
+  assert.deepEqual(cleaned.start, { x: 60, y: 84, heading: 90 });
+  assert.deepEqual(
+    cleaned.waypoints.map((w) => [w.x, w.y]),
+    [
+      [12, 84],
+      [60, 12],
+    ],
+  );
+  assert.deepEqual(
+    cleaned.marks.map((m) => [m.x, m.y, m.w, m.h]),
+    [
+      [36, 48, 72, 96],
+      [66, 6, 12, 12],
+    ],
+  );
+
+  assert.equal(markAtPoint('piece', 'g1', { x: 70, y: 5 }, IQ_FIELD).x, 66);
+  const resized = resizeFieldMark({ id: 'o1', kind: 'obstacle', x: 36, y: 48, w: 24, h: 24 }, { x: 200, y: 200 }, IQ_FIELD);
+  assert.equal(resized.w, 72);
+  assert.equal(resized.h, 96);
+
+  assert.deepEqual(clampPoint({ x: 70, y: 95 }, IQ_FIELD), { x: 60, y: 84 });
+  assert.deepEqual(clampPoint({ x: 150, y: -5 }, V5_FIELD), { x: 132, y: 12 });
+  assert.equal(planOutsideField(defaultPathPlan(IQ_FIELD), IQ_FIELD), false);
+  assert.equal(planOutsideField({ start: { x: 120, y: 130, heading: 0 }, waypoints: [], marks: [] }, IQ_FIELD), true);
+  assert.equal(planOutsideField({ start: { x: 120, y: 130, heading: 0 }, waypoints: [], marks: [] }, V5_FIELD), false);
+  assert.equal(planOutsideField({ start: { x: 24, y: 124 }, waypoints: [{ x: 120, y: 124 }], marks: [] }, IQ_FIELD), true);
+  assert.equal(
+    planOutsideField(
+      { start: { x: 24, y: 124 }, waypoints: [], marks: [{ id: 'm', kind: 'obstacle', x: 60, y: 48, w: 48, h: 24 }] },
+      IQ_FIELD,
+    ),
+    true,
+  );
+  assert.equal(
+    planOutsideField(
+      { start: { x: 24, y: 76 }, waypoints: [], marks: [{ id: 'm', kind: 'obstacle', x: 36, y: 48, w: 72, h: 96 }] },
+      IQ_FIELD,
+    ),
+    false,
+  );
+});
+
+test('start presets sit at the bottom left, center, and right for each field', () => {
+  assert.deepEqual(START_PRESET_IDS, ['left', 'center', 'right']);
+  assert.deepEqual(
+    startPresets(V5_FIELD).map((s) => [s.id, s.label, s.x, s.y, s.heading]),
+    [
+      ['left', 'Left', 24, 124, 0],
+      ['center', 'Center', 72, 124, 0],
+      ['right', 'Right', 120, 124, 0],
+    ],
+  );
+  assert.deepEqual(
+    startPresets(IQ_FIELD).map((s) => [s.id, s.label, s.x, s.y, s.heading]),
+    [
+      ['left', 'Left', 12, 76, 0],
+      ['center', 'Center', 36, 76, 0],
+      ['right', 'Right', 60, 76, 0],
+    ],
+  );
+  assert.deepEqual(startPresetAt(IQ_FIELD, 'left'), { id: 'left', label: 'Left', x: 12, y: 76, heading: 0 });
+  assert.equal(activeStartPreset(defaultPathPlan(V5_FIELD), V5_FIELD), 'center');
+  assert.equal(activeStartPreset(defaultPathPlan(IQ_FIELD), IQ_FIELD), 'center');
+  const iqLeft = { ...defaultPathPlan(IQ_FIELD), start: startPresetAt(IQ_FIELD, 'left') };
+  assert.equal(activeStartPreset(iqLeft, IQ_FIELD), 'left');
+  const v5Right = { ...defaultPathPlan(V5_FIELD), start: startPresetAt(V5_FIELD, 'right') };
+  assert.equal(activeStartPreset(v5Right, V5_FIELD), 'right');
+  const turned = { ...iqLeft, start: { ...iqLeft.start, heading: 90 } };
+  assert.equal(activeStartPreset(turned, IQ_FIELD), null);
+  const dragged = { ...iqLeft, start: { ...iqLeft.start, x: 20 } };
+  assert.equal(activeStartPreset(dragged, IQ_FIELD), null);
+  for (const spot of [...startPresets(V5_FIELD), ...startPresets(IQ_FIELD)]) {
+    const field = spot.y > 96 ? V5_FIELD : IQ_FIELD;
+    assert.ok(spot.x >= 12 && spot.x <= field.width - 12);
+    assert.ok(spot.y >= 12 && spot.y <= field.height - 12);
+  }
+});
+
+test('mirrorPathPlan flips the start, route, headings, options, and marks to the other side', () => {
+  assert.equal(mirrorHeading(0), 0);
+  assert.equal(mirrorHeading(45), 315);
+  assert.equal(mirrorHeading(90), 270);
+  assert.equal(mirrorHeading(180), 180);
+  assert.equal(mirrorHeading(270), 90);
+
+  const plan = planWith(
+    [
+      { x: 36, y: 96, speed: 40, reverse: true, rollingTurn: true },
+      { x: 108, y: 60, speed: 70 },
+    ],
+    { x: 48, y: 120, heading: 45 },
+    315,
+    [
+      { id: 'o1', kind: 'obstacle', x: 30, y: 40, w: 36, h: 18 },
+      { id: 'g1', kind: 'piece', x: 100, y: 100, w: 12, h: 12 },
+    ],
+  );
+  const mirrored = mirrorPathPlan(plan, V5_FIELD);
+  assert.deepEqual(mirrored.start, { x: 96, y: 120, heading: 315 });
+  assert.deepEqual(mirrored.waypoints, [
+    { id: 'w1', x: 108, y: 96, speed: 40, reverse: true, rollingTurn: true },
+    { id: 'w2', x: 36, y: 60, speed: 70, reverse: false, rollingTurn: false },
+  ]);
+  assert.equal(mirrored.finalHeading, 45);
+  assert.deepEqual(mirrored.marks, [
+    { id: 'o1', kind: 'obstacle', x: 114, y: 40, w: 36, h: 18 },
+    { id: 'g1', kind: 'piece', x: 44, y: 100, w: 12, h: 12 },
+  ]);
+  assert.deepEqual(mirrorPathPlan(mirrored, V5_FIELD), cleanPathPlan(plan, V5_FIELD));
+
+  const iqPlan = planWith(
+    [{ x: 18, y: 48, speed: 65 }],
+    { x: 60, y: 76, heading: 90 },
+    null,
+    [{ id: 'g', kind: 'piece', x: 60, y: 48, w: 12, h: 12 }],
+  );
+  const iqMirror = mirrorPathPlan(iqPlan, IQ_FIELD);
+  assert.deepEqual(iqMirror.start, { x: 12, y: 76, heading: 270 });
+  assert.equal(iqMirror.waypoints[0].x, 54);
+  assert.equal(iqMirror.waypoints[0].y, 48);
+  assert.equal(iqMirror.marks[0].x, 12);
+  assert.deepEqual(
+    mirrorPathPlan(defaultPathPlan(IQ_FIELD), IQ_FIELD),
+    cleanPathPlan(defaultPathPlan(IQ_FIELD), IQ_FIELD),
+    'the default center route is already the same on both sides',
+  );
+});
+
+test('IQ dry run keeps frames inside the 6 ft × 8 ft field', () => {
+  const frames = buildRouteTimeline(defaultPathPlan(IQ_FIELD), { platform: 'iq' });
+  assert.equal(frames.length, 2);
+  assert.equal(frames[0].x, 36);
+  assert.equal(frames[0].y, 76);
+  assert.equal(frames[1].x, 36);
+  assert.equal(frames[1].y, 28);
+  for (const frame of frames) {
+    assert.ok(frame.x >= 0 && frame.x <= IQ_FIELD.width);
+    assert.ok(frame.y >= 0 && frame.y <= IQ_FIELD.height);
+  }
+  const wide = planWith([{ x: 90, y: 48 }], { x: 60, y: 48, heading: 90 });
+  const clipped = buildRouteTimeline(wide, { platform: 'iq' });
+  assert.equal(clipped[1].x, 72, 'the dry run stops at the IQ field edge, not the V5 width');
+  assert.equal(clipped[1].y, 48);
+  const rawStart = planWith([{ x: 36, y: 28 }], { x: 90, y: 150, heading: 0 });
+  const rawFrames = buildRouteTimeline(rawStart, { platform: 'iq' });
+  assert.equal(rawFrames[0].x, 72);
+  assert.equal(rawFrames[0].y, 96);
 });

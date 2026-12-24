@@ -3353,7 +3353,8 @@ button.check-btn:hover {
   line-height: 1.45;
 }
 
-.planner-route-limit {
+.planner-route-limit,
+.planner-route-notice {
   padding: 7px 10px;
   border-radius: 9px;
   border: 1px solid rgba(255, 196, 84, 0.3);
@@ -3416,6 +3417,43 @@ button.check-btn:hover {
 
 .planner-field-title .muted {
   font-size: 12px;
+}
+
+.planner-field-tools {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+}
+
+.planner-start-presets {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.planner-tool-label {
+  margin-right: 2px;
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.planner-mini-btn.active {
+  border-color: var(--blue-2);
+  background: rgba(30, 107, 255, 0.22);
+  color: #fff;
+}
+
+.planner-tool-hint {
+  margin: -2px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
 }
 
 .planner-place-hint {
@@ -3694,6 +3732,16 @@ button.check-btn:hover {
 .planner-path.hit {
   stroke: #ff7b8a;
   filter: drop-shadow(0 0 2px rgba(255, 92, 122, 0.65));
+}
+
+.planner-mark-hit {
+  fill: transparent;
+  stroke: none;
+  cursor: grab;
+}
+
+.planner-mark-hit:active {
+  cursor: grabbing;
 }
 
 .planner-mark-shape {
@@ -4078,6 +4126,26 @@ button.check-btn:hover {
 .planner-mini-btn:focus-visible {
   outline: 2px solid var(--blue-2);
   outline-offset: 2px;
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .planner-view .btn,
+  .planner-mini-btn {
+    min-height: 44px;
+  }
+
+  .planner-mini-btn {
+    padding: 8px 12px;
+  }
+
+  .planner-leg-field {
+    min-height: 44px;
+  }
+
+  .planner-leg-speed-input {
+    min-height: 44px;
+    font-size: 16px;
+  }
 }
 
 .planner-issues {

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { defaultPathPlan } from '../src/pathPlan.ts';
+import { IQ_FIELD, defaultPathPlan } from '../src/pathPlan.ts';
 import {
   MAX_NAMED_ROUTES,
   ROUTE_NAME_MAX,
   cleanPathBook,
   deletePathPlan,
   loadPathBook,
+  loadPathBookReport,
   nextDuplicateRouteName,
   nextRouteName,
   savePathBook,
@@ -227,4 +228,65 @@ test('nextDuplicateRouteName picks a free copy name and numbers extra copies', (
   assert.match(longCopy, / copy$/);
   assert.equal(nextDuplicateRouteName([mkRoute('a', longCopy)], longCopy).length, ROUTE_NAME_MAX);
   assert.equal(nextDuplicateRouteName([mkRoute('a', longCopy)], longCopy).endsWith(' copy 2'), true);
+});
+
+test('IQ route books use the 6 ft × 8 ft field for defaults and stored points', () => {
+  withMemoryStorage((store) => {
+    assert.equal(loadPathBookReport('iq-fresh', IQ_FIELD).adjusted, false);
+    const fresh = loadPathBook('iq-fresh', IQ_FIELD);
+    assert.deepEqual(fresh.routes[0].plan, defaultPathPlan(IQ_FIELD));
+    assert.equal(fresh.routes[0].plan.start.x, 36);
+    assert.equal(fresh.routes[0].plan.start.y, 76);
+    assert.equal(fresh.routes[0].plan.waypoints[0].y, 28);
+
+    store.set(
+      'vexlab.paths.v1',
+      JSON.stringify({
+        'iq-old': {
+          start: { x: 120, y: 130, heading: 0 },
+          waypoints: [{ id: 'w1', x: 130, y: 120 }],
+          finalHeading: 90,
+          marks: [{ id: 'o1', kind: 'obstacle', x: 120, y: 120, w: 48, h: 48 }],
+        },
+      }),
+    );
+    const oldReport = loadPathBookReport('iq-old', IQ_FIELD);
+    assert.equal(oldReport.adjusted, true, 'old V5-sized points in an IQ route are reported');
+    assert.equal(oldReport.book.routes[0].plan.start.x, 60);
+    const loaded = loadPathBook('iq-old', IQ_FIELD);
+    assert.deepEqual(loaded.routes[0].plan.start, { x: 60, y: 84, heading: 0 });
+    assert.equal(loaded.routes[0].plan.waypoints[0].x, 60);
+    assert.equal(loaded.routes[0].plan.waypoints[0].y, 84);
+    assert.deepEqual(
+      loaded.routes[0].plan.marks.map((m) => [m.x, m.y, m.w, m.h]),
+      [[48, 72, 48, 48]],
+    );
+
+    const book: PathRouteBook = {
+      activeId: 'r',
+      routes: [
+        {
+          id: 'r',
+          name: 'IQ route',
+          plan: {
+            start: { x: 70, y: 90, heading: 0 },
+            waypoints: [{ id: 'w', x: 80, y: 90 }],
+            finalHeading: null,
+            marks: [],
+          },
+        },
+      ],
+    };
+    assert.equal(savePathBook('iq-save', book, IQ_FIELD), true);
+    const raw = JSON.parse(store.get('vexlab.paths.v1') || '{}');
+    assert.equal(raw['iq-save'].routes[0].plan.start.x, 60);
+    assert.equal(raw['iq-save'].routes[0].plan.start.y, 84);
+    assert.equal(raw['iq-save'].routes[0].plan.waypoints[0].x, 60);
+    assert.deepEqual(raw['iq-save'].routes[0].plan.waypoints[0].speed, 50);
+
+    const v5 = loadPathBook('iq-save');
+    assert.equal(v5.routes[0].plan.start.x, 60);
+    assert.equal(v5.routes[0].plan.start.y, 84);
+    assert.equal(loadPathBookReport('iq-save', IQ_FIELD).adjusted, false, 'in-bounds IQ routes need no notice');
+  });
 });
