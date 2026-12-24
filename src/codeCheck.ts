@@ -142,6 +142,25 @@ function stripPython(source: string): string[] {
   });
 }
 
+/** Map each line to the id of the function body that contains it, or null at top level. */
+function functionScopesOf(lines: string[]): (number | null)[] {
+  const scopes: (number | null)[] = [];
+  const stack: { defIndent: number; id: number }[] = [];
+  let nextId = 1;
+  for (const line of lines) {
+    const indent = (line.match(/^\s*/) as RegExpMatchArray)[0].length;
+    if (line.trim()) {
+      while (stack.length > 0 && indent <= stack[stack.length - 1].defIndent) stack.pop();
+    }
+    scopes.push(stack.length > 0 ? stack[stack.length - 1].id : null);
+    if (/^\s*(?:async\s+)?def\s+[A-Za-z_]\w*\s*\(.*\)\s*:\s*$/.test(line)) {
+      stack.push({ defIndent: indent, id: nextId });
+      nextId += 1;
+    }
+  }
+  return scopes;
+}
+
 function lineStartsOf(text: string): number[] {
   const starts = [0];
   for (let i = 0; i < text.length; i += 1) {
@@ -242,10 +261,25 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
     warnings.push({ line: Math.max(1, line), level, message });
   };
 
+  /** First line where a device variable is created, if the code creates one. */
+  const createdAt = new Map<string, number>();
+  const noteCreation = (name: string | null, line: number) => {
+    if (!name) return;
+    const first = createdAt.get(name);
+    if (first === undefined || line < first) createdAt.set(name, line);
+  };
+
   if (!/^\s*from\s+vex\s+import\s+\*/m.test(cleanText)) {
     add(1, 'error', "Start the program with 'from vex import *'.");
   }
-  if (!/^\s*brain\s*=\s*Brain\s*\(\s*\)/m.test(cleanText)) {
+  const brainRe = /^[ \t]*([A-Za-z_]\w*)\s*=\s*Brain\s*\(\s*\)/gm;
+  let brainFound = false;
+  let brainMatch: RegExpExecArray | null;
+  while ((brainMatch = brainRe.exec(cleanText)) !== null) {
+    brainFound = true;
+    noteCreation(brainMatch[1], lineAt(starts, brainMatch.index));
+  }
+  if (!brainFound) {
     add(1, 'error', "Create the Brain with 'brain = Brain()'.");
   }
 
@@ -325,7 +359,10 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
       } else if (!/three_wire_port/.test(call.args)) {
         add(call.line, 'warn', "The V5 Bumper Switch plugs into a 3-wire port: 'Bumper(brain.three_wire_port.a)'.");
       }
-      if (call.varName) decls.set(call.varName, { canonical, line: call.line, port: null });
+      if (call.varName) {
+        decls.set(call.varName, { canonical, line: call.line, port: null });
+        noteCreation(call.varName, call.line);
+      }
       continue;
     }
 
@@ -372,7 +409,10 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
       }
     }
 
-    if (call.varName) decls.set(call.varName, { canonical, line: call.line, port });
+    if (call.varName) {
+      decls.set(call.varName, { canonical, line: call.line, port });
+      noteCreation(call.varName, call.line);
+    }
     if (canonical === 'Motor' && port && portMap.has(port)) {
       const info = portMap.get(port) as PortInfo;
       if (roleById.get(info.placed.id) === 'unused') {
@@ -434,12 +474,18 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
   }
 
   // DriveTrain and SmartDrive motor roles and gyro.
+  const constructorUses: { name: string; line: number }[] = [];
   for (const call of scanCalls(cleanText, 'DriveTrain|SmartDrive', starts)) {
     if (!call.closed) continue;
     const kind = call.ctor;
     const args = splitArgs(call.args);
     const first = args[0] ?? '';
     const second = args[1] ?? '';
+    if (call.varName) noteCreation(call.varName, call.line);
+    const argsToCheck = kind === 'SmartDrive' ? args.slice(0, 3) : args.slice(0, 2);
+    for (const arg of argsToCheck) {
+      if (isIdentifier(arg)) constructorUses.push({ name: arg, line: call.line });
+    }
     const d1 = isIdentifier(first) ? decls.get(first) : undefined;
     const d2 = isIdentifier(second) ? decls.get(second) : undefined;
     if (!d1 || !d2 || d1.canonical !== 'Motor' || d2.canonical !== 'Motor') {
@@ -486,33 +532,70 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
   const assignRe = /^\s*([A-Za-z_]\w*)\s*=/gm;
   let asg: RegExpExecArray | null;
   while ((asg = assignRe.exec(cleanText)) !== null) assigned.add(asg[1]);
+  const params = new Set<string>();
   const paramRe = /\bdef\s+[A-Za-z_]\w*\s*\(([^)]*)\)/g;
   let pm: RegExpExecArray | null;
   while ((pm = paramRe.exec(cleanText)) !== null) {
     for (const raw of pm[1].split(',')) {
       const name = raw.trim().replace(/^\*+/, '').split(/[:=]/)[0].trim();
-      if (isIdentifier(name)) assigned.add(name);
+      if (isIdentifier(name)) {
+        assigned.add(name);
+        params.add(name);
+      }
     }
   }
+
+  // Report each device that is used before its creation line once, at its first early use.
+  const lineScopes = functionScopesOf(cleanLines);
+  const earlyUse = new Map<string, { line: number; creationLine: number }>();
+  const noteEarlyUse = (name: string, line: number) => {
+    const creationLine = createdAt.get(name);
+    if (creationLine === undefined || line >= creationLine || params.has(name)) return;
+    // A function body runs later, so a top-level device line after the def is not too late.
+    const useScope = lineScopes[line - 1] ?? null;
+    const creationScope = lineScopes[creationLine - 1] ?? null;
+    if (useScope !== null && useScope !== creationScope) return;
+    const prev = earlyUse.get(name);
+    if (!prev || line < prev.line) earlyUse.set(name, { line, creationLine });
+  };
+  for (const use of constructorUses) noteEarlyUse(use.name, use.line);
+
   const reportedUse = new Set<string>();
   const useRe = /\b([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*\(/g;
   let um: RegExpExecArray | null;
   while ((um = useRe.exec(cleanText)) !== null) {
     const recv = um[1];
     const method = um[2];
-    if (!VEX_METHODS.has(method) || recv === 'brain' || recv === 'controller' || recv === 'self') continue;
+    if (recv === 'brain' || recv === 'controller' || recv === 'self') continue;
     if (um.index > 0 && cleanText[um.index - 1] === '.') continue;
-    if (assigned.has(recv) || decls.has(recv) || reportedUse.has(recv)) continue;
+    const useLine = lineAt(starts, um.index);
+    if (createdAt.has(recv)) {
+      noteEarlyUse(recv, useLine);
+      continue;
+    }
+    if (!VEX_METHODS.has(method) || assigned.has(recv) || decls.has(recv) || reportedUse.has(recv)) continue;
     reportedUse.add(recv);
     if (recv === 'drivetrain') {
       add(
-        lineAt(starts, um.index),
+        useLine,
         'error',
         'The drivetrain is used here, but no line creates it. Add a DriveTrain(...) or SmartDrive(...) line first.',
       );
     } else {
-      add(lineAt(starts, um.index), 'error', `'${recv}' is used here, but no line creates it. Add the device line first.`);
+      add(useLine, 'error', `'${recv}' is used here, but no line creates it. Add the device line first.`);
     }
+  }
+  for (const [name, use] of earlyUse) {
+    const isDrive = name === 'drivetrain';
+    const subject = isDrive ? 'The drivetrain' : `'${name}'`;
+    const action = isDrive
+      ? 'Move the DriveTrain(...) or SmartDrive(...) line above this use.'
+      : 'Move the device line above this use.';
+    add(
+      use.line,
+      'warn',
+      `${subject} is used before its creation line. It is created on line ${use.creationLine}. ${action}`,
+    );
   }
 
   const seen = new Set<string>();

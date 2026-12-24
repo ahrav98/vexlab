@@ -68,6 +68,60 @@ test('devices and drivetrains used without a creation line are reported', () => 
   assert.equal(twice.warnings.length, 1);
 });
 
+test('a device used before its creation line gets a warning', () => {
+  const motorCode = [
+    'from vex import *',
+    'brain = Brain()',
+    'left_motor.spin(FORWARD, 50, PERCENT)',
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)',
+    '',
+  ].join('\n');
+  const motor = checkCode(v5Drive(), motorCode);
+  assert.equal(motor.warnings.length, 1);
+  assert.equal(motor.warnings[0].line, 3);
+  assert.equal(motor.warnings[0].level, 'warn');
+  assert.match(motor.warnings[0].message, /'left_motor' is used before its creation line/);
+  assert.match(motor.warnings[0].message, /created on line 4/);
+
+  const torqueCode = [
+    'from vex import *',
+    'brain = Brain()',
+    'left_motor.set_max_torque(50, PERCENT)',
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)',
+    '',
+  ].join('\n');
+  const torque = checkCode(v5Drive(), torqueCode);
+  assert.equal(torque.warnings.length, 1);
+  assert.equal(torque.warnings[0].line, 3);
+  assert.equal(torque.warnings[0].level, 'warn');
+
+  const helperCode = [
+    'from vex import *',
+    'brain = Brain()',
+    'def spin_later():',
+    '    left_motor.spin(FORWARD, 50, PERCENT)',
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)',
+    '',
+  ].join('\n');
+  assert.deepEqual(checkCode(v5Drive(), helperCode).warnings, []);
+
+  const driveCode = [
+    'from vex import *',
+    'brain = Brain()',
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)',
+    'right_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)',
+    'drivetrain.drive_for(FORWARD, 12, INCHES, 50, PERCENT)',
+    'drivetrain = DriveTrain(left_motor, right_motor, 319.19, 295, 40, MM, 1)',
+    '',
+  ].join('\n');
+  const drive = checkCode(v5Drive(), driveCode);
+  assert.equal(drive.warnings.length, 1);
+  assert.equal(drive.warnings[0].line, 5);
+  assert.equal(drive.warnings[0].level, 'warn');
+  assert.match(drive.warnings[0].message, /drivetrain is used before its creation line/);
+  assert.match(drive.warnings[0].message, /created on line 6/);
+});
+
 test('colons inside brackets are not treated as block starts', () => {
   const dict = checkCode(v5Drive(), `${HEAD}cfg = {\n    "a":\n    1,\n}\n`);
   assert.deepEqual(dict.warnings, []);
@@ -83,6 +137,26 @@ test('missing import and Brain are reported on line 1', () => {
   const messages = out.warnings.filter((w) => w.line === 1).map((w) => w.message);
   assert.ok(messages.some((m) => m.includes("from vex import *")));
   assert.ok(messages.some((m) => m.includes('brain = Brain()')));
+});
+
+test('a Brain with a custom variable name is accepted', () => {
+  const code = [
+    'from vex import *',
+    'my_brain = Brain()',
+    'my_brain.screen.print("Hello")',
+    'wait(1, SECONDS)',
+    '',
+  ].join('\n');
+  assert.deepEqual(checkCode(v5Drive(), code).warnings, []);
+
+  const multiline = [
+    'from vex import *',
+    'my_brain = Brain(',
+    ')',
+    'wait(1, SECONDS)',
+    '',
+  ].join('\n');
+  assert.deepEqual(checkCode(v5Drive(), multiline).warnings, []);
 });
 
 test('comments and strings do not create false warnings', () => {
