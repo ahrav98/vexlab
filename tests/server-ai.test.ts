@@ -5,11 +5,14 @@ import type { IncomingHttpHeaders } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import {
   cleanCitations,
+  cleanDesignCatalog,
   createAiHandler,
   extractCodeBlock,
   extractJson,
   handleChat,
+  handleDesign,
   handleFix,
+  isUsableDesignLayout,
   mergeScanParts,
   parseScanBox,
   readAiEnv,
@@ -469,6 +472,118 @@ test('/fix route returns provider_error when the AI reply is malformed', async (
         error: 'The AI reply did not contain a complete Python code block. Try again.',
       });
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('cleanDesignCatalog keeps only safe catalog entries', () => {
+  const catalog = cleanDesignCatalog([
+    { id: 'v5-brain', name: 'V5 Robot Brain', kit: 'V5', w: 4, h: 3, port: false, category: 'control' },
+    { id: 'v5-motor', name: 'Motor', kit: 'V5', w: 99, h: -2, port: true, category: 'motor' },
+    { id: 'Bad Id', name: 'Nope', kit: 'V5', w: 1, h: 1, port: true, category: 'sensor' },
+    'junk',
+    { id: 'v5-brain', name: 'Repeat', kit: 'V5', w: 4, h: 3, port: false, category: 'control' },
+  ]);
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(catalog[1], {
+    id: 'v5-motor',
+    name: 'Motor',
+    kit: 'V5',
+    w: 8,
+    h: 1,
+    port: true,
+    category: 'motor',
+  });
+  assert.deepEqual(cleanDesignCatalog('bad'), []);
+});
+
+test('handleDesign validates the description and catalog before it needs a provider', async () => {
+  const catalog = [{ id: 'v5-brain', name: 'V5 Robot Brain', kit: 'V5', w: 4, h: 3, port: false, category: 'control' }];
+  const noDesc = (await handleDesign({}, { description: '   ', catalog })) as { ok: boolean; code?: string; error?: string };
+  assert.equal(noDesc.ok, false);
+  assert.equal(noDesc.code, 'bad_request');
+  assert.match(noDesc.error || '', /Describe the robot first/);
+
+  const noCatalog = (await handleDesign({}, { description: 'A V5 robot with two motors' })) as {
+    ok: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(noCatalog.ok, false);
+  assert.equal(noCatalog.code, 'bad_request');
+  assert.match(noCatalog.error || '', /No part catalog/);
+
+  const noProvider = (await handleDesign({}, { description: 'A V5 robot with two motors', catalog })) as {
+    ok: boolean;
+    code?: string;
+    error?: string;
+  };
+  assert.equal(noProvider.ok, false);
+  assert.equal(noProvider.code, 'no_provider');
+  assert.match(noProvider.error || '', /Design partner needs an AI key/);
+});
+
+test('isUsableDesignLayout requires at least one part from the catalog', () => {
+  const allowed = new Set(['v5-brain', 'v5-motor']);
+  assert.equal(isUsableDesignLayout({ parts: [{ partId: 'v5-brain' }] }, allowed), true);
+  assert.equal(isUsableDesignLayout({ parts: [null, { partId: 42 }, { partId: ' v5-motor ' }] }, allowed), true);
+  assert.equal(isUsableDesignLayout({ parts: [{ partId: 'invented-part' }] }, allowed), false);
+  assert.equal(isUsableDesignLayout({ parts: [] }, allowed), false);
+  assert.equal(isUsableDesignLayout({ title: 'No parts' }, allowed), false);
+  assert.equal(isUsableDesignLayout(null, allowed), false);
+});
+
+test('handleDesign tries the next provider when a layout has no real parts', async () => {
+  const catalog = [
+    { id: 'v5-brain', name: 'V5 Robot Brain', kit: 'V5', w: 4, h: 3, port: false, category: 'control' },
+    { id: 'v5-motor', name: 'V5 Smart Motor', kit: 'V5', w: 2, h: 2, port: true, category: 'motor' },
+  ];
+  const calls: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.includes('generativelanguage.googleapis.com')) {
+      const layout = {
+        title: 'Bad layout',
+        summary: 'Uses a part that does not exist.',
+        platform: 'v5',
+        parts: [{ partId: 'invented-part', x: 0, y: 0, rotation: 0, port: '', role: '', label: 'Ghost' }],
+      };
+      return new Response(
+        JSON.stringify({ candidates: [{ content: { parts: [{ text: JSON.stringify(layout) }] } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    if (url.includes('api.groq.com')) {
+      const layout = {
+        title: 'Good layout',
+        summary: 'Uses the real catalog.',
+        platform: 'v5',
+        parts: [
+          { partId: 'v5-brain', x: 1, y: 0, rotation: 0, port: '', role: '', label: 'Brain' },
+          { partId: 'v5-motor', x: 3, y: 4, rotation: 0, port: '1', role: 'left', label: 'Left drive' },
+        ],
+      };
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: JSON.stringify(layout) } }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  try {
+    const res = (await handleDesign(
+      { gemini: 'test-gemini', geminiModel: 'gemini-test', groq: 'test-groq', groqModel: 'groq-test' },
+      { description: 'A V5 robot with two drive motors', catalog },
+    )) as { ok: boolean; provider?: string; model?: string; layout?: { title?: string } };
+    assert.equal(res.ok, true);
+    assert.equal(res.provider, 'groq');
+    assert.equal(res.model, 'groq-test');
+    assert.equal(res.layout?.title, 'Good layout');
+    assert.equal(calls.filter((u) => u.includes('generativelanguage.googleapis.com')).length, 1);
+    assert.equal(calls.filter((u) => u.includes('api.groq.com')).length, 1);
   } finally {
     globalThis.fetch = originalFetch;
   }

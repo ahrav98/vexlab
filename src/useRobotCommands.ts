@@ -22,6 +22,8 @@ import { copyText, restoreChatCodeBlock, restoreChatFix, setChatCodeFix } from '
 import type { ChatMsg } from './clipboard';
 import { cleanFixUndo, restoreProgramsByFix } from './fixUndo';
 import { placeScannedParts } from './photoBuild';
+import { designToPlacedParts } from './design';
+import type { DesignLayout } from './design';
 import { deletePathPlan } from './pathStore';
 import type { UseBuilderResult } from './builder/types';
 
@@ -236,6 +238,20 @@ export function useRobotCommands({
     }
   }
 
+  // ----- AI design -> grid -----
+
+  function applyDesign(layout: DesignLayout) {
+    const parts = designToPlacedParts(layout);
+    if (parts.length === 0) {
+      showToast('This design has no parts to apply.');
+      return;
+    }
+    // Normal builder change: recorded in history, so one Undo brings the old grid back.
+    changeCurrent((r) => ({ ...r, parts }));
+    resetBuilder({ openBuilder: true, grid2d: true, clearShare: true });
+    showToast(`Applied design: ${parts.length} part${parts.length === 1 ? '' : 's'} on the grid. Undo brings back the old grid.`);
+  }
+
   // ----- Robot file actions -----
 
   function newRobot() {
@@ -370,6 +386,7 @@ export function useRobotCommands({
     undoChatFix,
     previewCode,
     buildFromPhoto,
+    applyDesign,
     newRobot,
     openRobot,
     deleteRobot,

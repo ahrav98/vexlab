@@ -7,6 +7,7 @@ import type { ChatMsg } from './clipboard';
 import { RobotsView } from './components/RobotsView';
 import { AiView } from './components/AiView';
 import { PhotoScan } from './components/PhotoScan';
+import { DesignView } from './components/DesignView';
 import { ProgramsView } from './components/ProgramsView';
 import { PathPlanner } from './components/PathPlanner';
 import { TopBar } from './components/TopBar';
@@ -84,7 +85,7 @@ export default function App() {
     setView(next);
     window.scrollTo(0, 0);
     if (next !== 'builder') builder.closeDryRun();
-    if (next === 'ai' || next === 'photo') void refreshAi();
+    if (next === 'ai' || next === 'photo' || next === 'design') void refreshAi();
   }
 
   const savedLabel = `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
@@ -131,6 +132,17 @@ export default function App() {
           statusChecked={aiChecked}
           onRefreshStatus={() => void refreshAi()}
           onBuild={commands.buildFromPhoto}
+        />
+      )}
+
+      {view === 'design' && (
+        <DesignView
+          key={robot.id}
+          robot={robot}
+          status={aiStatus}
+          statusChecked={aiChecked}
+          onRefreshStatus={() => void refreshAi()}
+          onApply={commands.applyDesign}
         />
       )}
 

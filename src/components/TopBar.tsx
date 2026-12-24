@@ -68,6 +68,9 @@ export function TopBar({
           <button type="button" className={view === 'photo' ? 'tab active' : 'tab'} onClick={() => onOpenView('photo')}>
             Photo scan
           </button>
+          <button type="button" className={view === 'design' ? 'tab active' : 'tab'} onClick={() => onOpenView('design')}>
+            AI design
+          </button>
           <button type="button" className={view === 'ai' ? 'tab active' : 'tab'} onClick={() => onOpenView('ai')}>
             AI
           </button>

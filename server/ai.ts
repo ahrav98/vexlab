@@ -5,6 +5,7 @@ import {
   BLEND_PLAN_PROMPT,
   COACH_PROMPT,
   CODE_PROMPT,
+  DESIGN_PROMPT,
   FIX_PROMPT,
   MATCH_PROMPT,
   SCAN_PROMPT,
@@ -333,6 +334,105 @@ async function handleScan(env: AiEnv, body: any) {
 }
 
 /* ------------------------------------------------------------------ */
+/* AI design partner                                                  */
+/* ------------------------------------------------------------------ */
+
+export interface DesignCatalogEntry {
+  id: string;
+  name: string;
+  kit: string;
+  w: number;
+  h: number;
+  port: boolean;
+  category: string;
+}
+
+/** Clean the part list sent with a design request so the prompt uses only safe catalog lines. */
+export function cleanDesignCatalog(value: unknown): DesignCatalogEntry[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const out: DesignCatalogEntry[] = [];
+  for (const item of value.slice(0, 80)) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    const id = typeof c.id === 'string' ? c.id.trim() : '';
+    if (!/^[a-z0-9-]+$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const w = Math.max(1, Math.min(8, Math.round(Number(c.w) || 1)));
+    const h = Math.max(1, Math.min(8, Math.round(Number(c.h) || 1)));
+    out.push({
+      id: id.slice(0, 40),
+      name: clip(c.name, 80).replace(/\s+/g, ' ').trim() || id,
+      kit: clip(c.kit, 30).replace(/\s+/g, ' ').trim(),
+      w,
+      h,
+      port: c.port === true,
+      category: clip(c.category, 20).replace(/\s+/g, ' ').trim(),
+    });
+  }
+  return out;
+}
+
+/** True when a provider layout has at least one part id from the catalog sent with the request. */
+export function isUsableDesignLayout(value: unknown, allowedIds: Set<string>): boolean {
+  if (!value || typeof value !== 'object') return false;
+  const parts = (value as { parts?: unknown }).parts;
+  if (!Array.isArray(parts)) return false;
+  return parts.some((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const id = (item as { partId?: unknown }).partId;
+    return typeof id === 'string' && allowedIds.has(id.trim());
+  });
+}
+
+export async function handleDesign(env: AiEnv, body: any) {
+  const description = clip(body?.description, 1000).replace(/\s+/g, ' ').trim();
+  if (!description) return { ok: false, code: 'bad_request', error: 'Describe the robot first.' };
+  const catalog = cleanDesignCatalog(body?.catalog);
+  if (catalog.length === 0) return { ok: false, code: 'bad_request', error: 'No part catalog was sent.' };
+  const allowedIds = new Set(catalog.map((c) => c.id));
+  if (!(env.gemini || env.groq || env.openrouter)) {
+    return {
+      ok: false,
+      code: 'no_provider',
+      error: 'Design partner needs an AI key. Add GEMINI_API_KEY, GROQ_API_KEY, or OPENROUTER_API_KEY on the server.',
+    };
+  }
+
+  const catalogText = catalog
+    .map((c) => `- ${c.id} | ${c.name} | ${c.kit} | ${c.w}x${c.h} | port ${c.port ? 'yes' : 'no'} | ${c.category}`)
+    .join('\n');
+  const promptText = DESIGN_PROMPT.replace('{{CATALOG}}', catalogText);
+  const robotText = clip(body?.robotText, 2000).trim();
+  const user = `ROBOT REQUEST:\n${description}${
+    robotText ? `\n\nCURRENT ROBOT (for reference only; make a new layout for the request):\n${robotText}` : ''
+  }`;
+  const req: LlmRequest = {
+    system: 'You are a careful VEX Robotics design partner for VEX Lab. Reply with JSON only.',
+    messages: [{ role: 'user', content: `${promptText}\n\n${user}` }],
+    temperature: 0.35,
+    json: true,
+  };
+
+  const errors: string[] = [];
+  const order: ProviderName[] = env.gemini ? ['gemini', 'groq', 'openrouter'] : ['groq', 'gemini', 'openrouter'];
+  for (const name of order) {
+    if (!env[name]) continue;
+    try {
+      const res = await callProvider(name, env, req);
+      const layout = extractJson(res.text);
+      if (isUsableDesignLayout(layout, allowedIds)) {
+        return { ok: true, layout, provider: res.provider, model: res.model };
+      }
+      errors.push(`${name} did not return a usable robot layout.`);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  return { ok: false, code: 'provider_error', error: errors[errors.length - 1] || 'The design partner failed.' };
+}
+
+/* ------------------------------------------------------------------ */
 /* One-click code fix                                                  */
 /* ------------------------------------------------------------------ */
 
@@ -493,6 +593,7 @@ async function buildStatus(env: AiEnv) {
       blend: hasLlm,
       search: Boolean(searchWith),
       scan: hasLlm,
+      design: hasLlm,
     },
     searchWith,
   };
@@ -589,6 +690,11 @@ export function createAiHandler(getEnv: () => AiEnv) {
           if (limited(req)) return sendJson(res, 200, tooMany);
           const body = await readBody(req, 500_000);
           return sendJson(res, 200, await handleFix(getEnv(), body));
+        }
+        if (req.method === 'POST' && url === '/design') {
+          if (limited(req)) return sendJson(res, 200, tooMany);
+          const body = await readBody(req, 200_000);
+          return sendJson(res, 200, await handleDesign(getEnv(), body));
         }
         return sendJson(res, 404, { ok: false, code: 'not_found', error: 'Unknown API route.' });
       } catch (e) {

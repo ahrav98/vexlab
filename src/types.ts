@@ -23,7 +23,7 @@ export interface RobotHardware {
   reverseIntake: boolean;
 }
 
-export type AppView = 'builder' | 'plan' | 'photo' | 'ai' | 'programs' | 'robots';
+export type AppView = 'builder' | 'plan' | 'photo' | 'design' | 'ai' | 'programs' | 'robots';
 
 /** The job of a motor on the robot. An empty role means auto (port order). */
 export type MotorRole = 'left' | 'right' | 'arm' | 'intake' | 'unused';

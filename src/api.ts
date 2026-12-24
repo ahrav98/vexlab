@@ -2,7 +2,7 @@ export type AiMode = 'code' | 'vex' | 'blend' | 'search';
 
 export interface AiStatus {
   providers: { gemini: boolean; groq: boolean; openrouter: boolean; exa: boolean };
-  modes: { code: boolean; vex: boolean; blend: boolean; search: boolean; scan: boolean };
+  modes: { code: boolean; vex: boolean; blend: boolean; search: boolean; scan: boolean; design: boolean };
   searchWith: 'gemini' | 'exa' | 'web' | null;
 }
 
@@ -36,6 +36,15 @@ interface ScanReply {
 export interface FixReply {
   ok: boolean;
   fixed?: string;
+  provider?: string;
+  model?: string;
+  error?: string;
+  code?: string;
+}
+
+export interface DesignReply {
+  ok: boolean;
+  layout?: unknown;
   provider?: string;
   model?: string;
   error?: string;
@@ -119,6 +128,23 @@ export function aiFix(
     payload,
     { ok: false, code: 'network', error: NETWORK_ERROR },
     ABORTED_REPLY as FixReply,
+    signal,
+  );
+}
+
+export function aiDesign(
+  payload: {
+    description: string;
+    robotText: string;
+    catalog: { id: string; name: string; kit: string; w: number; h: number; port: boolean; category: string }[];
+  },
+  signal?: AbortSignal,
+): Promise<DesignReply> {
+  return postJson<DesignReply>(
+    '/api/ai/design',
+    payload,
+    { ok: false, code: 'network', error: NETWORK_ERROR },
+    { ok: false, code: 'aborted', error: 'The request was stopped.' },
     signal,
   );
 }
