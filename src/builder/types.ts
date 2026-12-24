@@ -1,6 +1,7 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { ChangeOptions } from '../history';
-import type { Part, PlacedPart, Robot, RobotHardware, Rotation } from '../types';
+import type { SimFrame } from '../simulator';
+import type { PlacedPart, RobotHardware, Rotation } from '../types';
 
 export type BuilderView = '2d' | '3d';
 
@@ -49,9 +50,8 @@ export interface SimMarker {
   duration: number;
 }
 
-/** State and actions for the robot builder. BuilderWorkspace reads this from context. */
+/** State and actions for the robot builder. */
 export interface BuilderApi {
-  robot: Robot;
   selectedId: string | null;
   selectPart: (id: string | null) => void;
   gridRef: RefObject<HTMLDivElement | null>;
@@ -62,7 +62,6 @@ export interface BuilderApi {
   undo: () => void;
   redo: () => void;
   ghost: Ghost | null;
-  ghostPart: Part | undefined;
   dryRunBar: DryRunBarInfo | null;
   marker: SimMarker | null;
   toggleDryRunPlay: () => void;
@@ -79,7 +78,8 @@ export interface BuilderApi {
   updateHardware: (patch: Partial<RobotHardware>, mergeKey?: string) => void;
 }
 
-/** Builder data plus the template action that also changes the app view. */
-export interface BuilderController extends BuilderApi {
-  applyTemplate: (templateId: string) => void;
+/** Builder state and actions plus the dry-run starter used by robot commands. */
+export interface UseBuilderResult extends BuilderApi {
+  /** Start a dry run with frames from parseProgramPlan and buildTimeline. */
+  startDryRun: (frames: SimFrame[], note?: string) => void;
 }

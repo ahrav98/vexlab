@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { CELL, dims, firstFree, getPart, nearestFree } from '../parts';
-import type { Robot, Rotation } from '../types';
+import type { RobotRef, Rotation } from '../types';
 import type { DragInfo, Ghost } from './types';
 
 interface Options {
-  robotRef: { current: Robot };
+  robotRef: RobotRef;
   addPlaced: (partId: string, x: number, y: number, rotation: Rotation) => string | null;
   movePlaced: (instanceId: string, x: number, y: number) => void;
   selectPart: (id: string | null) => void;
@@ -162,6 +162,5 @@ export function usePartDrag({ robotRef, addPlaced, movePlaced, selectPart, showT
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasGhost]);
 
-  const ghostPart = ghost ? getPart(ghost.partId) : undefined;
-  return { ghost, ghostPart, gridRef, startNewDrag, placeFromLibrary, startMoveDrag };
+  return { ghost, gridRef, startNewDrag, placeFromLibrary, startMoveDrag };
 }

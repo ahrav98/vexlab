@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
 import { createRobot, newId, uniqueRobotName } from './storage';
 import type { ChangeOptions } from './history';
-import type { AppView, Robot } from './types';
+import type { AppView, Robot, RobotRef } from './types';
 import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import {
@@ -22,15 +22,15 @@ import { copyText } from './clipboard';
 import type { ChatMsg } from './clipboard';
 import { placeScannedParts } from './photoBuild';
 import { deletePathPlan } from './pathStore';
-import type { UseBuilderResult } from './builder/useBuilder';
+import type { UseBuilderResult } from './builder/types';
 
 interface Options {
   state: AppState;
   setState: Dispatch<SetStateAction<AppState>>;
-  robotRef: { current: Robot };
+  robotRef: RobotRef;
   changeCurrent: (fn: (r: Robot) => Robot, opts?: ChangeOptions) => void;
   forgetHistory: (robotId: string) => void;
-  builder: UseBuilderResult;
+  builder: Pick<UseBuilderResult, 'closeDryRun' | 'selectPart' | 'setView' | 'startDryRun'>;
   setView: Dispatch<SetStateAction<AppView>>;
   shareUrl: string | null;
   setShareUrl: Dispatch<SetStateAction<string | null>>;

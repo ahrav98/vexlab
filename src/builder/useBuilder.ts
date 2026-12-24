@@ -3,17 +3,15 @@ import { getPart, maxPorts, nearestFree, nextFreePort, nextRotation } from '../p
 import { newId } from '../storage';
 import { compactHardware, resolveHardware } from '../hardware';
 import { robotPlatform } from '../codegen';
-import type { PlacedPart, Robot, RobotHardware, Rotation } from '../types';
-import type { SimFrame } from '../simulator';
+import type { PlacedPart, Robot, RobotHardware, RobotRef, Rotation } from '../types';
 import type { ChangeOptions } from '../history';
-import type { BuilderApi, BuilderView } from './types';
+import type { BuilderView, UseBuilderResult } from './types';
 import { useDryRun } from './useDryRun';
 import { usePartDrag } from './usePartDrag';
 import { useBuilderShortcuts } from './useBuilderShortcuts';
 
 interface Options {
-  robot: Robot;
-  robotRef: { current: Robot };
+  robotRef: RobotRef;
   changeCurrent: (fn: (r: Robot) => Robot, opts?: ChangeOptions) => void;
   undoStep: () => Robot | null;
   redoStep: () => Robot | null;
@@ -23,14 +21,8 @@ interface Options {
   shortcutsEnabled: boolean;
 }
 
-export interface UseBuilderResult extends BuilderApi {
-  /** Start a dry run with frames from parseProgramPlan and buildTimeline. */
-  startDryRun: (frames: SimFrame[], note?: string) => void;
-}
-
 /** Owns builder view, selection, part actions, drag and drop, shortcuts, and dry-run playback. */
 export function useBuilder({
-  robot,
   robotRef,
   changeCurrent,
   undoStep,
@@ -127,18 +119,19 @@ export function useBuilder({
 
   const drag = usePartDrag({ robotRef, addPlaced, movePlaced, selectPart, showToast });
 
-  function undo() {
-    const restored = undoStep();
+  function applyHistoryStep(step: () => Robot | null) {
+    const restored = step();
     if (!restored) return;
     setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
     dryRun.close();
   }
 
+  function undo() {
+    applyHistoryStep(undoStep);
+  }
+
   function redo() {
-    const restored = redoStep();
-    if (!restored) return;
-    setSelectedId((cur) => (cur && restored.parts.some((p) => p.id === cur) ? cur : null));
-    dryRun.close();
+    applyHistoryStep(redoStep);
   }
 
   useBuilderShortcuts({
@@ -155,7 +148,6 @@ export function useBuilder({
   });
 
   return {
-    robot,
     selectedId,
     selectPart,
     gridRef: drag.gridRef,
@@ -166,7 +158,6 @@ export function useBuilder({
     undo,
     redo,
     ghost: drag.ghost,
-    ghostPart: drag.ghostPart,
     dryRunBar: dryRun.bar,
     marker: dryRun.marker,
     toggleDryRunPlay: dryRun.togglePlay,

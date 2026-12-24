@@ -1,7 +1,7 @@
-import type { MotorRole, RobotHardware } from '../types';
+import type { Robot } from '../types';
+import type { BuilderApi } from '../builder/types';
 import { CELL } from '../parts';
 import { TEMPLATES } from '../templates';
-import { useBuilderContext } from '../builder/BuilderContext';
 import { Library } from './Library';
 import { BuilderGrid } from './BuilderGrid';
 import { Scene3D } from './Scene3D';
@@ -9,10 +9,15 @@ import { Inspector } from './Inspector';
 import { DryRunBar } from './DryRunBar';
 import { PartArt } from './PartArt';
 
-/** The 2D/3D builder, part library, and inspector. It reads all builder state from context. */
-export function BuilderWorkspace() {
+interface Props {
+  robot: Robot;
+  applyTemplate: (templateId: string) => void;
+  builder: BuilderApi;
+}
+
+/** The 2D/3D builder, part library, and inspector. */
+export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
   const {
-    robot,
     selectedId,
     selectPart,
     gridRef,
@@ -23,7 +28,6 @@ export function BuilderWorkspace() {
     undo,
     redo,
     ghost,
-    ghostPart,
     dryRunBar,
     marker,
     toggleDryRunPlay,
@@ -37,8 +41,7 @@ export function BuilderWorkspace() {
     rotatePlaced,
     deletePlaced,
     updateHardware,
-    applyTemplate,
-  } = useBuilderContext();
+  } = builder;
   const selected = robot.parts.find((p) => p.id === selectedId) ?? null;
 
   return (
@@ -129,14 +132,12 @@ export function BuilderWorkspace() {
         onSelect={selectPart}
         onRename={(label) => selected && updatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
         onPort={(port) => selected && updatePlaced(selected.id, { port })}
-        onRole={(role: MotorRole | '') =>
-          selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })
-        }
+        onRole={(role) => selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })}
         onRotate={() => selected && rotatePlaced(selected.id)}
         onDelete={() => selected && deletePlaced(selected.id)}
-        onHardware={(patch: Partial<RobotHardware>, mergeKey?: string) => updateHardware(patch, mergeKey)}
+        onHardware={updateHardware}
       />
-      {ghost && ghostPart && (
+      {ghost && (
         <div
           className="drag-ghost"
           style={{

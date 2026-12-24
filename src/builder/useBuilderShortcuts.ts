@@ -1,10 +1,17 @@
 import { useEffect } from 'react';
 import { nearestFree } from '../parts';
-import type { Robot } from '../types';
+import type { RobotRef } from '../types';
+
+const ARROWS: Record<string, [number, number]> = {
+  ArrowLeft: [-1, 0],
+  ArrowRight: [1, 0],
+  ArrowUp: [0, -1],
+  ArrowDown: [0, 1],
+};
 
 interface Options {
   enabled: boolean;
-  robotRef: { current: Robot };
+  robotRef: RobotRef;
   selectedId: string | null;
   selectPart: (id: string | null) => void;
   undo: () => void;
@@ -71,13 +78,7 @@ export function useBuilderShortcuts({
         rotatePlaced(selectedId);
         return;
       }
-      const arrows: Record<string, [number, number]> = {
-        ArrowLeft: [-1, 0],
-        ArrowRight: [1, 0],
-        ArrowUp: [0, -1],
-        ArrowDown: [0, 1],
-      };
-      const step = arrows[e.key];
+      const step = ARROWS[e.key];
       if (step) {
         e.preventDefault();
         const wantX = sel.x + step[0];

@@ -76,3 +76,6 @@ export interface Robot {
   updatedAt: number;
   programs: SavedProgram[];
 }
+
+/** Mutable ref to the open robot, kept in sync by useRobotEditor. */
+export type RobotRef = { current: Robot };

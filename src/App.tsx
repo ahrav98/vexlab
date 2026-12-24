@@ -12,7 +12,6 @@ import { PathPlanner } from './components/PathPlanner';
 import { TopBar } from './components/TopBar';
 import { BuilderWorkspace } from './components/BuilderWorkspace';
 import { ShareDialog } from './components/ShareDialog';
-import { BuilderContext } from './builder/BuilderContext';
 import { useBuilder } from './builder/useBuilder';
 import { useRobotEditor } from './useRobotEditor';
 import { useRobotCommands } from './useRobotCommands';
@@ -42,7 +41,6 @@ export default function App() {
   const [shareUrl, setShareUrl] = useState<string | null>(null);
 
   const builder = useBuilder({
-    robot,
     robotRef,
     changeCurrent,
     undoStep,
@@ -92,107 +90,106 @@ export default function App() {
   const storageOk = saveOk && chatOk;
   const robotChats = chats[robot.id] ?? [];
   const programCount = robot.programs?.length ?? 0;
-  const builderContext = { ...builder, applyTemplate: commands.applyTemplate };
 
   return (
-    <BuilderContext.Provider value={builderContext}>
-      <div className="app">
-        <TopBar
-          robotName={robot.name}
-          savedLabel={savedLabel}
-          storageOk={storageOk}
-          view={view}
-          programCount={programCount}
-          robotCount={state.robots.length}
-          onNameChange={(name) => changeCurrent((r) => ({ ...r, name }), { mergeKey: 'robot-name' })}
-          onNameBlur={(name) => {
-            if (!name.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
-          }}
-          onOpenView={openView}
-          onShare={commands.openShare}
-          onNewRobot={commands.newRobot}
+    <div className="app">
+      <TopBar
+        robotName={robot.name}
+        savedLabel={savedLabel}
+        storageOk={storageOk}
+        view={view}
+        programCount={programCount}
+        robotCount={state.robots.length}
+        onNameChange={(name) => changeCurrent((r) => ({ ...r, name }), { mergeKey: 'robot-name' })}
+        onNameBlur={(name) => {
+          if (!name.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
+        }}
+        onOpenView={openView}
+        onShare={commands.openShare}
+        onNewRobot={commands.newRobot}
+      />
+
+      {view === 'builder' && (
+        <BuilderWorkspace robot={robot} applyTemplate={commands.applyTemplate} builder={builder} />
+      )}
+
+      {view === 'plan' && (
+        <PathPlanner
+          key={robot.id}
+          robot={robot}
+          onSaveProgram={commands.saveProgram}
+          onOpenBuilder={() => openView('builder')}
+          onNotify={showToast}
         />
+      )}
 
-        {view === 'builder' && <BuilderWorkspace />}
+      {view === 'photo' && (
+        <PhotoScan
+          robotName={robot.name}
+          status={aiStatus}
+          statusChecked={aiChecked}
+          onRefreshStatus={() => void refreshAi()}
+          onBuild={commands.buildFromPhoto}
+        />
+      )}
 
-        {view === 'plan' && (
-          <PathPlanner
-            key={robot.id}
-            robot={robot}
-            onSaveProgram={commands.saveProgram}
-            onOpenBuilder={() => openView('builder')}
-            onNotify={showToast}
-          />
-        )}
+      {view === 'ai' && (
+        <AiView
+          robot={robot}
+          status={aiStatus}
+          statusChecked={aiChecked}
+          onRefreshStatus={() => {
+            void refreshAi();
+            showToast('AI status refreshed.');
+          }}
+          messages={robotChats}
+          setMessages={(updater) =>
+            setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []).slice(-80) }))
+          }
+          onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
+          onSaveProgram={commands.saveProgram}
+          onPreviewCode={commands.previewCode}
+        />
+      )}
 
-        {view === 'photo' && (
-          <PhotoScan
-            robotName={robot.name}
-            status={aiStatus}
-            statusChecked={aiChecked}
-            onRefreshStatus={() => void refreshAi()}
-            onBuild={commands.buildFromPhoto}
-          />
-        )}
+      {view === 'programs' && (
+        <ProgramsView
+          robot={robot}
+          onRename={commands.renameProgram}
+          onDelete={commands.deleteProgram}
+          onPreview={commands.previewCode}
+          onGoAi={() => openView('ai')}
+          onReplaceProgramCode={commands.replaceProgramCode}
+        />
+      )}
 
-        {view === 'ai' && (
-          <AiView
-            robot={robot}
-            status={aiStatus}
-            statusChecked={aiChecked}
-            onRefreshStatus={() => {
-              void refreshAi();
-              showToast('AI status refreshed.');
-            }}
-            messages={robotChats}
-            setMessages={(updater) =>
-              setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []).slice(-80) }))
-            }
-            onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
-            onSaveProgram={commands.saveProgram}
-            onPreviewCode={commands.previewCode}
-          />
-        )}
+      {view === 'robots' && (
+        <RobotsView
+          robots={state.robots}
+          currentId={robot.id}
+          onOpen={commands.openRobot}
+          onDelete={commands.deleteRobot}
+          onNew={commands.newRobot}
+          onUseTemplate={commands.applyTemplate}
+          onBackup={commands.saveBackup}
+          onRestore={(file) => void commands.restoreBackup(file)}
+        />
+      )}
 
-        {view === 'programs' && (
-          <ProgramsView
-            robot={robot}
-            onRename={commands.renameProgram}
-            onDelete={commands.deleteProgram}
-            onPreview={commands.previewCode}
-            onGoAi={() => openView('ai')}
-            onReplaceProgramCode={commands.replaceProgramCode}
-          />
-        )}
+      {shareUrl && (
+        <ShareDialog
+          robotName={robot.name}
+          url={shareUrl}
+          onCopy={() => void commands.copyShareLink()}
+          onClose={() => setShareUrl(null)}
+        />
+      )}
 
-        {view === 'robots' && (
-          <RobotsView
-            robots={state.robots}
-            currentId={robot.id}
-            onOpen={commands.openRobot}
-            onDelete={commands.deleteRobot}
-            onNew={commands.newRobot}
-            onUseTemplate={commands.applyTemplate}
-            onBackup={commands.saveBackup}
-            onRestore={(file) => void commands.restoreBackup(file)}
-          />
-        )}
-
-        {shareUrl && (
-          <ShareDialog
-            robotName={robot.name}
-            url={shareUrl}
-            onCopy={() => void commands.copyShareLink()}
-            onClose={() => setShareUrl(null)}
-          />
-        )}
-
-        {toast && (
-          <div className="toast" role="status">
-            {toast}
-          </div>
-        )}
-      </div>
-    </BuilderContext.Provider>
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
+    </div>
   );
 }

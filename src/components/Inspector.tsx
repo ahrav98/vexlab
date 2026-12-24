@@ -141,7 +141,7 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
 
       <RobotCheck robot={robot} onSelect={onSelect} />
 
-      <HardwareSettings robot={robot} onHardware={(patch, mergeKey) => onHardware(patch, mergeKey)} />
+      <HardwareSettings robot={robot} onHardware={onHardware} />
 
       {placed.length === 0 ? (
         <p className="empty-note">No parts yet. Your placed parts will show up here as a list.</p>

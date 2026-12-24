@@ -38,15 +38,9 @@ export function useRobotEditor() {
     return h;
   }
 
-  function pushHistory(before: Robot, opts?: ChangeOptions) {
-    if (opts?.history === false) return;
-    const h = historyFor(before.id);
-    recordHistory(h, before, { mergeKey: opts?.mergeKey });
-  }
-
   function changeCurrent(fn: (r: Robot) => Robot, opts?: ChangeOptions) {
     const before = robotRef.current;
-    pushHistory(before, opts);
+    if (opts?.history !== false) recordHistory(historyFor(before.id), before, { mergeKey: opts?.mergeKey });
     const next = { ...fn(cloneRobot(before)), updatedAt: Date.now() };
     robotRef.current = next;
     setState((s) => ({

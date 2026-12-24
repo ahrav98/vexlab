@@ -1,23 +1,14 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Robot } from '../types';
+import type { SimMarker } from '../builder/types';
 import { CATEGORY_META, CELL, COLS, ROWS, dims, getPart } from '../parts';
 import { PartArt } from './PartArt';
-
-export interface GridMarker {
-  /** Center in grid cells. */
-  x: number;
-  y: number;
-  /** Degrees. 0 points up, positive turns right. */
-  heading: number;
-  /** CSS move time in milliseconds. */
-  duration: number;
-}
 
 interface Props {
   gridRef: RefObject<HTMLDivElement | null>;
   robot: Robot;
   selectedId: string | null;
-  marker?: GridMarker | null;
+  marker?: SimMarker | null;
   templates?: { id: string; short: string }[];
   onUseTemplate?: (id: string) => void;
   onBackdropPointerDown: () => void;

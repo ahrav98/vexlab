@@ -18,7 +18,7 @@ import { COLS, ROWS, dims, getPart } from '../src/parts.ts';
 import { cloneRobot, createRobot, normalizeRobot, uniqueRobotName } from '../src/storage.ts';
 import type { AppState } from '../src/storage.ts';
 import { useRobotCommands } from '../src/useRobotCommands.ts';
-import type { UseBuilderResult } from '../src/builder/useBuilder.ts';
+import type { UseBuilderResult } from '../src/builder/types.ts';
 import type { Robot, SavedProgram } from '../src/types.ts';
 import { iqRobotParts, mkRobot, v5ArmRobot, v5DriveParts } from './helpers.ts';
 
