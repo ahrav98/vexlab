@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
-import { createRobot, newId, uniqueRobotName } from './storage';
+import { createRobot, forgetSelectedProgram, newId, uniqueRobotName } from './storage';
 import type { ChangeOptions } from './history';
 import type { AppliedAiFix, AppView, Robot, RobotRef, SavedProgram } from './types';
 import { robotPlatform } from './codegen';
@@ -256,6 +256,7 @@ export function useRobotCommands({
   function deleteRobot(id: string) {
     forgetHistory(id);
     deletePathPlan(id);
+    forgetSelectedProgram(id);
     setChats((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };

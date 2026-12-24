@@ -5,6 +5,7 @@ import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types
 import type { PlacedPart } from './types';
 
 const KEY = 'vexlab.v1';
+const SELECTED_PROGRAM_KEY = 'vexlab.selectedPrograms.v1';
 
 export interface AppState {
   robots: Robot[];
@@ -189,6 +190,46 @@ export function loadState(): AppState {
   }
   const first = createRobot('My First Robot');
   return { robots: [first], currentId: first.id };
+}
+
+function readSelectedPrograms(): Record<string, unknown> {
+  try {
+    const raw = localStorage.getItem(SELECTED_PROGRAM_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** The saved program that was open last for this robot, if any. */
+export function loadSelectedProgram(robotId: string): string | null {
+  const value = readSelectedPrograms()[robotId];
+  return typeof value === 'string' && value ? value.slice(0, 80) : null;
+}
+
+/** Remember the open saved program across views and reloads. */
+export function saveSelectedProgram(robotId: string, programId: string): boolean {
+  try {
+    const all = readSelectedPrograms();
+    all[robotId] = programId.slice(0, 80);
+    localStorage.setItem(SELECTED_PROGRAM_KEY, JSON.stringify(all));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Remove the remembered program for a deleted robot. */
+export function forgetSelectedProgram(robotId: string): void {
+  try {
+    const all = readSelectedPrograms();
+    if (!(robotId in all)) return;
+    delete all[robotId];
+    localStorage.setItem(SELECTED_PROGRAM_KEY, JSON.stringify(all));
+  } catch {
+    // Storage may be full or blocked; leftover data is harmless.
+  }
 }
 
 /** Save all robots to this browser. Returns false when storage is full or blocked. */

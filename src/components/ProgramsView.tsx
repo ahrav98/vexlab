@@ -3,6 +3,7 @@ import type { AppliedAiFix, Robot } from '../types';
 import { platformName } from '../codegen';
 import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
+import { loadSelectedProgram, saveSelectedProgram } from '../storage';
 import { CodeBlock } from './CodeBlock';
 
 interface Props {
@@ -21,13 +22,17 @@ function when(ts: number): string {
 }
 
 export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onApplyProgramFix, onUndoProgramFix }: Props) {
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(() => loadSelectedProgram(robot.id));
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [confirmDownload, setConfirmDownload] = useState(false);
   const programs = robot.programs ?? [];
   const active = programs.find((p) => p.id === selectedId) ?? programs[0] ?? null;
   const check = active ? checkCode(robot, active.code) : null;
   const problemCount = check && check.applicable ? check.warnings.length : 0;
+
+  useEffect(() => {
+    setSelectedId(loadSelectedProgram(robot.id));
+  }, [robot.id]);
 
   useEffect(() => {
     setConfirmDownload(false);
@@ -84,6 +89,7 @@ export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onA
                 aria-current={p.id === active.id ? 'true' : undefined}
                 onClick={() => {
                   setSelectedId(p.id);
+                  saveSelectedProgram(robot.id, p.id);
                   setConfirmId(null);
                 }}
               >
