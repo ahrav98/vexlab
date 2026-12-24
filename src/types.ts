@@ -55,6 +55,16 @@ export interface PlacedPart {
   role?: MotorRole;
 }
 
+/** Code before and after an AI code fix, kept so the fix can be undone later. */
+export interface AppliedAiFix {
+  /** ID shared by copies of the same fix, when known. */
+  id?: string;
+  before: string;
+  fixed: string;
+  /** Earlier fix that led to `before`, when Undo AI fix can step back again. */
+  previous?: AppliedAiFix;
+}
+
 /** A generated VEXcode Python program saved with a robot. */
 export interface SavedProgram {
   id: string;
@@ -64,6 +74,8 @@ export interface SavedProgram {
   /** The request or note that made this program. Empty for hand-saved code. */
   request: string;
   createdAt: number;
+  /** Record of the last AI fix on this code, when the fix can still be undone. */
+  undoFix?: AppliedAiFix;
 }
 
 export interface Robot {

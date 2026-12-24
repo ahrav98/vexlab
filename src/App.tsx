@@ -149,6 +149,8 @@ export default function App() {
           onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
           onSaveProgram={commands.saveProgram}
           onPreviewCode={commands.previewCode}
+          onApplyChatFix={commands.applyChatFix}
+          onUndoChatFix={commands.undoChatFix}
         />
       )}
 
@@ -159,7 +161,8 @@ export default function App() {
           onDelete={commands.deleteProgram}
           onPreview={commands.previewCode}
           onGoAi={() => openView('ai')}
-          onReplaceProgramCode={commands.replaceProgramCode}
+          onApplyProgramFix={commands.applyProgramFix}
+          onUndoProgramFix={commands.undoProgramFix}
         />
       )}
 

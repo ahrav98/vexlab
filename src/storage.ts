@@ -1,5 +1,6 @@
 import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform } from './parts';
 import { cleanHardware } from './hardware';
+import { cleanFixUndo, cloneFix } from './fixUndo';
 import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
 import type { PlacedPart } from './types';
 
@@ -67,13 +68,16 @@ function normalizeProgram(raw: unknown, platform: Platform): SavedProgram | null
   const r = raw as Partial<SavedProgram>;
   if (typeof r.code !== 'string' || !r.code.trim()) return null;
   const p: Platform = typeof r.platform === 'string' && PLATFORMS.includes(r.platform as Platform) ? (r.platform as Platform) : platform;
+  const code = r.code.slice(0, 30000);
+  const undoFix = cleanFixUndo(r.undoFix);
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
     name: typeof r.name === 'string' && r.name.trim() ? r.name.trim().slice(0, 60) : 'Program',
-    code: r.code.slice(0, 30000),
+    code,
     platform: p,
     request: typeof r.request === 'string' ? r.request.slice(0, 500) : '',
     createdAt: typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : Date.now(),
+    ...(undoFix && undoFix.fixed === code ? { undoFix } : {}),
   };
 }
 
@@ -153,7 +157,10 @@ export function cloneRobot(robot: Robot): Robot {
     ...robot,
     parts: robot.parts.map((p) => ({ ...p })),
     ...(robot.hardware ? { hardware: { ...robot.hardware } } : {}),
-    programs: (robot.programs || []).map((p) => ({ ...p })),
+    programs: (robot.programs || []).map((p) => ({
+      ...p,
+      ...(p.undoFix ? { undoFix: cloneFix(p.undoFix) } : {}),
+    })),
   };
 }
 

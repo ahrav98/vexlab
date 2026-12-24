@@ -3,7 +3,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
 import { createRobot, newId, uniqueRobotName } from './storage';
 import type { ChangeOptions } from './history';
-import type { AppView, Robot, RobotRef } from './types';
+import type { AppliedAiFix, AppView, Robot, RobotRef, SavedProgram } from './types';
 import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import {
@@ -18,8 +18,9 @@ import {
 } from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
 import { hardwareNote, resolveHardware } from './hardware';
-import { copyText } from './clipboard';
+import { copyText, restoreChatCodeBlock, restoreChatFix, setChatCodeFix } from './clipboard';
 import type { ChatMsg } from './clipboard';
+import { cleanFixUndo, restoreProgramsByFix } from './fixUndo';
 import { placeScannedParts } from './photoBuild';
 import { deletePathPlan } from './pathStore';
 import type { UseBuilderResult } from './builder/types';
@@ -87,7 +88,7 @@ export function useRobotCommands({
 
   // ----- Programs -----
 
-  function saveProgram(code: string, request: string): boolean {
+  function saveProgram(code: string, request: string, undoFix?: AppliedAiFix): boolean {
     const cur = robotRef.current;
     const programs = cur.programs ?? [];
     const clean = code.trim();
@@ -103,13 +104,15 @@ export function useRobotCommands({
     const names = new Set(programs.map((p) => p.name.trim().toLowerCase()));
     let n = 1;
     while (names.has(`program ${n}`)) n += 1;
-    const program = {
+    const fix = cleanFixUndo(undoFix);
+    const program: SavedProgram = {
       id: newId(),
       name: `Program ${n}`,
       code,
       platform: robotPlatform(cur),
       request: (request || '').replace(/\s+/g, ' ').trim().slice(0, 500),
       createdAt: Date.now(),
+      ...(fix && fix.fixed === code ? { undoFix: fix } : {}),
     };
     changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
     showToast(`Saved to Programs as "${program.name}".`);
@@ -128,12 +131,70 @@ export function useRobotCommands({
     showToast('Program deleted.');
   }
 
-  function replaceProgramCode(programId: string, code: string) {
-    if (!code.trim()) return;
+  function applyProgramFix(programId: string, fixed: string, fix: AppliedAiFix) {
+    const safe = cleanFixUndo(fix);
+    if (!safe || safe.fixed !== fixed) return;
     changeCurrent(
-      (r) => ({ ...r, programs: (r.programs ?? []).map((p) => (p.id === programId ? { ...p, code } : p)) }),
+      (r) => ({
+        ...r,
+        programs: (r.programs ?? []).map((p) => (p.id === programId ? { ...p, code: fixed, undoFix: safe } : p)),
+      }),
       { history: false },
     );
+  }
+
+  function undoProgramFix(programId: string, fixArg: AppliedAiFix) {
+    const cur = robotRef.current;
+    const program = (cur.programs ?? []).find((p) => p.id === programId);
+    const fix = cleanFixUndo(program?.undoFix) ?? cleanFixUndo(fixArg);
+    if (!program || !fix || program.code !== fix.fixed) return;
+    changeCurrent((r) => ({ ...r, programs: restoreProgramsByFix(r.programs ?? [], fix) }), { history: false });
+    setChats((prev) => restoreChatFix(prev, cur.id, fix));
+  }
+
+  function restoreProgramsFromFix(fixArg: AppliedAiFix) {
+    const cur = robotRef.current;
+    const fix = cleanFixUndo(fixArg);
+    if (!fix || !cur.programs || restoreProgramsByFix(cur.programs, fix) === cur.programs) return;
+    changeCurrent((r) => ({ ...r, programs: restoreProgramsByFix(r.programs ?? [], fix) }), { history: false });
+  }
+
+  function applyChatFix(msgId: string, codeIndex: number, fixed: string, fixArg: AppliedAiFix) {
+    const safe = cleanFixUndo(fixArg);
+    if (!safe || safe.fixed !== fixed) return;
+    const robotId = robotRef.current.id;
+    setChats((prev) => {
+      const list = prev[robotId];
+      if (!list) return prev;
+      let changed = false;
+      const next = list.map((m) => {
+        if (m.id !== msgId) return m;
+        const updated = setChatCodeFix(m, codeIndex, fixed, safe);
+        if (updated !== m) changed = true;
+        return updated;
+      });
+      return changed ? { ...prev, [robotId]: next } : prev;
+    });
+  }
+
+  function undoChatFix(msgId: string, codeIndex: number, fixArg: AppliedAiFix) {
+    const safe = cleanFixUndo(fixArg);
+    if (!safe) return;
+    const robotId = robotRef.current.id;
+    setChats((prev) => {
+      const list = prev[robotId];
+      if (!list) return prev;
+      let changed = false;
+      const next = list.map((m) => {
+        if (m.id !== msgId) return m;
+        const updated = restoreChatCodeBlock(m, codeIndex, safe);
+        if (updated !== m) changed = true;
+        return updated;
+      });
+      if (!changed) return prev;
+      return restoreChatFix({ ...prev, [robotId]: next }, robotId, safe);
+    });
+    restoreProgramsFromFix(safe);
   }
 
   function previewCode(code: string) {
@@ -299,7 +360,10 @@ export function useRobotCommands({
     saveProgram,
     renameProgram,
     deleteProgram,
-    replaceProgramCode,
+    applyProgramFix,
+    undoProgramFix,
+    applyChatFix,
+    undoChatFix,
     previewCode,
     buildFromPhoto,
     newRobot,

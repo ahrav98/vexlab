@@ -3,12 +3,9 @@ import { aiFix } from '../api';
 import { copyText } from '../clipboard';
 import { checkCode } from '../codeCheck';
 import { robotContext } from '../codegen';
-import type { Robot } from '../types';
-
-interface AppliedFix {
-  before: string;
-  fixed: string;
-}
+import { makeFix } from '../fixUndo';
+import { newId } from '../storage';
+import type { AppliedAiFix, Robot } from '../types';
 
 interface Props {
   code: string;
@@ -19,11 +16,15 @@ interface Props {
   onSave?: (code: string) => boolean | void;
   /** Dry run this code on the Builder grid. */
   onPreview?: (code: string) => void;
-  /** Replace this code with fixed code from AI. */
-  onReplaceCode?: (code: string) => void;
+  /** Undo record for the last AI fix on this code, kept by the parent. */
+  undoFix?: AppliedAiFix | null;
+  /** Apply fixed code from AI and save its undo record. */
+  onApplyFix?: (fixed: string, fix: AppliedAiFix) => void;
+  /** Restore the code from before the AI fix. */
+  onUndoFix?: (fix: AppliedAiFix) => void;
 }
 
-export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onReplaceCode }: Props) {
+export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, undoFix = null, onApplyFix, onUndoFix }: Props) {
   const [copied, setCopied] = useState(false);
   const [failed, setFailed] = useState(false);
   const [saved, setSaved] = useState(false);
@@ -31,7 +32,6 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
   const [fixBusy, setFixBusy] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixNote, setFixNote] = useState<string | null>(null);
-  const [undoFix, setUndoFix] = useState<AppliedFix | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const copyTimer = useRef<number | null>(null);
   const saveTimer = useRef<number | null>(null);
@@ -48,7 +48,7 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
   const errorCount = problems.filter((w) => w.level === 'error').length;
   const warnCount = problems.length - errorCount;
   const hasProblems = problems.length > 0;
-  const canUndoFix = Boolean(onReplaceCode && undoFix && code === undoFix.fixed);
+  const canUndoFix = Boolean(onUndoFix && undoFix && code === undoFix.fixed);
 
   useEffect(() => {
     return () => {
@@ -69,7 +69,6 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
     if (expectedCodeRef.current !== code) {
       expectedCodeRef.current = null;
       setFixNote(null);
-      setUndoFix(null);
     }
   }, [code]);
 
@@ -88,7 +87,7 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
   }
 
   async function onFix() {
-    if (!robot || !hasProblems || !onReplaceCode || fixBusy) return;
+    if (!robot || !hasProblems || !onApplyFix || fixBusy) return;
     const controller = new AbortController();
     fixAbort.current = controller;
     setFixBusy(true);
@@ -114,21 +113,19 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
       setFixNote('AI returned the same code. Try again or fix the lines by hand.');
       return;
     }
+    const fix: AppliedAiFix = makeFix(code, fixed, undoFix, newId());
     expectedCodeRef.current = fixed;
-    setUndoFix({ before: code, fixed });
-    onReplaceCode(fixed);
+    onApplyFix(fixed, fix);
     setFixNote('AI updated the code. Review it, then save, download, or dry run.');
     preRef.current?.focus({ preventScroll: true });
   }
 
-  function onUndoFix() {
-    if (!undoFix || !onReplaceCode || fixBusy || code !== undoFix.fixed) return;
-    const restored = undoFix.before;
-    expectedCodeRef.current = restored;
-    setUndoFix(null);
+  function onUndoFixClick() {
+    if (!undoFix || !onUndoFix || fixBusy || code !== undoFix.fixed) return;
+    expectedCodeRef.current = undoFix.before;
     setFixError(null);
     setFixNote('Restored the code from before the AI fix.');
-    onReplaceCode(restored);
+    onUndoFix(undoFix);
     preRef.current?.focus({ preventScroll: true });
   }
 
@@ -223,7 +220,7 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
             <button
               type="button"
               className="copy-btn ghost code-undo-btn"
-              onClick={onUndoFix}
+              onClick={onUndoFixClick}
               disabled={fixBusy}
               title="Restore the code from before this AI fix"
             >
@@ -240,7 +237,7 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, onR
               Code check
             </span>
             <span className="code-check-summary">{summary}</span>
-            {hasProblems && onReplaceCode && robot && (
+            {hasProblems && onApplyFix && robot && (
               <button
                 type="button"
                 className="copy-btn ghost ai-fix-btn"

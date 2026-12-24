@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { Robot } from '../types';
+import type { AppliedAiFix, Robot } from '../types';
 import { platformName } from '../codegen';
 import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
@@ -11,7 +11,8 @@ interface Props {
   onDelete: (programId: string) => void;
   onPreview: (code: string) => void;
   onGoAi: () => void;
-  onReplaceProgramCode: (programId: string, code: string) => void;
+  onApplyProgramFix: (programId: string, fixed: string, fix: AppliedAiFix) => void;
+  onUndoProgramFix: (programId: string, fix: AppliedAiFix) => void;
 }
 
 function when(ts: number): string {
@@ -19,7 +20,7 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onReplaceProgramCode }: Props) {
+export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onApplyProgramFix, onUndoProgramFix }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const [confirmDownload, setConfirmDownload] = useState(false);
@@ -161,7 +162,9 @@ export function ProgramsView({ robot, onRename, onDelete, onPreview, onGoAi, onR
               code={active.code}
               lang="python"
               robot={robot}
-              onReplaceCode={(fixed) => onReplaceProgramCode(active.id, fixed)}
+              undoFix={active.undoFix ?? null}
+              onApplyFix={(fixed, fix) => onApplyProgramFix(active.id, fixed, fix)}
+              onUndoFix={(fix) => onUndoProgramFix(active.id, fix)}
             />
 
             {confirmId === active.id && (

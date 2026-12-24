@@ -1,4 +1,6 @@
 import type { AiMode, Source } from './api';
+import { cleanChatCodeUndo, cloneFix, popFix, sameFix } from './fixUndo';
+import type { AppliedAiFix } from './types';
 
 /** Copy text to the clipboard. Works on https, localhost, and as a fallback in older browsers. */
 export async function copyText(text: string): Promise<boolean> {
@@ -39,6 +41,8 @@ export interface ChatMsg {
   local?: boolean;
   error?: boolean;
   sources?: Source[];
+  /** Undo records for code blocks in this message, keyed by code block index. */
+  codeUndo?: Record<string, AppliedAiFix>;
 }
 
 const CHAT_KEY = 'vexlab.chats.v1';
@@ -82,6 +86,9 @@ export function cleanChatMsg(value: unknown): ChatMsg | null {
   if (m.error === true) msg.error = true;
   const sources = cleanSources(m.sources);
   if (sources) msg.sources = sources;
+  const codeBlocks = splitCodeBlocks(msg.content).flatMap((part) => (part.type === 'code' ? [part.code] : []));
+  const codeUndo = cleanChatCodeUndo(m.codeUndo, codeBlocks);
+  if (codeUndo) msg.codeUndo = codeUndo;
   return msg;
 }
 
@@ -164,4 +171,55 @@ export function replaceCodeBlock(content: string, index: number, newCode: string
     return '```' + lang + '\n' + body + '\n```';
   });
   return found ? out : content;
+}
+
+function codeBlockCodes(content: string): string[] {
+  return splitCodeBlocks(content).flatMap((part) => (part.type === 'code' ? [part.code] : []));
+}
+
+/** Replace one code block in a chat message and update its AI fix undo record. */
+export function setChatCodeFix(msg: ChatMsg, codeIndex: number, newCode: string, undoFix: AppliedAiFix | null): ChatMsg {
+  const content = replaceCodeBlock(msg.content, codeIndex, newCode);
+  const nextUndo = { ...(msg.codeUndo ?? {}) };
+  if (undoFix) nextUndo[String(codeIndex)] = cloneFix(undoFix);
+  else delete nextUndo[String(codeIndex)];
+  const next: ChatMsg = { ...msg, content };
+  if (Object.keys(nextUndo).length > 0) next.codeUndo = nextUndo;
+  else delete next.codeUndo;
+  return next;
+}
+
+/** Restore one chat code block from its own AI fix undo record. */
+export function restoreChatCodeBlock(msg: ChatMsg, codeIndex: number, fix: AppliedAiFix): ChatMsg {
+  const recorded = msg.codeUndo?.[String(codeIndex)];
+  if (!recorded || !sameFix(recorded, fix)) return msg;
+  if (codeBlockCodes(msg.content)[codeIndex] !== fix.fixed) return msg;
+  const popped = popFix(recorded, fix);
+  return setChatCodeFix(msg, codeIndex, popped.code, popped.undoFix ?? null);
+}
+
+/** Step every chat code block linked to this AI fix back by one fix. */
+export function restoreChatFix(
+  chats: Record<string, ChatMsg[]>,
+  robotId: string,
+  fix: AppliedAiFix,
+): Record<string, ChatMsg[]> {
+  const list = chats[robotId];
+  if (!list) return chats;
+  let changed = false;
+  const nextList = list.map((msg) => {
+    if (!msg.codeUndo) return msg;
+    let next = msg;
+    for (const key of Object.keys(msg.codeUndo)) {
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0) continue;
+      const restored = restoreChatCodeBlock(next, index, fix);
+      if (restored !== next) {
+        next = restored;
+        changed = true;
+      }
+    }
+    return next;
+  });
+  return changed ? { ...chats, [robotId]: nextList } : chats;
 }
