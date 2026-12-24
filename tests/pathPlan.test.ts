@@ -1,0 +1,801 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  FIELD_IN,
+  MARK_HANDLE_OFFSET,
+  MARK_LIMITS,
+  MAX_MARKS,
+  MAX_WAYPOINTS,
+  analyzeRoute,
+  buildRoute,
+  buildRouteCode,
+  buildRouteTimeline,
+  cleanPathPlan,
+  copyPathPlan,
+  defaultPathPlan,
+  findRouteHits,
+  formatNum,
+  headingTo,
+  markAtPoint,
+  markLabel,
+  markShortLabel,
+  marksOverlap,
+  normHeading,
+  resetRoutePlan,
+  resizeFieldMark,
+  shortestTurn,
+} from '../src/pathPlan.ts';
+import type { FieldMark, PathPlan } from '../src/pathPlan.ts';
+import { checkCode } from '../src/codeCheck.ts';
+import { getPart, partPlatform } from '../src/parts.ts';
+import { iqRobot, v5ArmRobot, v5Drive, mkPart, mkRobot, noMotorRobot, oneMotorRobot } from './helpers.ts';
+
+function planWith(
+  waypoints: { x: number; y: number }[],
+  start = { x: 72, y: 120, heading: 0 },
+  finalHeading: number | null = null,
+  marks: FieldMark[] = [],
+): PathPlan {
+  return {
+    start,
+    waypoints: waypoints.map((w, i) => ({ id: `w${i + 1}`, ...w })),
+    finalHeading,
+    marks,
+  };
+}
+
+test('heading helpers use compass directions and take the short turn', () => {
+  assert.equal(headingTo({ x: 72, y: 72 }, { x: 72, y: 24 }), 0);
+  assert.equal(headingTo({ x: 72, y: 72 }, { x: 120, y: 72 }), 90);
+  assert.equal(headingTo({ x: 72, y: 72 }, { x: 72, y: 120 }), 180);
+  assert.equal(headingTo({ x: 72, y: 72 }, { x: 24, y: 72 }), 270);
+  assert.equal(shortestTurn(0, 90), 90);
+  assert.equal(shortestTurn(90, 0), -90);
+  assert.equal(shortestTurn(350, 10), 20);
+  assert.equal(shortestTurn(10, 350), -20);
+  assert.equal(shortestTurn(0, 180), 180);
+  assert.equal(normHeading(-90), 270);
+  assert.equal(normHeading(360), 0);
+  assert.equal(normHeading(359.97), 0);
+  assert.equal(formatNum(48), '48');
+  assert.equal(formatNum(48.25), '48.3');
+  assert.equal(formatNum(-0.01), '0');
+});
+
+test('the default plan is a short straight route inside the field', () => {
+  const plan = defaultPathPlan();
+  assert.equal(plan.waypoints.length, 1);
+  assert.equal(plan.finalHeading, null);
+  assert.deepEqual(plan.marks, []);
+  assert.ok(plan.start.x >= 0 && plan.start.x <= FIELD_IN && plan.start.y >= 0 && plan.start.y <= FIELD_IN);
+  const analysis = analyzeRoute(plan);
+  assert.equal(analysis.steps.length, 1);
+  assert.deepEqual(analysis.steps[0], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  assert.equal(analysis.totalInches, 48);
+  assert.equal(analysis.turnCount, 0);
+  assert.equal(analysis.driveCount, 1);
+  assert.deepEqual(analysis.turnsAt, [null, null]);
+});
+
+test('a right-angle corner turns at the waypoint before the next drive', () => {
+  const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }]);
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.steps, [
+    { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' },
+    { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' },
+    { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' },
+  ]);
+  assert.equal(analysis.turnCount, 1);
+  assert.equal(analysis.driveCount, 2);
+  assert.equal(analysis.totalInches, 96);
+  assert.deepEqual(analysis.turnsAt[0], null);
+  assert.deepEqual(analysis.turnsAt[1], { direction: 'right', degrees: 90 });
+  assert.deepEqual(analysis.turnsAt[2], null);
+});
+
+test('start heading and final heading add turns at the start and at the last waypoint', () => {
+  const startTurn = planWith([{ x: 72, y: 72 }], { x: 72, y: 120, heading: 90 });
+  const a1 = analyzeRoute(startTurn);
+  assert.deepEqual(a1.steps[0], { kind: 'turn', direction: 'left', degrees: 90, label: 'Turn left 90°' });
+  assert.deepEqual(a1.steps[1], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  assert.deepEqual(a1.turnsAt[0], { direction: 'left', degrees: 90 });
+
+  const finalRight = analyzeRoute(planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }], { x: 72, y: 120, heading: 0 }, 180));
+  assert.deepEqual(finalRight.steps[finalRight.steps.length - 1], {
+    kind: 'turn',
+    direction: 'right',
+    degrees: 90,
+    label: 'Turn right 90°',
+  });
+  assert.equal(finalRight.turnCount, 2);
+  assert.deepEqual(finalRight.turnsAt[2], { direction: 'right', degrees: 90 });
+
+  const finalLeft = analyzeRoute(planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }], { x: 72, y: 120, heading: 0 }, 0));
+  assert.deepEqual(finalLeft.steps[finalLeft.steps.length - 1], {
+    kind: 'turn',
+    direction: 'left',
+    degrees: 90,
+    label: 'Turn left 90°',
+  });
+  assert.deepEqual(finalLeft.turnsAt[2], { direction: 'left', degrees: 90 });
+});
+
+test('a final heading with no waypoints adds no steps', () => {
+  const plan = planWith([], { x: 72, y: 120, heading: 0 }, 90);
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.steps, []);
+  assert.deepEqual(analysis.turnsAt, [null]);
+  assert.equal(analysis.turnCount, 0);
+});
+
+test('a final heading is ignored when no leg has a drive', () => {
+  const plan = planWith([{ x: 72, y: 120 }], { x: 72, y: 120, heading: 0 }, 90);
+  const analysis = analyzeRoute(plan);
+  assert.deepEqual(analysis.steps, []);
+  assert.deepEqual(analysis.turnsAt, [null, null]);
+  assert.equal(analysis.turnCount, 0);
+  assert.equal(analysis.driveCount, 0);
+  assert.deepEqual(buildRouteTimeline(plan), []);
+  const res = buildRouteCode(v5Drive(), plan);
+  assert.equal(res.ok, false);
+  assert.equal(res.code, '');
+  assert.match(res.issues.find((i) => i.level === 'error')!.message, /Add a waypoint/);
+});
+
+test('tiny or overlapping legs are skipped without bad numbers', () => {
+  const plan = planWith([{ x: 72, y: 120 }, { x: 72, y: 72 }]);
+  const steps = buildRoute(plan);
+  assert.equal(steps.length, 1);
+  assert.deepEqual(steps[0], { kind: 'drive', inches: 48, label: 'Drive forward 48 in.' });
+  for (const s of steps) {
+    assert.ok(s.kind === 'drive' ? Number.isFinite(s.inches) : Number.isFinite(s.degrees));
+  }
+});
+
+test('dry-run frames start at the start point and follow the turns', () => {
+  const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }]);
+  const frames = buildRouteTimeline(plan);
+  assert.equal(frames.length, 4);
+  assert.deepEqual(frames[0], { x: 72, y: 120, heading: 0, label: 'Start position', duration: 450 });
+  assert.deepEqual(frames[1], { x: 72, y: 72, heading: 0, label: 'Drive forward 48 in.', duration: 1460 });
+  assert.equal(frames[2].x, 72);
+  assert.equal(frames[2].y, 72);
+  assert.equal(frames[2].heading, 90);
+  assert.equal(frames[2].label, 'Turn right 90°');
+  assert.equal(frames[3].x, 120);
+  assert.equal(frames[3].y, 72);
+  assert.equal(frames[3].heading, 90);
+  assert.equal(frames[3].label, 'Drive forward 48 in.');
+  for (const f of frames) {
+    assert.ok(Number.isFinite(f.x) && Number.isFinite(f.y) && Number.isFinite(f.heading));
+    assert.ok(Number.isFinite(f.duration) && f.duration > 0);
+    assert.ok(f.x >= 0 && f.x <= FIELD_IN && f.y >= 0 && f.y <= FIELD_IN);
+  }
+  assert.deepEqual(buildRouteTimeline(planWith([])), []);
+});
+
+test('cleanPathPlan keeps valid plans and repairs junk', () => {
+  const def = defaultPathPlan();
+  assert.deepEqual(cleanPathPlan(null), def);
+  assert.deepEqual(cleanPathPlan('bad'), def);
+  assert.deepEqual(cleanPathPlan({}), def);
+
+  const cleaned = cleanPathPlan({
+    start: { x: -50, y: 999, heading: 450 },
+    waypoints: [
+      { id: 'a', x: 50, y: 60 },
+      { id: 'a', x: 500, y: -10 },
+      { id: '', x: 'bad', y: 20 },
+      'junk',
+      ...Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, x: 20 + i, y: 30 + i })),
+    ],
+    finalHeading: -90,
+  });
+  assert.equal(cleaned.start.x, 12);
+  assert.equal(cleaned.start.y, FIELD_IN - 12);
+  assert.equal(cleaned.start.heading, 90);
+  assert.equal(cleaned.waypoints.length, MAX_WAYPOINTS);
+  assert.equal(cleaned.waypoints[0].id, 'a');
+  assert.equal(cleaned.waypoints[1].id, 'wp-2');
+  assert.equal(cleaned.waypoints[1].x, FIELD_IN - 12);
+  assert.equal(cleaned.waypoints[1].y, 12);
+  assert.equal(cleaned.waypoints[2].id, 'p0');
+  assert.equal(cleaned.waypoints[7].id, 'p5');
+  assert.ok(cleaned.waypoints.every((w) => w.x >= 12 && w.x <= FIELD_IN - 12 && w.y >= 12 && w.y <= FIELD_IN - 12));
+  const ids = new Set(cleaned.waypoints.map((w) => w.id));
+  assert.equal(ids.size, cleaned.waypoints.length);
+  assert.equal(cleaned.finalHeading, 270);
+
+  const junkFirst = cleanPathPlan({
+    start: { x: 72, y: 124, heading: 0 },
+    waypoints: [
+      null,
+      'junk',
+      { id: 'bad', x: 'nope', y: 5 },
+      ...Array.from({ length: 10 }, (_, i) => ({ id: `q${i}`, x: 20 + i, y: 30 })),
+    ],
+    finalHeading: 90,
+  });
+  assert.equal(junkFirst.waypoints.length, MAX_WAYPOINTS);
+  assert.equal(junkFirst.waypoints[0].id, 'q0');
+  assert.equal(junkFirst.waypoints[7].id, 'q7');
+
+  const noValid = cleanPathPlan({
+    start: { x: 72, y: 124, heading: 0 },
+    waypoints: [{ id: 'bad', x: 'x', y: 2 }],
+    finalHeading: 90,
+  });
+  assert.deepEqual(noValid.waypoints, []);
+  assert.equal(noValid.finalHeading, null);
+
+  const many = cleanPathPlan({
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, x: 20 + i, y: 30 + i })),
+    finalHeading: null,
+  });
+  assert.equal(many.waypoints.length, MAX_WAYPOINTS);
+  assert.equal(many.waypoints[0].id, 'p0');
+
+  const empty = cleanPathPlan({ start: { x: 72, y: 120, heading: 0 }, waypoints: [], finalHeading: null });
+  assert.deepEqual(empty.waypoints, []);
+  assert.equal(empty.finalHeading, null);
+});
+
+test('cleanPathPlan keeps valid field marks, clamps them inside the field, and drops junk', () => {
+  assert.deepEqual(cleanPathPlan({}).marks, []);
+  assert.deepEqual(cleanPathPlan(defaultPathPlan()).marks, []);
+  const cleaned = cleanPathPlan({
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'w', x: 72, y: 72 }],
+    marks: [
+      { id: 'o1', kind: 'obstacle', x: -50, y: 999, w: 500, h: 2 },
+      { id: 'g1', kind: 'piece', x: 50, y: 50, w: 99, h: 4 },
+      { id: 'g1', kind: 'piece', x: 30, y: 30, w: 0, h: 0 },
+      { id: 'bad-kind', kind: 'cone', x: 30, y: 30, w: 10, h: 10 },
+      { id: 'bad-pos', kind: 'piece', x: 'nope', y: 30, w: 10, h: 10 },
+      null,
+      ...Array.from({ length: 20 }, (_, i) => ({
+        id: `m${i}`,
+        kind: i % 2 ? 'piece' : 'obstacle',
+        x: 30 + i,
+        y: 30 + i,
+        w: 12,
+        h: 12,
+      })),
+    ],
+  });
+  assert.equal(cleaned.marks.length, MAX_MARKS);
+  const [o1, g1, g2] = cleaned.marks;
+  assert.equal(o1.kind, 'obstacle');
+  assert.equal(o1.w, MARK_LIMITS.obstacle.max);
+  assert.equal(o1.h, MARK_LIMITS.obstacle.min);
+  assert.equal(o1.x, MARK_LIMITS.obstacle.max / 2);
+  assert.equal(o1.y, FIELD_IN - MARK_LIMITS.obstacle.min / 2);
+  assert.equal(g1.kind, 'piece');
+  assert.equal(g1.w, MARK_LIMITS.piece.max);
+  assert.equal(g1.h, MARK_LIMITS.piece.max);
+  assert.equal(g2.id, 'mark-3');
+  assert.equal(g2.w, MARK_LIMITS.piece.min);
+  assert.equal(g2.h, MARK_LIMITS.piece.min);
+  assert.equal(new Set(cleaned.marks.map((m) => m.id)).size, cleaned.marks.length);
+  for (const mark of cleaned.marks) {
+    assert.equal(mark.kind === 'piece' ? mark.w === mark.h : true, true);
+    assert.ok(mark.w >= MARK_LIMITS[mark.kind].min && mark.w <= MARK_LIMITS[mark.kind].max);
+    assert.ok(mark.h >= MARK_LIMITS[mark.kind].min && mark.h <= MARK_LIMITS[mark.kind].max);
+    assert.ok(mark.x - mark.w / 2 >= 0 && mark.x + mark.w / 2 <= FIELD_IN);
+    assert.ok(mark.y - mark.h / 2 >= 0 && mark.y + mark.h / 2 <= FIELD_IN);
+  }
+
+  const marksOnly = cleanPathPlan({ marks: [{ id: 'keep', kind: 'piece', x: 80, y: 90, w: 12, h: 12 }] });
+  assert.equal(marksOnly.marks.length, 1);
+  assert.equal(marksOnly.marks[0].x, 80);
+  assert.equal(marksOnly.marks[0].y, 90);
+  assert.deepEqual(marksOnly.waypoints, []);
+});
+
+test('markAtPoint centers a default mark on the tapped spot and clamps it inside the field', () => {
+  assert.deepEqual(markAtPoint('obstacle', 'o1', { x: 40, y: 60 }), {
+    id: 'o1',
+    kind: 'obstacle',
+    x: 40,
+    y: 60,
+    w: 24,
+    h: 24,
+  });
+  assert.deepEqual(markAtPoint('piece', 'g1', { x: 40, y: 60 }), {
+    id: 'g1',
+    kind: 'piece',
+    x: 40,
+    y: 60,
+    w: 12,
+    h: 12,
+  });
+  const obstacleEdge = markAtPoint('obstacle', 'o2', { x: -20, y: 170 });
+  assert.equal(obstacleEdge.x, 12);
+  assert.equal(obstacleEdge.y, 132);
+  assert.equal(obstacleEdge.w, 24);
+  const pieceEdge = markAtPoint('piece', 'g2', { x: 200, y: -5 });
+  assert.equal(pieceEdge.x, 138);
+  assert.equal(pieceEdge.y, 6);
+  assert.equal(pieceEdge.w, 12);
+  assert.deepEqual(markAtPoint('piece', 'g3', { x: 30, y: 30 }), {
+    id: 'g3',
+    kind: 'piece',
+    x: 30,
+    y: 30,
+    w: 12,
+    h: 12,
+  });
+});
+
+test('findRouteHits warns when the start point or a drive leg touches a mark', () => {
+  const straight = planWith([{ x: 72, y: 72 }]);
+  const obstacle: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 96, w: 24, h: 24 };
+  const hits = findRouteHits(straight, [obstacle]);
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0].markId, 'o1');
+  assert.equal(hits[0].label, 'Obstacle 1');
+  assert.equal(hits[0].where, 1);
+  assert.equal(hits[0].message, 'The route drives through Obstacle 1 on the way to waypoint 1.');
+
+  const safeObstacle: FieldMark = { id: 'o2', kind: 'obstacle', x: 30, y: 96, w: 24, h: 24 };
+  assert.deepEqual(findRouteHits(straight, [safeObstacle]), []);
+  const edgeTouch: FieldMark = { id: 'o3', kind: 'obstacle', x: 72, y: 78, w: 24, h: 12 };
+  // Mark bottom edge is y 84, route ends at y 72; route runs through x 72, so it crosses this mark.
+  assert.equal(findRouteHits(straight, [edgeTouch]).length, 1);
+  const edgeMiss: FieldMark = { id: 'o4', kind: 'obstacle', x: 85, y: 96, w: 24, h: 24 };
+  // Left edge at x 73, route is at x 72, one inch clear.
+  assert.deepEqual(findRouteHits(straight, [edgeMiss]), []);
+
+  const piece: FieldMark = { id: 'g1', kind: 'piece', x: 72, y: 96, w: 12, h: 12 };
+  const pieceHits = findRouteHits(straight, [piece]);
+  assert.equal(pieceHits.length, 1);
+  assert.equal(pieceHits[0].label, 'Game piece 1');
+  assert.equal(pieceHits[0].message, 'The route drives through Game piece 1 on the way to waypoint 1.');
+  const pieceTangent: FieldMark = { ...piece, x: 78 };
+  assert.equal(findRouteHits(straight, [pieceTangent]).length, 1, 'touching the circle edge counts');
+  const pieceMiss: FieldMark = { ...piece, x: 80 };
+  assert.deepEqual(findRouteHits(straight, [pieceMiss]), []);
+
+  const corner = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }]);
+  const wall: FieldMark = { id: 'w1', kind: 'obstacle', x: 108, y: 72, w: 12, h: 24 };
+  const cornerHits = findRouteHits(corner, [wall]);
+  assert.equal(cornerHits.length, 1);
+  assert.equal(cornerHits[0].where, 2);
+  assert.equal(cornerHits[0].message, 'The route drives through Obstacle 1 on the way to waypoint 2.');
+
+  const startMark: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 120, w: 24, h: 24 };
+  const startHits = findRouteHits(straight, [startMark]);
+  assert.equal(startHits.length, 1);
+  assert.equal(startHits[0].where, 'start');
+  assert.equal(startHits[0].message, 'Start point is inside Obstacle 1.');
+  const startAndLeg: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 110, w: 24, h: 24 };
+  const oneHit = findRouteHits(straight, [startAndLeg]);
+  assert.equal(oneHit.length, 1, 'one mark gives one warning');
+  assert.equal(oneHit[0].message, 'Start point is inside Obstacle 1.');
+
+  const marks: FieldMark[] = [
+    { id: 'a', kind: 'obstacle', x: 20, y: 20, w: 12, h: 12 },
+    { id: 'b', kind: 'piece', x: 40, y: 20, w: 12, h: 12 },
+    { id: 'c', kind: 'obstacle', x: 60, y: 20, w: 12, h: 12 },
+    { id: 'd', kind: 'piece', x: 80, y: 20, w: 12, h: 12 },
+  ];
+  assert.deepEqual(marks.map((m) => markLabel(marks, m)), ['Obstacle 1', 'Game piece 1', 'Obstacle 2', 'Game piece 2']);
+  assert.deepEqual(marks.map((m) => markShortLabel(marks, m)), ['O1', 'G1', 'O2', 'G2']);
+});
+
+test('copyPathPlan copies the route with new waypoint and mark IDs and no shared objects', () => {
+  const marks: FieldMark[] = [
+    { id: 'o1', kind: 'obstacle', x: 30, y: 30, w: 24, h: 24 },
+    { id: 'g1', kind: 'piece', x: 100, y: 100, w: 12, h: 12 },
+  ];
+  const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }], { x: 72, y: 120, heading: 90 }, 180, marks);
+  let n = 0;
+  const copy = copyPathPlan(plan, () => `copy-${(n += 1)}`);
+
+  assert.deepEqual(copy.start, plan.start);
+  assert.equal(copy.finalHeading, 180);
+  assert.deepEqual(
+    copy.waypoints.map(({ x, y }) => ({ x, y })),
+    plan.waypoints.map(({ x, y }) => ({ x, y })),
+  );
+  assert.deepEqual(
+    copy.marks.map(({ kind, x, y, w, h }) => ({ kind, x, y, w, h })),
+    plan.marks.map(({ kind, x, y, w, h }) => ({ kind, x, y, w, h })),
+  );
+  assert.deepEqual(copy.waypoints.map((w) => w.id), ['copy-1', 'copy-2']);
+  assert.deepEqual(copy.marks.map((m) => m.id), ['copy-3', 'copy-4']);
+
+  copy.start.x = 24;
+  copy.waypoints[0].x = 60;
+  copy.marks[0].x = 50;
+  copy.marks[0].w = 36;
+  assert.equal(plan.start.x, 72);
+  assert.equal(plan.waypoints[0].x, 72);
+  assert.equal(plan.marks[0].x, 30);
+  assert.equal(plan.marks[0].w, 24);
+  assert.notEqual(copy.start, plan.start);
+  assert.notEqual(copy.waypoints, plan.waypoints);
+  assert.notEqual(copy.marks, plan.marks);
+});
+
+test('resetRoutePlan resets the route and keeps the field marks', () => {
+  const marks: FieldMark[] = [
+    { id: 'o1', kind: 'obstacle', x: 72, y: 100, w: 24, h: 24 },
+    { id: 'g1', kind: 'piece', x: 36, y: 60, w: 12, h: 12 },
+  ];
+  const plan = planWith([{ x: 100, y: 100 }], { x: 72, y: 124, heading: 90 }, 90, marks);
+  const reset = resetRoutePlan(plan);
+  assert.deepEqual(reset.start, defaultPathPlan().start);
+  assert.deepEqual(reset.waypoints, defaultPathPlan().waypoints);
+  assert.equal(reset.finalHeading, null);
+  assert.deepEqual(reset.marks, marks);
+});
+
+test('mark overlap and resize helpers keep marks inside the field and inside their limits', () => {
+  const obstacle: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 72, w: 24, h: 24 };
+  assert.equal(marksOverlap(obstacle, { ...obstacle, x: 96 }), false, 'touching edges do not overlap');
+  assert.equal(marksOverlap(obstacle, { ...obstacle, x: 95 }), true);
+  assert.equal(marksOverlap(obstacle, { ...obstacle, y: 96 }), false);
+  assert.equal(marksOverlap(obstacle, { ...obstacle, x: 72, y: 95 }), true);
+
+  const same = resizeFieldMark(obstacle, {
+    x: obstacle.x + obstacle.w / 2 + MARK_HANDLE_OFFSET,
+    y: obstacle.y + obstacle.h / 2 + MARK_HANDLE_OFFSET,
+  });
+  assert.deepEqual(same, obstacle, 'the handle start point keeps the current size');
+  const bigger = resizeFieldMark(obstacle, {
+    x: obstacle.x + 18 + MARK_HANDLE_OFFSET,
+    y: obstacle.y + 20 + MARK_HANDLE_OFFSET,
+  });
+  assert.equal(bigger.w, 36);
+  assert.equal(bigger.h, 40);
+  assert.equal(bigger.x, 72);
+  assert.equal(bigger.y, 72);
+  const tiny = resizeFieldMark(obstacle, { x: obstacle.x, y: obstacle.y });
+  assert.equal(tiny.w, MARK_LIMITS.obstacle.min);
+  assert.equal(tiny.h, MARK_LIMITS.obstacle.min);
+  const huge = resizeFieldMark(obstacle, { x: 500, y: 500 });
+  assert.equal(huge.w, MARK_LIMITS.obstacle.max);
+  assert.equal(huge.h, MARK_LIMITS.obstacle.max);
+  const edge = { ...obstacle, x: 24 };
+  assert.equal(resizeFieldMark(edge, { x: 500, y: 500 }).w, 48, 'an edge mark cannot grow past the field edge');
+
+  const piece: FieldMark = { id: 'g1', kind: 'piece', x: 80, y: 70, w: 12, h: 12 };
+  const pieceGrow = resizeFieldMark(piece, { x: piece.x + 10 + MARK_HANDLE_OFFSET, y: piece.y });
+  assert.deepEqual(pieceGrow, { ...piece, w: 20, h: 20 }, 'a game piece stays round');
+  const pieceHuge = resizeFieldMark(piece, { x: 500, y: 500 });
+  assert.equal(pieceHuge.w, MARK_LIMITS.piece.max);
+  assert.equal(pieceHuge.h, MARK_LIMITS.piece.max);
+});
+
+test('route code stays valid but warns when the route drives through a mark', () => {
+  const obstacle: FieldMark = { id: 'o1', kind: 'obstacle', x: 72, y: 100, w: 24, h: 24 };
+  const res = buildRouteCode(v5Drive(), planWith([{ x: 72, y: 72 }], { x: 72, y: 120, heading: 0 }, null, [obstacle]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /drivetrain\.drive_for\(FORWARD, 48, INCHES, 50, PERCENT\)/);
+  const warnings = res.issues.filter((i) => i.level === 'warn');
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0].message, 'The route drives through Obstacle 1 on the way to waypoint 1.');
+  assert.deepEqual(checkCode(v5Drive(), res.code).warnings, []);
+
+  const safe: FieldMark = { id: 'o2', kind: 'obstacle', x: 30, y: 96, w: 24, h: 24 };
+  const clear = buildRouteCode(v5Drive(), planWith([{ x: 72, y: 72 }], { x: 72, y: 120, heading: 0 }, null, [safe]));
+  assert.equal(clear.ok, true);
+  assert.deepEqual(clear.issues, []);
+});
+
+test('V5 route code matches the drive motors, gyro, ports, and turns', () => {
+  const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }], { x: 72, y: 120, heading: 0 }, 180);
+  const res = buildRouteCode(v5Drive(), plan);
+  assert.equal(res.ok, true);
+  assert.deepEqual(res.issues, []);
+  assert.match(res.code, /^# VEXcode V5 Python - autonomous route from the VEX Lab Path planner for "V5 Drive"/);
+  assert.match(res.code, /from vex import \*/);
+  assert.match(res.code, /brain = Brain\(\)/);
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, GearSetting\.RATIO_18_1, False\)/);
+  assert.match(res.code, /right_motor = Motor\(Ports\.PORT2, GearSetting\.RATIO_18_1, True\)  # right side is reversed/);
+  assert.match(res.code, /gyro = Inertial\(Ports\.PORT3\)/);
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 319\.19, 295, 40, MM, 1\)/);
+  assert.match(res.code, /gyro\.calibrate\(\)/);
+  assert.equal((res.code.match(/drivetrain\.drive_for\(FORWARD, 48, INCHES, 50, PERCENT\)/g) || []).length, 2);
+  assert.equal((res.code.match(/drivetrain\.turn_for\(RIGHT, 90, DEGREES, 50, PERCENT\)/g) || []).length, 2);
+  assert.equal(res.code.indexOf('gyro.calibrate()') < res.code.indexOf('drivetrain.drive_for'), true);
+  assert.equal(res.code.indexOf('drivetrain.drive_for') < res.code.indexOf('drivetrain.turn_for'), true);
+  assert.ok(res.code.endsWith('drivetrain.stop()\nbrain.screen.print("Route done")'));
+  assert.match(res.request, /^Path planner route \(2 waypoints, 2 turns, 96 in\)\./);
+  assert.deepEqual(checkCode(v5Drive(), res.code).warnings, []);
+});
+
+test('IQ route code uses IQ motor, Gyro, and SmartDrive settings', () => {
+  const robot = iqRobot();
+  const plan = planWith([{ x: 72, y: 72 }], { x: 72, y: 120, heading: 0 });
+  const res = buildRouteCode(robot, plan);
+  assert.equal(res.ok, true);
+  assert.match(res.code, /# VEXcode IQ \(2nd gen\) Python/);
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, 1\.0, False\)/);
+  assert.match(res.code, /right_motor = Motor\(Ports\.PORT2, 1\.0, True\)/);
+  assert.match(res.code, /gyro = Gyro\(Ports\.PORT3\)/);
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 200, 173, 76, MM, 1\)/);
+  assert.deepEqual(checkCode(robot, res.code).warnings, []);
+  for (const p of robot.parts) {
+    const part = getPart(p.partId);
+    assert.ok(part);
+    assert.notEqual(partPlatform(part), 'v5');
+  }
+});
+
+test('a robot without a gyro gets DriveTrain code', () => {
+  const robot = mkRobot('Two Motor Bot', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+  ]);
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /drivetrain = DriveTrain\(left_motor, right_motor, 319\.19, 295, 40, MM, 1\)/);
+  assert.ok(!res.code.includes('gyro'));
+  assert.deepEqual(checkCode(robot, res.code).warnings, []);
+});
+
+test('a gyro with no port gives a warning and the code uses DriveTrain', () => {
+  const robot = mkRobot('Gyro No Port', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+    mkPart('v5-inertial', { id: 'g', port: '', label: 'Gyro' }),
+  ]);
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /drivetrain = DriveTrain\(/);
+  assert.ok(!res.code.includes('SmartDrive'));
+  assert.equal(res.issues.some((i) => i.level === 'warn' && /has no Brain port/.test(i.message)), true);
+});
+
+test('route code is blocked with clear issues for a missing or invalid drive base', () => {
+  const plan = planWith([{ x: 72, y: 72 }]);
+
+  const noMotor = buildRouteCode(noMotorRobot(), plan);
+  assert.equal(noMotor.ok, false);
+  assert.equal(noMotor.code, '');
+  assert.match(noMotor.issues.find((i) => i.level === 'error')!.message, /needs two drive motors/);
+
+  const oneMotor = buildRouteCode(oneMotorRobot(), plan);
+  assert.equal(oneMotor.ok, false);
+  assert.match(oneMotor.issues.find((i) => i.level === 'error')!.message, /needs two drive motors\. Add a second motor/);
+
+  const swapped = mkRobot('No Drive Pair', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'a', port: '1', label: 'Arm', role: 'arm' }),
+    mkPart('v5-motor', { id: 'i', port: '2', label: 'Intake', role: 'intake' }),
+  ]);
+  const noPair = buildRouteCode(swapped, plan);
+  assert.equal(noPair.ok, false);
+  assert.match(noPair.issues.find((i) => i.level === 'error')!.message, /needs a left drive motor and a right drive motor/);
+
+  const noPort = mkRobot('No Port', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '', label: 'Left', role: 'left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right', role: 'right' }),
+  ]);
+  const noPortRes = buildRouteCode(noPort, plan);
+  assert.equal(noPortRes.ok, false);
+  assert.match(noPortRes.issues.find((i) => i.level === 'error')!.message, /left drive motor \(Left\) has no Brain port/);
+
+  const samePort = mkRobot('Same Port', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '1', label: 'Right' }),
+  ]);
+  const sameRes = buildRouteCode(samePort, plan);
+  assert.equal(sameRes.ok, false);
+  const sameErrors = sameRes.issues.filter((i) => i.level === 'error');
+  assert.equal(sameErrors.length, 1, 'one shared-port fault gives one message');
+  assert.match(sameErrors[0].message, /^Port 1 is shared by Left, Right\./);
+
+  const iqPorts = mkRobot('IQ Bad Ports', [
+    mkPart('iq-brain', { id: 'b', label: 'IQ Brain' }),
+    mkPart('iq-motor', { id: 'l', port: '13', label: 'Left' }),
+    mkPart('iq-motor', { id: 'r', port: '2', label: 'Right' }),
+  ]);
+  const iqRes = buildRouteCode(iqPorts, plan);
+  assert.equal(iqRes.ok, false);
+  assert.match(iqRes.issues.find((i) => i.level === 'error')!.message, /VEX IQ \(2nd gen\) has ports 1 to 12/);
+});
+
+test('route code is blocked for an empty route or a shared port', () => {
+  const empty = buildRouteCode(v5Drive(), planWith([]));
+  assert.equal(empty.ok, false);
+  assert.match(empty.issues.find((i) => i.level === 'error')!.message, /Add a waypoint/);
+
+  const overlap = buildRouteCode(v5Drive(), planWith([{ x: 72, y: 120 }]));
+  assert.equal(overlap.ok, false);
+  assert.match(overlap.issues.find((i) => i.level === 'error')!.message, /Add a waypoint/);
+
+  const shared = mkRobot('Shared Port', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+    mkPart('v5-distance', { id: 'd', port: '1', label: 'Distance' }),
+  ]);
+  const sharedRes = buildRouteCode(shared, planWith([{ x: 72, y: 72 }]));
+  assert.equal(sharedRes.ok, false);
+  const sharedErrors = sharedRes.issues.filter((i) => i.level === 'error');
+  assert.equal(sharedErrors.length, 1);
+  assert.match(sharedErrors[0].message, /Port 1 is shared by Left, Distance/);
+});
+
+test('a gyro that shares a drive port gives one shared-port error and blocks the code', () => {
+  const robot = mkRobot('Gyro Shared', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+    mkPart('v5-inertial', { id: 'g', port: '1', label: 'Gyro' }),
+  ]);
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, false);
+  assert.equal(res.code, '');
+  const errors = res.issues.filter((i) => i.level === 'error');
+  assert.equal(errors.length, 1);
+  assert.match(errors[0].message, /^Port 1 is shared by Left, Gyro\./);
+  assert.equal(res.issues.some((i) => /DriveTrain without a gyro/.test(i.message)), false);
+});
+
+test('the planner uses the first gyro with a valid, free port', () => {
+  const base = [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+  ];
+  const twoGyros = mkRobot('Two Gyros', [
+    ...base,
+    mkPart('v5-inertial', { id: 'g1', port: '', label: 'Gyro A' }),
+    mkPart('v5-inertial', { id: 'g2', port: '3', label: 'Gyro B' }),
+  ]);
+  const res = buildRouteCode(twoGyros, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /gyro = Inertial\(Ports\.PORT3\)/);
+  assert.match(res.code, /SmartDrive\(left_motor, right_motor, gyro, 319\.19/);
+  assert.equal(res.issues.some((i) => /DriveTrain without a gyro/.test(i.message)), false);
+
+  const badPorts = mkRobot('Gyro Bad Port', [
+    ...base,
+    mkPart('v5-inertial', { id: 'g1', port: '25', label: 'Gyro A' }),
+    mkPart('v5-inertial', { id: 'g2', port: '', label: 'Gyro B' }),
+  ]);
+  const fallback = buildRouteCode(badPorts, planWith([{ x: 72, y: 72 }]));
+  assert.equal(fallback.ok, true);
+  assert.match(fallback.code, /drivetrain = DriveTrain\(/);
+  assert.ok(!fallback.code.includes('SmartDrive'));
+  const gyroWarnings = fallback.issues.filter((i) => i.level === 'warn' && /DriveTrain without a gyro/.test(i.message));
+  assert.equal(gyroWarnings.length, 2);
+  assert.match(gyroWarnings[0].message, /has no Brain port/);
+  assert.match(gyroWarnings[1].message, /has no Brain port/);
+
+  const iqBad = mkRobot('IQ Gyro Bad Port', [
+    mkPart('iq-brain', { id: 'b', label: 'IQ Brain' }),
+    mkPart('iq-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('iq-motor', { id: 'r', port: '2', label: 'Right' }),
+    mkPart('iq-gyro', { id: 'g1', port: '13', label: 'IQ Gyro A' }),
+    mkPart('iq-gyro', { id: 'g2', port: '', label: 'IQ Gyro B' }),
+  ]);
+  const iqFallback = buildRouteCode(iqBad, planWith([{ x: 72, y: 72 }]));
+  assert.equal(iqFallback.ok, true);
+  assert.match(iqFallback.code, /drivetrain = DriveTrain\(left_motor, right_motor, 200, 173/);
+  const iqWarnings = iqFallback.issues.filter((i) => i.level === 'warn' && /DriveTrain without a gyro/.test(i.message));
+  assert.equal(iqWarnings.length, 2);
+  assert.match(iqWarnings[0].message, /uses Port 13\. VEX IQ \(2nd gen\) has ports 1 to 12/);
+  assert.match(iqWarnings[1].message, /has no Brain port/);
+});
+
+test('a mixed-kit robot still gets platform-valid gyro handling and a builder warning', () => {
+  const robot = mkRobot('Mixed', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'l', port: '1', label: 'Left' }),
+    mkPart('v5-motor', { id: 'r', port: '2', label: 'Right' }),
+    mkPart('iq-gyro', { id: 'g', port: '3', label: 'IQ Gyro' }),
+    mkPart('v5-battery', { id: 'bat', label: 'Battery' }),
+  ]);
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /drivetrain = DriveTrain\(/);
+  assert.ok(!res.code.includes('Gyro('));
+  assert.equal(res.issues.some((i) => i.level === 'warn' && /V5 and IQ parts are mixed/.test(i.message)), true);
+  assert.deepEqual(checkCode(robot, res.code).warnings, []);
+});
+
+test('route code uses the robot hardware settings', () => {
+  const robot = v5Drive();
+  robot.hardware = {
+    wheelSize: 259.33,
+    trackWidth: 250,
+    gearRatio: 1.5,
+    cartridge: 'blue',
+    reverseLeft: true,
+    reverseRight: false,
+  };
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  const lines = res.code.split('\n');
+  assert.equal(
+    lines.find((line) => line.startsWith('left_motor = ')),
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_6_1, True)  # left side is reversed',
+  );
+  assert.equal(
+    lines.find((line) => line.startsWith('right_motor = ')),
+    'right_motor = Motor(Ports.PORT2, GearSetting.RATIO_6_1, False)',
+  );
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 259\.33, 250, 40, MM, 1\.5\)/);
+});
+
+test('route code with a red cartridge and no gyro uses DriveTrain hardware values', () => {
+  const robot = v5Drive();
+  robot.parts = robot.parts.filter((p) => p.partId !== 'v5-inertial');
+  robot.hardware = { wheelSize: 400, trackWidth: 310, gearRatio: 2, cartridge: 'red' };
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1, GearSetting\.RATIO_36_1, False\)/);
+  assert.match(res.code, /right_motor = Motor\(Ports\.PORT2, GearSetting\.RATIO_36_1, True\)  # right side is reversed/);
+  assert.match(res.code, /drivetrain = DriveTrain\(left_motor, right_motor, 400, 310, 40, MM, 2\)/);
+  assert.ok(!res.code.includes('SmartDrive'));
+});
+
+test('IQ route code keeps 1.0 motors and uses hardware drivetrain values', () => {
+  const robot = iqRobot();
+  robot.hardware = {
+    wheelSize: 250,
+    trackWidth: 180,
+    gearRatio: 0.5,
+    cartridge: 'blue',
+    reverseLeft: true,
+    reverseRight: false,
+  };
+  const res = buildRouteCode(robot, planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  const lines = res.code.split('\n');
+  assert.equal(
+    lines.find((line) => line.startsWith('left_motor = ')),
+    'left_motor = Motor(Ports.PORT1, 1.0, True)  # left side is reversed',
+  );
+  assert.equal(
+    lines.find((line) => line.startsWith('right_motor = ')),
+    'right_motor = Motor(Ports.PORT2, 1.0, False)',
+  );
+  assert.match(res.code, /drivetrain = SmartDrive\(left_motor, right_motor, gyro, 250, 180, 76, MM, 0\.5\)/);
+  assert.ok(!res.code.includes('GearSetting'));
+});
+
+test('route dry run uses hardware timing and keeps default timing unchanged', () => {
+  const plan = planWith([{ x: 72, y: 72 }, { x: 120, y: 72 }]);
+  const base = buildRouteTimeline(plan);
+  assert.deepEqual(base, buildRouteTimeline(plan, { platform: 'v5' }));
+  assert.deepEqual(base, buildRouteTimeline(plan, { hardware: {}, platform: 'v5' }));
+  assert.equal(base[1].duration, 1460);
+  assert.equal(base[2].duration, 810);
+
+  const fast = buildRouteTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'v5' });
+  assert.equal(fast[1].duration, Math.round(1460 / 3));
+  assert.equal(fast[2].duration, 270);
+  assert.ok(fast[1].duration < base[1].duration);
+
+  const slow = buildRouteTimeline(plan, { hardware: { cartridge: 'red', gearRatio: 1 }, platform: 'v5' });
+  assert.equal(slow[1].duration, 2920);
+  assert.equal(slow[2].duration, 1620);
+
+  const wide = buildRouteTimeline(plan, { hardware: { trackWidth: 590 }, platform: 'v5' });
+  assert.equal(wide[1].duration, 1460);
+  assert.equal(wide[2].duration, 1620);
+
+  const iqFast = buildRouteTimeline(plan, { hardware: { cartridge: 'blue' }, platform: 'iq' });
+  assert.deepEqual(iqFast, base, 'IQ ignores the V5 cartridge and keeps default timing');
+});
+
+test('a route code can use the arm robot drive pair and extra parts do not block it', () => {
+  const res = buildRouteCode(v5ArmRobot(), planWith([{ x: 72, y: 72 }]));
+  assert.equal(res.ok, true);
+  assert.match(res.code, /left_motor = Motor\(Ports\.PORT1/);
+  assert.match(res.code, /right_motor = Motor\(Ports\.PORT2/);
+  assert.match(res.code, /gyro = Inertial\(Ports\.PORT5\)/);
+  assert.match(res.code, /SmartDrive\(left_motor, right_motor, gyro, 319\.19/);
+  assert.deepEqual(checkCode(v5ArmRobot(), res.code).warnings, []);
+});

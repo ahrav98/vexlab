@@ -21,6 +21,7 @@ import { hardwareNote, resolveHardware } from './hardware';
 import { copyText } from './clipboard';
 import type { ChatMsg } from './clipboard';
 import { placeScannedParts } from './photoBuild';
+import { deletePathPlan } from './pathStore';
 import type { UseBuilderResult } from './builder/useBuilder';
 
 interface Options {
@@ -193,6 +194,7 @@ export function useRobotCommands({
 
   function deleteRobot(id: string) {
     forgetHistory(id);
+    deletePathPlan(id);
     setChats((prev) => {
       if (!(id in prev)) return prev;
       const next = { ...prev };

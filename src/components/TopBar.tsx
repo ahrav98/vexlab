@@ -62,6 +62,9 @@ export function TopBar({
           <button type="button" className={view === 'builder' ? 'tab active' : 'tab'} onClick={() => onOpenView('builder')}>
             Builder
           </button>
+          <button type="button" className={view === 'plan' ? 'tab active' : 'tab'} onClick={() => onOpenView('plan')}>
+            Path planner
+          </button>
           <button type="button" className={view === 'photo' ? 'tab active' : 'tab'} onClick={() => onOpenView('photo')}>
             Photo scan
           </button>

@@ -1,0 +1,1420 @@
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
+import type { Robot } from '../types';
+import { loadState, newId } from '../storage';
+import {
+  FIELD_CELL_IN,
+  FIELD_IN,
+  FIELD_PAD,
+  FIELD_VIEW,
+  MARK_HANDLE_OFFSET,
+  MAX_MARKS,
+  MAX_WAYPOINTS,
+  analyzeRoute,
+  buildRouteCode,
+  buildRouteTimeline,
+  clampCoord,
+  clampMark,
+  cleanPathPlan,
+  copyPathPlan,
+  defaultPathPlan,
+  findRouteHits,
+  formatNum,
+  headingTo,
+  markAtPoint,
+  markLabel,
+  markShortLabel,
+  normHeading,
+  resetRoutePlan,
+  resizeFieldMark,
+} from '../pathPlan';
+import type { FieldMarkKind, PathPlan, RouteHit } from '../pathPlan';
+import {
+  MAX_NAMED_ROUTES,
+  ROUTE_NAME_MAX,
+  loadPathBook,
+  nextDuplicateRouteName,
+  nextRouteName,
+  savePathBook,
+} from '../pathStore';
+import type { NamedPathRoute, PathRouteBook } from '../pathStore';
+import { robotPlatform } from '../codegen';
+import { hardwareNote, resolveHardware } from '../hardware';
+import { useDryRun } from '../builder/useDryRun';
+import { DryRunBar } from './DryRunBar';
+import { CodeBlock } from './CodeBlock';
+
+interface Props {
+  robot: Robot;
+  onSaveProgram: (code: string, request: string) => boolean;
+  onOpenBuilder: () => void;
+  onNotify?: (text: string) => void;
+}
+
+type DragTarget =
+  | { kind: 'start' }
+  | { kind: 'waypoint'; id: string }
+  | { kind: 'start-heading' }
+  | { kind: 'turn'; id: string; radius?: number }
+  | { kind: 'mark'; id: string }
+  | { kind: 'mark-resize'; id: string };
+
+const START_HANDLE_IN = 12;
+const TURN_HANDLE_IN = 11;
+/** Short arrows keep handles apart from the next waypoint marker on short legs. */
+const MIN_HANDLE_IN = 5.4;
+const HANDLE_HIT_R = 5;
+const MARKER_HIT_R = 7.5;
+const RESIZE_HIT_R = 5.2;
+
+/** Keep a handle's hit circle clear of its own marker and the next marker at the other end of the leg. */
+function handleHitRadius(len: number, legLen: number): number {
+  return Math.min(HANDLE_HIT_R, Math.max(2, Math.min(len, legLen - len) - 1));
+}
+
+function clamp(n: number, lo: number, hi: number): number {
+  return Math.max(lo, Math.min(hi, n));
+}
+
+/** A point along a heading, in field inches. */
+function along(point: { x: number; y: number }, heading: number, length: number): { x: number; y: number } {
+  const rad = (heading * Math.PI) / 180;
+  return { x: point.x + Math.sin(rad) * length, y: point.y - Math.cos(rad) * length };
+}
+
+/** One clear warning sentence for a set of route hits, before a save or dry run. */
+function hitWarning(hits: RouteHit[], ending: string): string {
+  if (hits.length === 1) {
+    const hit = hits[0];
+    return `${hit.message} Move ${hit.where === 'start' ? 'the start point' : 'the route'} or the mark ${ending}.`;
+  }
+  const startHits = hits.filter((hit) => hit.where === 'start');
+  const legHits = hits.length - startHits.length;
+  if (startHits.length > 0) {
+    const inside = startHits.length === 1 ? startHits[0].label : `${startHits.length} marked objects`;
+    if (legHits === 0) return `The start point is inside ${inside}. Move the start point or the marks ${ending}.`;
+    return `The start point is inside ${inside}, and the route hits ${legHits} more marked object${legHits === 1 ? '' : 's'}. Move the start point, route, or marks ${ending}.`;
+  }
+  return `The route drives through ${hits.length} marked objects. Move the route or the marks ${ending}.`;
+}
+
+const ROUTE_STORAGE_ERROR =
+  'Browser storage is blocked or full. Route changes are not saved. Free up space or allow storage, then try again.';
+
+function cleanRouteName(value: string, fallback: string): string {
+  return value.trim().slice(0, ROUTE_NAME_MAX) || fallback;
+}
+
+function routeWithDraft(routes: NamedPathRoute[], activeId: string, name: string, plan: PathPlan): NamedPathRoute[] {
+  return routes.map((route) => (route.id === activeId ? { ...route, name, plan: cleanPathPlan(plan) } : route));
+}
+
+export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: Props) {
+  const [initialBook] = useState<PathRouteBook>(() => loadPathBook(robot.id));
+  const [routes, setRoutes] = useState<NamedPathRoute[]>(initialBook.routes);
+  const [activeId, setActiveId] = useState(initialBook.activeId);
+  const firstRoute = initialBook.routes.find((route) => route.id === initialBook.activeId) ?? initialBook.routes[0];
+  const [plan, setPlan] = useState<PathPlan>(firstRoute.plan);
+  const [routeName, setRouteName] = useState(firstRoute.name);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [placingMark, setPlacingMark] = useState<FieldMarkKind | null>(null);
+  const [storageError, setStorageError] = useState<string | null>(null);
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const dragRef = useRef<DragTarget | null>(null);
+  const pendingMarkFocusRef = useRef<string | null>(null);
+  const dryRun = useDryRun();
+
+  useEffect(() => {
+    // Runs once for the loaded book. Later changes are saved by their route actions.
+    if (!savePathBook(robot.id, { activeId, routes })) setStorageError(ROUTE_STORAGE_ERROR);
+  }, []);
+
+  const analysis = analyzeRoute(plan);
+  const points = [plan.start, ...plan.waypoints];
+  const codeResult = buildRouteCode(robot, plan);
+  const hits = findRouteHits(plan, plan.marks);
+  const hitMarkIds = new Set(hits.map((hit) => hit.markId));
+  const canDryRun = analysis.steps.length > 0;
+  const canAdd = plan.waypoints.length < MAX_WAYPOINTS;
+  const canAddMark = plan.marks.length < MAX_MARKS;
+  const finalTurn = plan.waypoints.length > 0 ? analysis.turnsAt[analysis.turnsAt.length - 1] : null;
+  const firstError = codeResult.issues.find((issue) => issue.level === 'error')?.message;
+  const routeSummary = `${plan.waypoints.length} waypoint${plan.waypoints.length === 1 ? '' : 's'} · ${analysis.turnCount} turn${analysis.turnCount === 1 ? '' : 's'} · ${formatNum(analysis.totalInches)} in`;
+  const activeRoute = routes.find((route) => route.id === activeId) ?? routes[0];
+  const dirty =
+    routeName !== activeRoute.name || JSON.stringify(cleanPathPlan(plan)) !== JSON.stringify(activeRoute.plan);
+  const activeDisplayName = routeName.trim() || 'Unnamed route';
+  const atRouteLimit = routes.length >= MAX_NAMED_ROUTES;
+  const placingCopy =
+    placingMark === 'obstacle'
+      ? { kind: 'obstacle' as const, noun: 'obstacle', button: '+ Obstacle' }
+      : placingMark === 'piece'
+        ? { kind: 'piece' as const, noun: 'game piece', button: '+ Game piece' }
+        : null;
+
+  const latestRouteRef = useRef({ routes, activeId, plan, routeName, dirty });
+  latestRouteRef.current = { routes, activeId, plan, routeName, dirty };
+  const robotIdRef = useRef(robot.id);
+  robotIdRef.current = robot.id;
+  const notifyRef = useRef(onNotify);
+  notifyRef.current = onNotify;
+
+  useEffect(() => {
+    setPlacingMark(null);
+  }, [activeId]);
+
+  useEffect(() => {
+    if (!placingMark) return;
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      setPlacingMark(null);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [placingMark]);
+
+  useEffect(() => {
+    const id = pendingMarkFocusRef.current;
+    if (!id) return;
+    const mark = Array.from(svgRef.current?.querySelectorAll<SVGElement>('[data-mark-id]') ?? []).find(
+      (el) => el.getAttribute('data-mark-id') === id,
+    );
+    if (!mark) return;
+    pendingMarkFocusRef.current = null;
+    mark.focus();
+  }, [plan.marks]);
+
+  useEffect(() => {
+    function onBeforeUnload(e: BeforeUnloadEvent) {
+      if (!latestRouteRef.current.dirty) return;
+      e.preventDefault();
+      e.returnValue = '';
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      const latest = latestRouteRef.current;
+      if (!latest.dirty) return;
+      const saved = latest.routes.find((route) => route.id === latest.activeId);
+      if (!saved) return;
+      // Do not bring routes back if the robot was deleted.
+      if (!loadState().robots.some((r) => r.id === robotIdRef.current)) return;
+      const name = cleanRouteName(latest.routeName, saved.name);
+      const nextRoutes = routeWithDraft(latest.routes, latest.activeId, name, latest.plan);
+      if (!savePathBook(robotIdRef.current, { activeId: latest.activeId, routes: nextRoutes })) {
+        notifyRef.current?.('Could not save your route changes before leaving. Browser storage is blocked or full.');
+      }
+    };
+  }, []);
+
+  function persistBook(nextRoutes: NamedPathRoute[], nextActiveId: string): boolean {
+    const ok = savePathBook(robot.id, { activeId: nextActiveId, routes: nextRoutes });
+    setStorageError(ok ? null : ROUTE_STORAGE_ERROR);
+    return ok;
+  }
+
+  function commit(updater: (prev: PathPlan) => PathPlan) {
+    if (dryRun.bar) dryRun.close();
+    setPlacingMark(null);
+    setPlan(updater);
+  }
+
+  function saveRoute() {
+    const cleanName = routeName.trim().slice(0, ROUTE_NAME_MAX);
+    if (!cleanName) {
+      onNotify?.('Enter a route name before you save.');
+      return;
+    }
+    if (!dirty) return;
+    const nextRoutes = routeWithDraft(routes, activeId, cleanName, plan);
+    if (!persistBook(nextRoutes, activeId)) {
+      onNotify?.('Could not save this route. Browser storage is blocked or full.');
+      return;
+    }
+    setRoutes(nextRoutes);
+    setRouteName(cleanName);
+    setConfirmDelete(false);
+    onNotify?.(`Saved route “${cleanName}”.`);
+  }
+
+  function switchRoute(id: string) {
+    if (id === activeId) return;
+    const target = routes.find((route) => route.id === id);
+    if (!target) return;
+    if (dirty) {
+      const savedName = cleanRouteName(routeName, activeRoute.name);
+      const nextRoutes = routeWithDraft(routes, activeId, savedName, plan);
+      if (!persistBook(nextRoutes, target.id)) {
+        onNotify?.(`Could not save “${savedName}” before switching. Browser storage is blocked or full.`);
+        return;
+      }
+      if (dryRun.bar) dryRun.close();
+      setRoutes(nextRoutes);
+      setActiveId(target.id);
+      setPlan(target.plan);
+      setRouteName(target.name);
+      setConfirmDelete(false);
+      onNotify?.(`Saved “${savedName}” and switched to “${target.name}”.`);
+      return;
+    }
+    if (!persistBook(routes, target.id)) {
+      onNotify?.(`Could not switch to “${target.name}”. Browser storage is blocked or full.`);
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setActiveId(target.id);
+    setPlan(target.plan);
+    setRouteName(target.name);
+    setConfirmDelete(false);
+  }
+
+  function newRoute() {
+    if (routes.length >= MAX_NAMED_ROUTES) {
+      onNotify?.(`This robot has the most routes (${MAX_NAMED_ROUTES}).`);
+      return;
+    }
+    const savedDraft = dirty ? cleanRouteName(routeName, activeRoute.name) : null;
+    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan) : routes;
+    const name = nextRouteName(baseRoutes);
+    const fresh: NamedPathRoute = { id: newId(), name, plan: defaultPathPlan() };
+    const nextRoutes = [...baseRoutes, fresh];
+    if (!persistBook(nextRoutes, fresh.id)) {
+      onNotify?.(
+        savedDraft
+          ? `Could not save “${savedDraft}” before starting a new route. Browser storage is blocked or full.`
+          : 'Could not start a new route. Browser storage is blocked or full.',
+      );
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setRoutes(nextRoutes);
+    setActiveId(fresh.id);
+    setPlan(fresh.plan);
+    setRouteName(fresh.name);
+    setConfirmDelete(false);
+    onNotify?.(
+      savedDraft
+        ? `Saved “${savedDraft}” and started “${name}”.`
+        : `Started “${name}”. Add waypoints, then press Save route.`,
+    );
+  }
+
+  function duplicateRoute() {
+    if (routes.length >= MAX_NAMED_ROUTES) {
+      onNotify?.(`This robot has the most routes (${MAX_NAMED_ROUTES}).`);
+      return;
+    }
+    const savedDraft = dirty ? cleanRouteName(routeName, activeRoute.name) : null;
+    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan) : routes;
+    const name = nextDuplicateRouteName(baseRoutes, savedDraft ?? activeRoute.name);
+    const copy: NamedPathRoute = { id: newId(), name, plan: copyPathPlan(plan, () => newId()) };
+    const nextRoutes = [...baseRoutes, copy];
+    if (!persistBook(nextRoutes, copy.id)) {
+      onNotify?.(
+        savedDraft
+          ? `Could not save “${savedDraft}” before duplicating it. Browser storage is blocked or full.`
+          : `Could not duplicate “${activeDisplayName}”. Browser storage is blocked or full.`,
+      );
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setRoutes(nextRoutes);
+    setActiveId(copy.id);
+    setPlan(copy.plan);
+    setRouteName(copy.name);
+    setConfirmDelete(false);
+    onNotify?.(
+      savedDraft
+        ? `Saved “${savedDraft}” and duplicated it as “${name}”.`
+        : `Duplicated “${activeDisplayName}” as “${name}”.`,
+    );
+  }
+
+  function deleteActiveRoute() {
+    if (routes.length <= 1) {
+      setConfirmDelete(false);
+      return;
+    }
+    const index = routes.findIndex((route) => route.id === activeId);
+    const deletedName = activeDisplayName;
+    const remaining = routes.filter((route) => route.id !== activeId);
+    const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
+    if (!next) {
+      setConfirmDelete(false);
+      return;
+    }
+    if (!persistBook(remaining, next.id)) {
+      onNotify?.(`Could not delete “${deletedName}”. Browser storage is blocked or full.`);
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setRoutes(remaining);
+    setActiveId(next.id);
+    setPlan(next.plan);
+    setRouteName(next.name);
+    setConfirmDelete(false);
+    onNotify?.(`Deleted “${deletedName}”. Active route is “${next.name}”.`);
+  }
+
+  function pointerPoint(clientX: number, clientY: number): { x: number; y: number } {
+    const svg = svgRef.current;
+    if (!svg) return { x: FIELD_IN / 2, y: FIELD_IN / 2 };
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: FIELD_IN / 2, y: FIELD_IN / 2 };
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const out = pt.matrixTransform(ctm.inverse());
+    return { x: out.x, y: out.y };
+  }
+
+  function applyTurnHeading(prev: PathPlan, idx: number, dir: number, fixedRadius?: number): PathPlan {
+    const base = prev.waypoints[idx];
+    if (!base) return prev;
+    if (idx < prev.waypoints.length - 1) {
+      const next = prev.waypoints[idx + 1];
+      const radius = fixedRadius ?? Math.max(1, Math.hypot(next.x - base.x, next.y - base.y));
+      const rad = (dir * Math.PI) / 180;
+      const x = clampCoord(base.x + Math.sin(rad) * radius);
+      const y = clampCoord(base.y - Math.cos(rad) * radius);
+      return { ...prev, waypoints: prev.waypoints.map((w, i) => (i === idx + 1 ? { ...w, x, y } : w)) };
+    }
+    return { ...prev, finalHeading: normHeading(dir) };
+  }
+
+  function turnPlanTo(
+    prev: PathPlan,
+    waypointId: string,
+    target: { x: number; y: number },
+    fixedRadius?: number,
+  ): PathPlan {
+    const idx = prev.waypoints.findIndex((w) => w.id === waypointId);
+    if (idx < 0) return prev;
+    const dir = normHeading(Math.round(headingTo(prev.waypoints[idx], target)));
+    return applyTurnHeading(prev, idx, dir, fixedRadius);
+  }
+
+  function startDrag(e: ReactPointerEvent<SVGElement>, target: DragTarget) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (placingMark) {
+      placeMarkAt(placingMark, pointerPoint(e.clientX, e.clientY));
+      return;
+    }
+    setPlacingMark(null);
+    if (target.kind === 'turn') {
+      const idx = plan.waypoints.findIndex((w) => w.id === target.id);
+      const next = idx >= 0 ? plan.waypoints[idx + 1] : undefined;
+      const base = plan.waypoints[idx];
+      const radius = next && base ? Math.max(1, Math.hypot(next.x - base.x, next.y - base.y)) : undefined;
+      dragRef.current = { ...target, radius };
+    } else {
+      dragRef.current = target;
+    }
+    svgRef.current?.setPointerCapture(e.pointerId);
+  }
+
+  function onPointerMove(e: ReactPointerEvent<SVGSVGElement>) {
+    const target = dragRef.current;
+    if (!target) return;
+    const p = pointerPoint(e.clientX, e.clientY);
+    // Keep the dry-run bar in place until the drag ends. Removing it mid-drag would shift
+    // the field under the pointer and move the drop point.
+    if (target.kind === 'start') {
+      const x = clampCoord(p.x);
+      const y = clampCoord(p.y);
+      setPlan((prev) => ({ ...prev, start: { ...prev.start, x, y } }));
+    } else if (target.kind === 'waypoint') {
+      const x = clampCoord(p.x);
+      const y = clampCoord(p.y);
+      setPlan((prev) => ({ ...prev, waypoints: prev.waypoints.map((w) => (w.id === target.id ? { ...w, x, y } : w)) }));
+    } else if (target.kind === 'start-heading') {
+      setPlan((prev) => ({
+        ...prev,
+        start: { ...prev.start, heading: normHeading(Math.round(headingTo(prev.start, p))) },
+      }));
+    } else if (target.kind === 'mark') {
+      setPlan((prev) => ({
+        ...prev,
+        marks: prev.marks.map((m) => (m.id === target.id ? clampMark({ ...m, x: p.x, y: p.y }) : m)),
+      }));
+    } else if (target.kind === 'mark-resize') {
+      setPlan((prev) => ({
+        ...prev,
+        marks: prev.marks.map((m) => (m.id === target.id ? resizeFieldMark(m, p) : m)),
+      }));
+    } else {
+      setPlan((prev) => turnPlanTo(prev, target.id, p, target.radius));
+    }
+  }
+
+  function endDrag(e: ReactPointerEvent<SVGSVGElement>) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    if (svgRef.current?.hasPointerCapture(e.pointerId)) svgRef.current.releasePointerCapture(e.pointerId);
+    if (dryRun.bar) dryRun.close();
+  }
+
+  function addWaypointAt(p: { x: number; y: number }) {
+    if (!canAdd) {
+      onNotify?.(`This route has the most waypoints (${MAX_WAYPOINTS}).`);
+      return;
+    }
+    const x = clampCoord(p.x);
+    const y = clampCoord(p.y);
+    if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 4)) {
+      onNotify?.('A waypoint is here already. Drag it to move it.');
+      return;
+    }
+    commit((prev) =>
+      prev.waypoints.length >= MAX_WAYPOINTS ? prev : { ...prev, waypoints: [...prev.waypoints, { id: newId(), x, y }] },
+    );
+  }
+
+  function onFieldPointerDown(e: ReactPointerEvent<SVGRectElement>) {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const p = pointerPoint(e.clientX, e.clientY);
+    if (placingMark) {
+      placeMarkAt(placingMark, p);
+      return;
+    }
+    addWaypointAt(p);
+  }
+
+  function addWaypoint() {
+    if (!canAdd) return;
+    const last = points[points.length - 1] ?? plan.start;
+    const prev = points.length >= 2 ? points[points.length - 2] : null;
+    const heading = prev ? headingTo(prev, last) : plan.start.heading;
+    let spot: { x: number; y: number } | null = null;
+    for (const dist of [24, 36, 48, 18, 12]) {
+      const p = along(last, heading, dist);
+      const x = clampCoord(p.x);
+      const y = clampCoord(p.y);
+      if (Math.hypot(x - last.x, y - last.y) < 8) continue;
+      if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 8)) continue;
+      spot = { x, y };
+      break;
+    }
+    if (!spot) {
+      for (const [dx, dy] of [[24, 0], [-24, 0], [0, 24], [0, -24]]) {
+        const x = clampCoord(last.x + dx);
+        const y = clampCoord(last.y + dy);
+        if (plan.waypoints.some((w) => Math.hypot(w.x - x, w.y - y) < 8)) continue;
+        spot = { x, y };
+        break;
+      }
+    }
+    if (!spot) {
+      onNotify?.('No free space for another waypoint. Drag a waypoint first.');
+      return;
+    }
+    const add = spot;
+    commit((prevPlan) =>
+      prevPlan.waypoints.length >= MAX_WAYPOINTS
+        ? prevPlan
+        : { ...prevPlan, waypoints: [...prevPlan.waypoints, { id: newId(), x: add.x, y: add.y }] },
+    );
+  }
+
+  function removeWaypoint(id: string) {
+    commit((prev) => {
+      const waypoints = prev.waypoints.filter((w) => w.id !== id);
+      return { ...prev, waypoints, finalHeading: waypoints.length === 0 ? null : prev.finalHeading };
+    });
+  }
+
+  function addFinalTurn() {
+    if (plan.waypoints.length === 0 || analysis.driveCount === 0) return;
+    const last = plan.waypoints[plan.waypoints.length - 1];
+    const prevPoint = plan.waypoints.length >= 2 ? plan.waypoints[plan.waypoints.length - 2] : plan.start;
+    const arrival = headingTo(prevPoint, last);
+    commit((prev) => ({ ...prev, finalHeading: normHeading(Math.round(arrival + 90)) }));
+  }
+
+  function removeFinalTurn() {
+    commit((prev) => ({ ...prev, finalHeading: null }));
+  }
+
+  function resetPlan() {
+    commit((prev) => resetRoutePlan(prev));
+  }
+
+  function toggleMarkPlacement(kind: FieldMarkKind) {
+    if (!canAddMark) {
+      onNotify?.(`This field has the most marks (${MAX_MARKS}).`);
+      return;
+    }
+    if (dryRun.bar) dryRun.close();
+    setPlacingMark((prev) => (prev === kind ? null : kind));
+  }
+
+  function placeMarkAt(kind: FieldMarkKind, point: { x: number; y: number }) {
+    if (plan.marks.length >= MAX_MARKS) {
+      onNotify?.(`This field has the most marks (${MAX_MARKS}).`);
+      setPlacingMark(null);
+      return;
+    }
+    const mark = markAtPoint(kind, newId(), point);
+    pendingMarkFocusRef.current = mark.id;
+    commit((prev) => (prev.marks.length >= MAX_MARKS ? prev : { ...prev, marks: [...prev.marks, mark] }));
+  }
+
+  function removeMark(id: string) {
+    commit((prev) => ({ ...prev, marks: prev.marks.filter((m) => m.id !== id) }));
+  }
+
+  function onMarkKey(e: ReactKeyboardEvent<SVGElement>, id: string) {
+    if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      removeMark(id);
+      return;
+    }
+    const step = e.shiftKey ? 6 : 2;
+    const delta: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    };
+    const d = delta[e.key];
+    if (!d) return;
+    e.preventDefault();
+    commit((prev) => ({
+      ...prev,
+      marks: prev.marks.map((m) => (m.id === id ? clampMark({ ...m, x: m.x + d[0], y: m.y + d[1] }) : m)),
+    }));
+  }
+
+  function onMarkResizeKey(e: ReactKeyboardEvent<SVGGElement>, id: string) {
+    const grow = e.key === '+' || e.key === '=';
+    const shrink = e.key === '-' || e.key === '_';
+    if (!grow && !shrink) return;
+    e.preventDefault();
+    const delta = (e.shiftKey ? 12 : 3) * (grow ? 1 : -1);
+    commit((prev) => ({
+      ...prev,
+      marks: prev.marks.map((m) =>
+        m.id === id
+          ? resizeFieldMark(m, {
+              x: m.x + (m.w + delta) / 2 + MARK_HANDLE_OFFSET,
+              y: m.y + (m.h + delta) / 2 + MARK_HANDLE_OFFSET,
+            })
+          : m,
+      ),
+    }));
+  }
+
+  function runDryRun() {
+    setPlacingMark(null);
+    if (hits.length > 0) {
+      onNotify?.(hitWarning(hits, 'before the dry run'));
+      return;
+    }
+    const platform = robotPlatform(robot);
+    const hardware = resolveHardware(robot.hardware, platform);
+    const frames = buildRouteTimeline(plan, { hardware: robot.hardware, platform });
+    if (frames.length === 0) return;
+    dryRun.start(frames, `${hardwareNote(hardware, platform)} · route in inches · field view`);
+  }
+
+  function nudgeTurn(waypointId: string, delta: number) {
+    commit((prev) => {
+      const idx = prev.waypoints.findIndex((w) => w.id === waypointId);
+      if (idx < 0) return prev;
+      const wp = prev.waypoints[idx];
+      let current: number;
+      if (idx < prev.waypoints.length - 1) current = headingTo(wp, prev.waypoints[idx + 1]);
+      else if (prev.finalHeading !== null) current = prev.finalHeading;
+      else {
+        const prevPoint = idx === 0 ? prev.start : prev.waypoints[idx - 1];
+        current = headingTo(prevPoint, wp);
+      }
+      return applyTurnHeading(prev, idx, normHeading(current + delta));
+    });
+  }
+
+  function onPointKey(e: ReactKeyboardEvent<SVGGElement>, kind: 'start' | 'waypoint', id?: string) {
+    if ((e.key === 'Delete' || e.key === 'Backspace') && kind === 'waypoint' && id) {
+      e.preventDefault();
+      removeWaypoint(id);
+      return;
+    }
+    const step = e.shiftKey ? 6 : 2;
+    const delta: Record<string, [number, number]> = {
+      ArrowLeft: [-step, 0],
+      ArrowRight: [step, 0],
+      ArrowUp: [0, -step],
+      ArrowDown: [0, step],
+    };
+    const d = delta[e.key];
+    if (!d) return;
+    e.preventDefault();
+    if (kind === 'start') {
+      commit((prev) => ({
+        ...prev,
+        start: { ...prev.start, x: clampCoord(prev.start.x + d[0]), y: clampCoord(prev.start.y + d[1]) },
+      }));
+    } else {
+      commit((prev) => ({
+        ...prev,
+        waypoints: prev.waypoints.map((w) =>
+          w.id === id ? { ...w, x: clampCoord(w.x + d[0]), y: clampCoord(w.y + d[1]) } : w,
+        ),
+      }));
+    }
+  }
+
+  function onHeadingKey(e: ReactKeyboardEvent<SVGGElement>, kind: 'start' | 'turn', id?: string) {
+    const step = e.shiftKey ? 15 : 5;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const delta = e.key === 'ArrowRight' ? step : -step;
+    if (kind === 'start') {
+      commit((prev) => ({ ...prev, start: { ...prev.start, heading: normHeading(Math.round(prev.start.heading + delta)) } }));
+    } else if (id) {
+      nudgeTurn(id, delta);
+    }
+  }
+
+  const finalTurnReady = plan.waypoints.length > 0 && analysis.driveCount > 0;
+  const firstLeg = plan.waypoints[0]
+    ? Math.hypot(plan.waypoints[0].x - plan.start.x, plan.waypoints[0].y - plan.start.y)
+    : START_HANDLE_IN * 2;
+  const startLen = clamp(firstLeg * 0.5, MIN_HANDLE_IN, START_HANDLE_IN);
+  const startR = handleHitRadius(startLen, firstLeg);
+  const startTip = along(plan.start, plan.start.heading, startLen);
+  const handleTips = plan.waypoints.map((wp, i) => {
+    const prev = i === 0 ? plan.start : plan.waypoints[i - 1];
+    const last = i === plan.waypoints.length - 1;
+    const next = plan.waypoints[i + 1];
+    const heading = last
+      ? plan.finalHeading !== null
+        ? plan.finalHeading
+        : headingTo(prev, wp)
+      : headingTo(wp, next);
+    const legLen = last ? Math.hypot(wp.x - prev.x, wp.y - prev.y) : Math.hypot(next.x - wp.x, next.y - wp.y);
+    const len = clamp(legLen * 0.5, MIN_HANDLE_IN, TURN_HANDLE_IN);
+    return {
+      heading,
+      tip: along(wp, heading, len),
+      lineStart: along(wp, heading, 4.6),
+      hitR: handleHitRadius(len, legLen),
+      final: last && plan.finalHeading !== null,
+      pending: last && plan.finalHeading === null,
+    };
+  });
+
+  const gridLines = Array.from({ length: FIELD_IN / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
+
+  return (
+    <main className="planner-view">
+      <div className="planner-head">
+        <div>
+          <h1>Path planner</h1>
+          <p>
+            Plan an autonomous route on a top-down field. Keep several named routes for this robot, then switch, duplicate,
+            save, or delete them. Drag the start point, waypoints, and turn arrows. Tap the field to add a waypoint. Choose
+            Obstacle or Game piece, then tap the field where it should go.
+          </p>
+        </div>
+        <div className="planner-actions">
+          <button type="button" className="btn accent" onClick={addWaypoint} disabled={!canAdd}>
+            + Add waypoint
+          </button>
+          <button
+            type="button"
+            className={`btn${placingMark === 'obstacle' ? ' placing' : ''}`}
+            onClick={() => toggleMarkPlacement('obstacle')}
+            disabled={!canAddMark}
+            aria-pressed={placingMark === 'obstacle'}
+            title={
+              !canAddMark
+                ? `This field has the most marks (${MAX_MARKS}).`
+                : placingMark === 'obstacle'
+                  ? 'Cancel placing an obstacle'
+                  : 'Choose a spot on the field for a new obstacle'
+            }
+          >
+            + Obstacle
+          </button>
+          <button
+            type="button"
+            className={`btn${placingMark === 'piece' ? ' placing' : ''}`}
+            onClick={() => toggleMarkPlacement('piece')}
+            disabled={!canAddMark}
+            aria-pressed={placingMark === 'piece'}
+            title={
+              !canAddMark
+                ? `This field has the most marks (${MAX_MARKS}).`
+                : placingMark === 'piece'
+                  ? 'Cancel placing a game piece'
+                  : 'Choose a spot on the field for a new game piece'
+            }
+          >
+            + Game piece
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={resetPlan}
+            title="Reset the start, waypoints, and turns. Field marks stay."
+          >
+            Reset route
+          </button>
+        </div>
+      </div>
+
+      <section className="panel planner-routes-panel" aria-label="Saved routes">
+        <div className="planner-routes-top">
+          <div className="planner-routes-heading">
+            <h2>Routes</h2>
+            <p role="status">
+              {routes.length} route{routes.length === 1 ? '' : 's'} · {dirty ? 'Unsaved changes' : 'Saved'}
+            </p>
+          </div>
+          <label className="field planner-route-name-field">
+            <span className="field-label">Route name</span>
+            <input
+              className="text-input"
+              value={routeName}
+              maxLength={ROUTE_NAME_MAX}
+              placeholder="Route name"
+              onChange={(e) => {
+                setRouteName(e.target.value);
+                if (confirmDelete) setConfirmDelete(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  saveRoute();
+                }
+              }}
+            />
+          </label>
+          <div className="planner-route-actions">
+            <button type="button" className="btn accent" onClick={saveRoute} disabled={!dirty}>
+              {dirty ? 'Save route' : 'Saved'}
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={newRoute}
+              disabled={atRouteLimit}
+              aria-describedby={atRouteLimit ? 'planner-route-limit' : undefined}
+              title={
+                atRouteLimit
+                  ? `This robot has the most routes (${MAX_NAMED_ROUTES}).`
+                  : 'Start a new route for this robot'
+              }
+            >
+              + New route
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={duplicateRoute}
+              disabled={atRouteLimit}
+              aria-describedby={atRouteLimit ? 'planner-route-limit' : undefined}
+              title={
+                atRouteLimit
+                  ? `This robot has the most routes (${MAX_NAMED_ROUTES}).`
+                  : `Copy “${activeDisplayName}” and switch to the copy`
+              }
+            >
+              Duplicate route
+            </button>
+            <button
+              type="button"
+              className="btn danger"
+              onClick={() => {
+                setPlacingMark(null);
+                setConfirmDelete(true);
+              }}
+              disabled={routes.length <= 1 || confirmDelete}
+              title={routes.length <= 1 ? 'Keep at least one route for this robot.' : `Delete “${activeDisplayName}”`}
+            >
+              Delete route
+            </button>
+          </div>
+        </div>
+
+        {atRouteLimit && (
+          <p id="planner-route-limit" className="planner-route-limit" role="status">
+            Route limit reached ({MAX_NAMED_ROUTES} routes). Delete a route to add or duplicate one.
+          </p>
+        )}
+
+        {storageError && (
+          <p className="planner-route-error" role="alert">
+            {storageError}
+          </p>
+        )}
+
+        {confirmDelete && (
+          <div
+            className="planner-route-confirm"
+            role="alert"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                setConfirmDelete(false);
+              }
+            }}
+          >
+            <p>
+              Delete “{activeDisplayName}”?{dirty ? ' Unsaved changes on this route will be lost.' : ''} This cannot be
+              undone.
+            </p>
+            <div className="planner-route-confirm-actions">
+              <button type="button" className="btn danger solid" onClick={deleteActiveRoute}>
+                Yes, delete
+              </button>
+              <button type="button" className="btn" onClick={() => setConfirmDelete(false)} autoFocus>
+                Cancel
+              </button>
+            </div>
+          </div>
+        )}
+
+        <div className="planner-route-list" role="group" aria-label="Robot routes">
+          {routes.map((route) => {
+            const isActive = route.id === activeId;
+            const routePlan = isActive ? plan : route.plan;
+            const routeAnalysis = isActive ? analysis : analyzeRoute(routePlan);
+            return (
+              <button
+                key={route.id}
+                type="button"
+                className={`planner-route-tab${isActive ? ' active' : ''}`}
+                aria-pressed={isActive}
+                onClick={() => switchRoute(route.id)}
+                title={isActive ? `Active route: ${activeDisplayName}` : `Switch to ${route.name}`}
+              >
+                <span className="planner-route-tab-name">{isActive ? activeDisplayName : route.name}</span>
+                <span className="planner-route-tab-meta">
+                  {routePlan.waypoints.length} waypoint{routePlan.waypoints.length === 1 ? '' : 's'} ·{' '}
+                  {formatNum(routeAnalysis.totalInches)} in
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      <div className="planner-layout">
+        <section className="panel planner-field-panel" aria-label="Field view">
+          <div className="planner-field-head">
+            <span className="planner-field-title">
+              Field <span className="muted">· 12 ft × 12 ft · start at bottom</span>
+            </span>
+            <button
+              type="button"
+              className="btn accent"
+              onClick={runDryRun}
+              disabled={!canDryRun}
+              title={hits.length > 0 ? 'Move the route or marked objects to clear the warning first.' : undefined}
+            >
+              Dry run route
+            </button>
+          </div>
+
+          {placingCopy && (
+            <div className="planner-place-hint">
+              <p role="status">
+                Tap the field where the new {placingCopy.noun} should go. Press Escape or choose {placingCopy.button} again
+                to cancel.
+              </p>
+              <button
+                type="button"
+                className="planner-mini-btn"
+                onClick={() => placeMarkAt(placingCopy.kind, { x: FIELD_IN / 2, y: FIELD_IN / 2 })}
+              >
+                Place at center
+              </button>
+            </div>
+          )}
+
+          {dryRun.bar && (
+            <DryRunBar
+              label={dryRun.bar.label}
+              index={dryRun.bar.index}
+              steps={dryRun.bar.steps}
+              playing={dryRun.bar.playing}
+              atEnd={dryRun.bar.atEnd}
+              onTogglePlay={dryRun.togglePlay}
+              onRestart={dryRun.restart}
+              onClose={dryRun.close}
+              note={dryRun.bar.note ?? 'route in inches · field view'}
+            />
+          )}
+
+          <div className="planner-canvas">
+            <svg
+              ref={svgRef}
+              className={`planner-svg${placingMark ? ' placing' : ''}`}
+              viewBox={`${-FIELD_PAD} ${-FIELD_PAD} ${FIELD_VIEW} ${FIELD_VIEW}`}
+              aria-label={
+                placingCopy
+                  ? `Placing a ${placingCopy.noun}. Tap the field at the spot for the new ${placingCopy.noun}.`
+                  : 'Top-down field. Drag the start point, waypoints, turn arrows, obstacles, and game pieces. Tap empty field to add a waypoint.'
+              }
+              onPointerMove={onPointerMove}
+              onPointerUp={endDrag}
+              onPointerCancel={endDrag}
+            >
+              <rect
+                className="planner-bg"
+                x={0}
+                y={0}
+                width={FIELD_IN}
+                height={FIELD_IN}
+                rx={2}
+                onPointerDown={onFieldPointerDown}
+              />
+              <g pointerEvents="none" aria-hidden="true">
+                {gridLines.map((v) => (
+                  <line key={`v${v}`} className="planner-grid-line" x1={v} y1={0} x2={v} y2={FIELD_IN} />
+                ))}
+                {gridLines.map((v) => (
+                  <line key={`h${v}`} className="planner-grid-line" x1={0} y1={v} x2={FIELD_IN} y2={v} />
+                ))}
+                <line className="planner-grid-center" x1={FIELD_IN / 2} y1={0} x2={FIELD_IN / 2} y2={FIELD_IN} />
+                <line className="planner-grid-center" x1={0} y1={FIELD_IN / 2} x2={FIELD_IN} y2={FIELD_IN / 2} />
+                <rect className="planner-border" x={0} y={0} width={FIELD_IN} height={FIELD_IN} rx={2} />
+                <text className="planner-field-scale" x={0} y={FIELD_IN + 8}>
+                  12 ft × 12 ft field · 1 square = 12 in.
+                </text>
+              </g>
+
+              <polyline
+                className={`planner-path${hits.length > 0 ? ' hit' : ''}`}
+                points={points.map((p) => `${p.x},${p.y}`).join(' ')}
+                pointerEvents="none"
+              />
+
+              {plan.marks.map((m) => {
+                const label = markLabel(plan.marks, m);
+                const short = markShortLabel(plan.marks, m);
+                const hit = hitMarkIds.has(m.id);
+                const obstacle = m.kind === 'obstacle';
+                const cornerX = m.x + m.w / 2;
+                const cornerY = m.y + m.h / 2;
+                const handleX = cornerX + MARK_HANDLE_OFFSET;
+                const handleY = cornerY + MARK_HANDLE_OFFSET;
+                const sizeText = `${formatNum(m.w)} × ${formatNum(m.h)} in`;
+                const aria = `${label} at x ${Math.round(m.x)}, y ${Math.round(m.y)} inches, ${sizeText}. Drag or use arrow keys to move. Delete removes it.`;
+                return (
+                  <g key={m.id} className={`planner-mark-group ${m.kind}${hit ? ' hit' : ''}`}>
+                    {obstacle ? (
+                      <rect
+                        className="planner-mark-shape obstacle"
+                        data-mark-id={m.id}
+                        x={m.x - m.w / 2}
+                        y={m.y - m.h / 2}
+                        width={m.w}
+                        height={m.h}
+                        rx={1.8}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={aria}
+                        onPointerDown={(e) => startDrag(e, { kind: 'mark', id: m.id })}
+                        onKeyDown={(e) => onMarkKey(e, m.id)}
+                      >
+                        <title>{`${label}: ${sizeText}`}</title>
+                      </rect>
+                    ) : (
+                      <ellipse
+                        className="planner-mark-shape piece"
+                        data-mark-id={m.id}
+                        cx={m.x}
+                        cy={m.y}
+                        rx={m.w / 2}
+                        ry={m.h / 2}
+                        role="button"
+                        tabIndex={0}
+                        aria-label={aria}
+                        onPointerDown={(e) => startDrag(e, { kind: 'mark', id: m.id })}
+                        onKeyDown={(e) => onMarkKey(e, m.id)}
+                      >
+                        <title>{`${label}: ${sizeText}`}</title>
+                      </ellipse>
+                    )}
+                    <text
+                      className="planner-mark-text"
+                      x={m.x}
+                      y={m.y + 1.4}
+                      textAnchor="middle"
+                      pointerEvents="none"
+                    >
+                      {short}
+                    </text>
+                    <g
+                      className={`planner-mark-resize ${m.kind}`}
+                      role="button"
+                      tabIndex={0}
+                      aria-label={`Resize ${label}. Drag the handle or use the plus and minus keys.`}
+                      onPointerDown={(e) => startDrag(e, { kind: 'mark-resize', id: m.id })}
+                      onKeyDown={(e) => onMarkResizeKey(e, m.id)}
+                    >
+                      <line
+                        className="planner-mark-resize-link"
+                        x1={cornerX}
+                        y1={cornerY}
+                        x2={handleX}
+                        y2={handleY}
+                        pointerEvents="none"
+                      />
+                      <circle
+                        className="planner-mark-resize-hit"
+                        cx={handleX}
+                        cy={handleY}
+                        r={RESIZE_HIT_R}
+                        pointerEvents="all"
+                      />
+                      <rect
+                        className="planner-mark-resize-handle"
+                        x={handleX - 1.7}
+                        y={handleY - 1.7}
+                        width={3.4}
+                        height={3.4}
+                        rx={0.8}
+                        pointerEvents="none"
+                      />
+                    </g>
+                  </g>
+                );
+              })}
+
+              <g
+                className="planner-marker start"
+                role="button"
+                tabIndex={0}
+                aria-label={`Start point at x ${Math.round(plan.start.x)}, y ${Math.round(plan.start.y)} inches, heading ${formatNum(plan.start.heading)} degrees. Drag or use arrow keys to move.`}
+                onKeyDown={(e) => onPointKey(e, 'start')}
+              >
+                <circle
+                  className="planner-hit"
+                  cx={plan.start.x}
+                  cy={plan.start.y}
+                  r={MARKER_HIT_R}
+                  pointerEvents="all"
+                  onPointerDown={(e) => startDrag(e, { kind: 'start' })}
+                />
+                <circle className="planner-marker-body start" cx={plan.start.x} cy={plan.start.y} r={4.6} pointerEvents="none" />
+                <text className="planner-marker-text" x={plan.start.x} y={plan.start.y + 1.8} textAnchor="middle" pointerEvents="none">
+                  S
+                </text>
+              </g>
+
+              {plan.waypoints.map((wp, i) => (
+                <g
+                  key={wp.id}
+                  className="planner-marker waypoint"
+                  role="button"
+                  tabIndex={0}
+                  aria-label={`Waypoint ${i + 1} at x ${Math.round(wp.x)}, y ${Math.round(wp.y)} inches. Drag or use arrow keys to move. Delete removes it.`}
+                  onKeyDown={(e) => onPointKey(e, 'waypoint', wp.id)}
+                >
+                  <circle
+                    className="planner-hit"
+                    cx={wp.x}
+                    cy={wp.y}
+                    r={MARKER_HIT_R}
+                    pointerEvents="all"
+                    onPointerDown={(e) => startDrag(e, { kind: 'waypoint', id: wp.id })}
+                  />
+                  <circle className="planner-marker-body waypoint" cx={wp.x} cy={wp.y} r={4.6} pointerEvents="none" />
+                  <text className="planner-marker-text" x={wp.x} y={wp.y + 1.8} textAnchor="middle" pointerEvents="none">
+                    {i + 1}
+                  </text>
+                </g>
+              ))}
+
+              <g
+                className="planner-handle-group"
+                role="button"
+                tabIndex={0}
+                aria-label="Start heading handle. Drag or use Left and Right arrow keys to turn the first move."
+                onKeyDown={(e) => onHeadingKey(e, 'start')}
+              >
+                <line
+                  className="planner-arrow start"
+                  x1={along(plan.start, plan.start.heading, 4.6).x}
+                  y1={along(plan.start, plan.start.heading, 4.6).y}
+                  x2={startTip.x}
+                  y2={startTip.y}
+                  pointerEvents="none"
+                />
+                <circle
+                  className="planner-hit"
+                  cx={startTip.x}
+                  cy={startTip.y}
+                  r={startR}
+                  pointerEvents="all"
+                  onPointerDown={(e) => startDrag(e, { kind: 'start-heading' })}
+                />
+                <circle className="planner-handle start" cx={startTip.x} cy={startTip.y} r={3.1} pointerEvents="none" />
+              </g>
+
+              {plan.waypoints.map((wp, i) => {
+                const h = handleTips[i];
+                if (!h) return null;
+                const last = i === plan.waypoints.length - 1;
+                return (
+                  <g
+                    key={`handle-${wp.id}`}
+                    className={`planner-handle-group${h.final ? ' final' : ''}${h.pending ? ' pending' : ''}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={
+                      last
+                        ? `Final turn handle at waypoint ${i + 1}. Drag or use Left and Right arrow keys to set the last heading.`
+                        : `Turn handle at waypoint ${i + 1}. Drag or use Left and Right arrow keys to turn the next leg.`
+                    }
+                    onKeyDown={(e) => onHeadingKey(e, 'turn', wp.id)}
+                  >
+                    <line
+                      className="planner-arrow"
+                      x1={h.lineStart.x}
+                      y1={h.lineStart.y}
+                      x2={h.tip.x}
+                      y2={h.tip.y}
+                      pointerEvents="none"
+                    />
+                    <circle
+                      className="planner-hit"
+                      cx={h.tip.x}
+                      cy={h.tip.y}
+                      r={h.hitR}
+                      pointerEvents="all"
+                      onPointerDown={(e) => startDrag(e, { kind: 'turn', id: wp.id })}
+                    />
+                    <circle className="planner-handle" cx={h.tip.x} cy={h.tip.y} r={3.1} pointerEvents="none" />
+                  </g>
+                );
+              })}
+
+              <g pointerEvents="none" aria-hidden="true">
+                {analysis.turnsAt.map((turn, i) => {
+                  const p = points[i];
+                  if (!turn || !p) return null;
+                  const text = `${turn.direction === 'right' ? 'R' : 'L'} ${formatNum(turn.degrees)}°`;
+                  const w = text.length * 2.5 + 5;
+                  const bx = clamp(p.x + 7, 2, FIELD_IN - w - 2);
+                  const by = clamp(p.y - 13, 2, FIELD_IN - 10);
+                  return (
+                    <g key={`turn-badge-${i}`} className={`planner-turn-label ${turn.direction}`}>
+                      <rect x={bx} y={by} width={w} height={8} rx={2.5} />
+                      <text x={bx + w / 2} y={by + 5.7} textAnchor="middle">
+                        {text}
+                      </text>
+                    </g>
+                  );
+                })}
+              </g>
+            </svg>
+
+            {dryRun.marker && (
+              <div
+                className="planner-robot"
+                aria-hidden="true"
+                style={{
+                  left: `${((dryRun.marker.x + FIELD_PAD) / FIELD_VIEW) * 100}%`,
+                  top: `${((dryRun.marker.y + FIELD_PAD) / FIELD_VIEW) * 100}%`,
+                  transform: `translate(-50%, -50%) rotate(${dryRun.marker.heading}deg)`,
+                  transitionDuration: `${dryRun.marker.duration}ms`,
+                }}
+              >
+                <span className="planner-robot-arrow" />
+              </div>
+            )}
+          </div>
+
+          {hits.length > 0 && (
+            <p className="planner-hit-warning" role="status">
+              {hitWarning(hits, 'before you run the dry run or save the code')}
+            </p>
+          )}
+
+          <div className="planner-legend" aria-hidden="true">
+            <span className="planner-legend-item">
+              <span className="planner-dot start" /> Start
+            </span>
+            <span className="planner-legend-item">
+              <span className="planner-dot waypoint" /> Waypoint
+            </span>
+            <span className="planner-legend-item">
+              <span className="planner-dot handle" /> Turn handle
+            </span>
+            <span className="planner-legend-item">
+              <span className="planner-dot path" /> Route
+            </span>
+            <span className="planner-legend-item">
+              <span className="planner-dot obstacle" /> Obstacle
+            </span>
+            <span className="planner-legend-item">
+              <span className="planner-dot piece" /> Game piece
+            </span>
+          </div>
+          <p className="canvas-foot">
+            Drag the start point and its blue arrow to set where the robot starts and which way it faces. Drag a waypoint or
+            its arrow to change the next leg and turn. Choose an obstacle or game piece, tap the field to place it, then drag
+            it to move it. Drag its handle to resize it. Arrow keys make small moves; hold Shift for 6 in. or 15°. Delete
+            removes a focused waypoint or mark.
+          </p>
+        </section>
+
+        <div className="planner-side">
+          <section className="panel planner-route-panel" aria-label="Route">
+            <div className="planner-panel-head">
+              <h2>Route</h2>
+              <p>{routeSummary}</p>
+            </div>
+
+            {analysis.steps.length > 0 ? (
+              <ol className="planner-steps">
+                {analysis.steps.map((step, i) => (
+                  <li key={i} className={`planner-step ${step.kind}`}>
+                    <span className="planner-step-num">{i + 1}</span>
+                    <span>{step.label}</span>
+                  </li>
+                ))}
+              </ol>
+            ) : (
+              <p className="planner-empty">No drive steps yet. Add a waypoint to make a route.</p>
+            )}
+
+            {plan.waypoints.length > 0 && (
+              <div className="planner-points-wrap">
+                <h3>Waypoints and turns</h3>
+                <ul className="planner-points">
+                  {plan.waypoints.map((wp, i) => (
+                    <li key={wp.id} className="planner-point-row">
+                      <span>
+                        <strong>Waypoint {i + 1}</strong> · x {Math.round(wp.x)} in, y {Math.round(wp.y)} in
+                      </span>
+                      <button
+                        type="button"
+                        className="planner-mini-btn"
+                        onClick={() => removeWaypoint(wp.id)}
+                        aria-label={`Remove waypoint ${i + 1}`}
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                  <li className="planner-point-row">
+                    <span>
+                      {plan.finalHeading === null
+                        ? finalTurnReady
+                          ? 'Final turn: none'
+                          : 'Final turn: add a drive leg first'
+                        : finalTurn
+                          ? `Final turn: turn ${finalTurn.direction} ${formatNum(finalTurn.degrees)}°`
+                          : 'Final turn: no turn needed'}
+                    </span>
+                    {plan.finalHeading === null ? (
+                      finalTurnReady ? (
+                        <button type="button" className="planner-mini-btn" onClick={addFinalTurn}>
+                          + Final turn
+                        </button>
+                      ) : null
+                    ) : (
+                      <button type="button" className="planner-mini-btn" onClick={removeFinalTurn}>
+                        Remove
+                      </button>
+                    )}
+                  </li>
+                </ul>
+              </div>
+            )}
+
+            {plan.marks.length > 0 && (
+              <div className="planner-points-wrap">
+                <h3>Field marks</h3>
+                <ul className="planner-points">
+                  {plan.marks.map((m) => {
+                    const label = markLabel(plan.marks, m);
+                    const hit = hitMarkIds.has(m.id);
+                    return (
+                      <li key={m.id} className={`planner-point-row${hit ? ' hit' : ''}`}>
+                        <span>
+                          <strong>{label}</strong> · x {Math.round(m.x)} in, y {Math.round(m.y)} in ·{' '}
+                          {formatNum(m.w)} × {formatNum(m.h)} in
+                          {hit && (
+                            <>
+                              {' '}
+                              <span className="planner-hit-tag">Route hits this</span>
+                            </>
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          className="planner-mini-btn"
+                          onClick={() => removeMark(m.id)}
+                          aria-label={`Remove ${label}`}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            )}
+
+            {codeResult.issues.length > 0 && (
+              <ul className="planner-issues" aria-label="Route issues">
+                {codeResult.issues.map((issue, i) => (
+                  <li key={i} className={`planner-issue ${issue.level}`}>
+                    {issue.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="panel planner-code-panel" aria-label="Route code">
+            <div className="planner-panel-head">
+              <h2>VEXcode Python</h2>
+              <p>
+                {codeResult.ok
+                  ? hits.length > 0
+                    ? 'A mark is on the route. Move the route, start point, or mark before you save or dry run.'
+                    : 'Code for this route and this robot. Save it to Programs or copy it to VEXcode.'
+                  : 'Fix the route issues to get the code.'}
+              </p>
+            </div>
+            {codeResult.ok ? (
+              <CodeBlock
+                code={codeResult.code}
+                lang="python"
+                robot={robot}
+                onSave={(code) => {
+                  if (hits.length > 0) {
+                    onNotify?.(hitWarning(hits, 'before you save'));
+                    return false;
+                  }
+                  return onSaveProgram(code, codeResult.request);
+                }}
+              />
+            ) : (
+              <div className="planner-code-blocked">
+                <p>{firstError || 'The code will show here when the route is ready.'}</p>
+                <button type="button" className="btn" onClick={onOpenBuilder}>
+                  Open Builder
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </main>
+  );
+}

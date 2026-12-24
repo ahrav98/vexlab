@@ -8,6 +8,7 @@ import { RobotsView } from './components/RobotsView';
 import { AiView } from './components/AiView';
 import { PhotoScan } from './components/PhotoScan';
 import { ProgramsView } from './components/ProgramsView';
+import { PathPlanner } from './components/PathPlanner';
 import { TopBar } from './components/TopBar';
 import { BuilderWorkspace } from './components/BuilderWorkspace';
 import { ShareDialog } from './components/ShareDialog';
@@ -113,6 +114,16 @@ export default function App() {
         />
 
         {view === 'builder' && <BuilderWorkspace />}
+
+        {view === 'plan' && (
+          <PathPlanner
+            key={robot.id}
+            robot={robot}
+            onSaveProgram={commands.saveProgram}
+            onOpenBuilder={() => openView('builder')}
+            onNotify={showToast}
+          />
+        )}
 
         {view === 'photo' && (
           <PhotoScan
