@@ -4737,3 +4737,20 @@ button.check-btn:hover {
   color: var(--muted);
   text-align: center;
 }
+
+.wiring-sheet-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wiring-sheet-tools .btn {
+  width: 100%;
+}
+
+.wiring-sheet-error {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #ff9d9d;
+}

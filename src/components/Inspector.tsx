@@ -5,6 +5,7 @@ import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
 import { PartArt } from './PartArt';
 import { RobotCheck } from './RobotCheck';
 import { HardwareSettings } from './HardwareSettings';
+import { WiringSheetButton } from './WiringSheetButton';
 
 interface Props {
   robot: Robot;
@@ -108,6 +109,7 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
         </button>
 
         <RobotCheck robot={robot} onSelect={onSelect} />
+        <WiringSheetButton robot={robot} />
       </aside>
     );
   }
@@ -140,6 +142,8 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
       </div>
 
       <RobotCheck robot={robot} onSelect={onSelect} />
+
+      <WiringSheetButton robot={robot} />
 
       <HardwareSettings robot={robot} onHardware={onHardware} />
 
