@@ -31,6 +31,7 @@ import { addAutoVersion } from './versionStore';
 import { addProgramTrash, addRobotTrash, loadTrash, takeProgramFromTrash, takeRobotFromTrash } from './trash';
 import { duplicateProgram, editProgramCode } from './programEdit';
 import { autoSetupDriveRobot } from './guide';
+import { tabWritesAllowed } from './tabSync';
 import { designToPlacedParts } from './design';
 import type { DesignLayout } from './design';
 import { deletePathPlan, loadPathBooksForBackup, pathFieldForRobot, savePathBook } from './pathStore';
@@ -566,6 +567,9 @@ export function useRobotCommands({
       const hash = window.location.hash;
       if (!hash.startsWith('#share=')) return;
       const shared = parseShareHash(hash);
+      // A read-only tab reloads as the editor first (see useTabSync). Keep the share link in
+      // the URL so the reloaded page opens the copy on the latest saved data.
+      if (shared && !tabWritesAllowed()) return;
       if (window.history && window.history.replaceState) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }

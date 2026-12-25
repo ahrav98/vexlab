@@ -12,6 +12,7 @@ import {
   setTabWritesAllowed,
   takeOverTabLock,
 } from './tabSync';
+import { parseShareHash } from './backup';
 
 /** State and actions from the two-tab lock. Gate saving on isOwner. */
 export interface TabGuard {
@@ -52,6 +53,15 @@ function tabIdForDocument(): string {
   return makeTabId();
 }
 
+/** True when the address holds a share link the app can open. */
+function hasValidShareHash(): boolean {
+  try {
+    return parseShareHash(window.location.hash) !== null;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Keep two open tabs from overwriting each other. The first tab owns the save lock.
  * Another tab stays read-only until the user selects "Use this tab", which takes the lock and reloads.
@@ -66,6 +76,23 @@ export function useTabGuard(): TabGuard {
   const ownerRef = useRef(false);
   /** True while taking over, so the reload does not release the lock just taken. */
   const keepLockRef = useRef(false);
+
+  /** Take the editor lock and reload, so the page reads the latest saved data. */
+  const reloadAsEditor = useCallback((storage: Storage | null) => {
+    let nextId = '';
+    try {
+      nextId = makeTabId();
+      window.sessionStorage.setItem(TAB_HANDOFF_KEY, nextId);
+    } catch {
+      nextId = '';
+    }
+    if (nextId && storage) {
+      keepLockRef.current = true;
+      takeOverTabLock(storage, nextId, Date.now());
+    }
+    // Reload loads the latest saved data. Do not switch owner state here: that could save stale data first.
+    window.location.reload();
+  }, []);
 
   useEffect(() => {
     const storage = browserStorage();
@@ -85,7 +112,20 @@ export function useTabGuard(): TabGuard {
     };
 
     const claim = claimTabLock(storage, tabId, Date.now());
+    if (!claim.acquired && hasValidShareHash()) {
+      // A tab that opens a share link while another tab is the editor reloads as the editor.
+      // That loads the latest saved data first, then the share handler adds the copy and saves it.
+      setOwnerState(false, OTHER_TAB_BANNER);
+      reloadAsEditor(storage);
+      return;
+    }
     setOwnerState(claim.acquired, claim.acquired ? null : OTHER_TAB_BANNER);
+
+    // A share link pasted into a read-only tab reloads it as the editor too.
+    const onHashChange = () => {
+      if (ownerRef.current || !hasValidShareHash()) return;
+      reloadAsEditor(storage);
+    };
 
     const timer = window.setInterval(() => {
       if (!ownerRef.current) return;
@@ -103,35 +143,24 @@ export function useTabGuard(): TabGuard {
     };
 
     window.addEventListener('storage', onStorage);
+    window.addEventListener('hashchange', onHashChange);
     window.addEventListener('pagehide', onLeave);
     window.addEventListener('beforeunload', onLeave);
 
     return () => {
       window.clearInterval(timer);
       window.removeEventListener('storage', onStorage);
+      window.removeEventListener('hashchange', onHashChange);
       window.removeEventListener('pagehide', onLeave);
       window.removeEventListener('beforeunload', onLeave);
       setTabWritesAllowed(true);
       if (ownerRef.current && !keepLockRef.current) releaseTabLock(storage, tabId);
     };
-  }, []);
+  }, [reloadAsEditor]);
 
   const takeOver = useCallback(() => {
-    const storage = browserStorage();
-    let nextId = '';
-    try {
-      nextId = makeTabId();
-      window.sessionStorage.setItem(TAB_HANDOFF_KEY, nextId);
-    } catch {
-      nextId = '';
-    }
-    if (nextId && storage) {
-      keepLockRef.current = true;
-      takeOverTabLock(storage, nextId, Date.now());
-    }
-    // Reload loads the latest saved data. Do not switch owner state here: that could save stale data first.
-    window.location.reload();
-  }, []);
+    reloadAsEditor(browserStorage());
+  }, [reloadAsEditor]);
 
   return { isOwner, banner, canTakeOver: !isOwner && banner !== null, takeOver };
 }

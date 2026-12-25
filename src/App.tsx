@@ -386,6 +386,8 @@ export default function App() {
         />
       )}
 
+      {/* The guide stays out of views its steps do not use, so it never covers their actions. */}
+      {(view === 'builder' || view === 'ai' || view === 'programs') && (
       <FirstRobotGuide
         robot={robot}
         open={guideOpen}
@@ -416,6 +418,7 @@ export default function App() {
         }}
         onClose={closeGuide}
       />
+      )}
 
       {toast && (
         <div className="toast" role="status">
