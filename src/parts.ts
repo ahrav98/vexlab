@@ -1,4 +1,4 @@
-import type { Category, Part, PlacedPart, Robot, Rotation } from './types';
+import type { Category, Part, PlacedPart, Robot, Rotation, ThreeWirePort } from './types';
 
 /** The build grid size in cells. */
 export const COLS = 16;
@@ -15,10 +15,31 @@ export function maxPorts(part: Part): number {
   return part.kit.includes('V5') ? V5_PORT_COUNT : PORT_COUNT;
 }
 
-export const CATEGORIES: Category[] = ['control', 'motor', 'sensor', 'power', 'motion', 'structure'];
+/** V5 Brain 3-wire ports, in order. */
+export const V5_THREE_WIRE_PORTS: ThreeWirePort[] = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
+
+/** A valid V5 3-wire port letter from text, or null. Upper and lower case are accepted. */
+export function threeWirePortLetter(value: unknown): ThreeWirePort | null {
+  if (typeof value !== 'string') return null;
+  const letter = value.trim().toLowerCase();
+  return (V5_THREE_WIRE_PORTS as string[]).includes(letter) ? (letter as ThreeWirePort) : null;
+}
+
+/** V5 3-wire port for a Bumper Switch. Unset ports use port A, like older robots. */
+export function bumperWirePort(placed: Pick<PlacedPart, 'threeWirePort'>): ThreeWirePort {
+  return threeWirePortLetter(placed.threeWirePort) ?? 'a';
+}
+
+/** Short label for a 3-wire port: "Port A". */
+export function threeWirePortLabel(port: ThreeWirePort): string {
+  return `Port ${port.toUpperCase()}`;
+}
+
+export const CATEGORIES: Category[] = ['control', 'controller', 'motor', 'sensor', 'power', 'motion', 'structure'];
 
 export const CATEGORY_META: Record<Category, { label: string; color: string }> = {
   control: { label: 'Brain', color: '#1E6BFF' },
+  controller: { label: 'Controllers', color: '#3B82F6' },
   motor: { label: 'Motors', color: '#2F7DFF' },
   sensor: { label: 'Sensors', color: '#46C2FF' },
   power: { label: 'Power', color: '#6AA8FF' },
@@ -30,6 +51,12 @@ export const PARTS: Part[] = [
   // Brain
   { id: 'v5-brain', name: 'V5 Robot Brain', category: 'control', w: 4, h: 3, port: false, kit: 'V5', note: 'The controller for your robot.' },
   { id: 'iq-brain', name: 'IQ Robot Brain', category: 'control', w: 4, h: 3, port: false, kit: 'IQ 2nd gen', note: 'The controller for your robot. It has a built-in battery.' },
+
+  // Controllers, radio, and port expander
+  { id: 'v5-controller', name: 'V5 Controller', category: 'controller', w: 3, h: 2, port: false, kit: 'V5', note: 'Hand controller with two joysticks and 12 buttons. Pairs with the V5 Robot Radio.' },
+  { id: 'iq-controller', name: 'IQ Controller (2nd gen)', category: 'controller', w: 2, h: 2, port: false, kit: 'IQ 2nd gen', note: 'Hand controller with two joysticks and 10 buttons. Links to the IQ Brain by Bluetooth.' },
+  { id: 'v5-radio', name: 'V5 Robot Radio', category: 'controller', w: 1, h: 1, port: false, kit: 'V5', note: 'Lets the V5 Brain link to the V5 Controller and other radios.' },
+  { id: 'v5-3wire-expander', name: '3-Wire Expander', category: 'controller', w: 3, h: 2, port: true, kit: 'V5', note: 'Plugs into one V5 smart port and adds eight 3-wire ports (A to H).' },
 
   // Motors
   { id: 'v5-motor', name: 'V5 Smart Motor', category: 'motor', w: 2, h: 2, port: true, kit: 'V5', note: 'Drives wheels, arms, and lifts. 11W.' },
@@ -48,6 +75,10 @@ export const PARTS: Part[] = [
   { id: 'v5-vision', name: 'V5 Vision Sensor', category: 'sensor', w: 1, h: 1, port: true, kit: 'V5', note: 'Detects colors and simple objects with a camera.' },
   { id: 'iq-touch', name: 'IQ Touch LED', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'A light and touch button you can program.' },
   { id: 'bumper', name: 'Bumper Switch', category: 'sensor', w: 2, h: 1, port: false, kit: 'V5 / IQ', note: 'Detects a press or touch. Plugs into a V5 3-wire port.' },
+  { id: 'v5-potentiometer', name: 'V5 Potentiometer', category: 'sensor', w: 1, h: 1, port: false, kit: 'V5', note: '3-wire angle sensor. Measures the position of an arm or lever.' },
+  { id: 'v5-line-tracker', name: 'V5 Line Tracker', category: 'sensor', w: 2, h: 1, port: false, kit: 'V5', note: '3-wire light sensor. Follows a black line on a white surface.' },
+  { id: 'v5-limit-switch', name: 'V5 Limit Switch', category: 'sensor', w: 2, h: 1, port: false, kit: 'V5', note: '3-wire switch with a metal arm. Detects when a mechanism reaches a limit.' },
+  { id: 'iq-bumper', name: 'IQ Bumper Switch', category: 'sensor', w: 1, h: 1, port: true, kit: 'IQ 2nd gen', note: 'Smart-port bumper for the IQ Brain. Detects a press or touch. Uses VEX IQ code.' },
 
   // Power
   { id: 'v5-battery', name: 'V5 Robot Battery', category: 'power', w: 3, h: 2, port: false, kit: 'V5', note: 'Power for the brain and motors.' },
@@ -58,8 +89,12 @@ export const PARTS: Part[] = [
   { id: 'mecanum-wheel', name: 'Mecanum Wheel', category: 'motion', w: 2, h: 2, port: false, kit: 'V5 / IQ', note: 'Wheel with angled rollers for strafing.' },
   { id: 'gear', name: 'Gear', category: 'motion', w: 1, h: 1, port: false, kit: 'V5 / IQ', note: 'Changes speed and force.' },
   { id: 'sprocket', name: 'Sprocket', category: 'motion', w: 1, h: 1, port: false, kit: 'V5 / IQ', note: 'Sends power through chain to another sprocket.' },
+  { id: 'v5-axle', name: 'V5 High Strength Axle', category: 'motion', w: 2, h: 2, port: false, kit: 'V5', note: '1/4-inch square axle (high strength shaft) for wheels, gears, and sprockets.' },
+  { id: 'iq-axle', name: 'IQ Motor Shaft (Axle)', category: 'motion', w: 2, h: 1, port: false, kit: 'IQ 2nd gen', note: 'Metal motor shaft (axle) for IQ wheels, gears, and sprockets.' },
+  { id: 'chain', name: 'Chain', category: 'motion', w: 2, h: 2, port: false, kit: 'IQ 2nd gen', note: 'VEX IQ chain links for IQ sprockets. Not for V5 High Strength sprockets.' },
 
   // Structure
+  { id: 'connector-pin', name: 'Connector Pins', category: 'structure', w: 2, h: 1, port: false, kit: 'IQ 2nd gen', note: 'Pins that join VEX IQ beams and parts.' },
   { id: 'beam-16', name: 'Beam (16 holes)', category: 'structure', w: 8, h: 1, port: false, kit: 'V5 / IQ', note: 'Extra-long building beam.' },
   { id: 'beam-8', name: 'Long Beam (8 holes)', category: 'structure', w: 4, h: 1, port: false, kit: 'V5 / IQ', note: 'Long building beam.' },
   { id: 'beam-4', name: 'Short Beam (4 holes)', category: 'structure', w: 2, h: 1, port: false, kit: 'V5 / IQ', note: 'Short building beam.' },

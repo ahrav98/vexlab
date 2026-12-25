@@ -1,9 +1,9 @@
 import { robotPlatform } from './codegen';
 import { MOTOR_CARTRIDGES, resolveHardware, reversedLabel } from './hardware';
-import { CATEGORY_META, PORT_COUNT, V5_PORT_COUNT, getPart, robotCounts } from './parts';
+import { CATEGORY_META, COLS, PARTS, PORT_COUNT, ROWS, V5_PORT_COUNT, dims, getPart, robotCounts, threeWirePortLetter } from './parts';
 import { checkRobot, motorRoleLabel, portNumber, resolveMotorRoles } from './robotCheck';
 import type { MotorAssignment } from './robotCheck';
-import type { MotorRole, Part, PlacedPart, Platform, Robot } from './types';
+import type { MotorRole, Part, PlacedPart, Platform, Robot, Rotation } from './types';
 
 export interface WiringPortRow {
   /** Brain port number, or null when the part has no valid port set. */
@@ -19,6 +19,8 @@ export interface WiringOtherPart {
   label: string;
   partName: string;
   typeLabel: string;
+  /** 3-wire port note for the Bumper Switch, or empty for other parts. */
+  wireLabel: string;
 }
 
 export interface WiringCheck {
@@ -33,11 +35,50 @@ export interface WiringStep {
   items: string[];
 }
 
+/** One row of the build list: all placed parts with the same part id. */
+export interface WiringBuildItem {
+  partId: string;
+  partName: string;
+  kit: string;
+  categoryLabel: string;
+  quantity: number;
+  /** Labels of the placed parts, in grid order. */
+  labels: string[];
+}
+
+/** One placed part as drawn in the printable robot picture. */
+export interface WiringLayoutPart {
+  id: string;
+  partId: string;
+  partName: string;
+  label: string;
+  /** Top-left grid cell. */
+  x: number;
+  y: number;
+  /** Size in grid cells after rotation. */
+  w: number;
+  h: number;
+  rotation: Rotation;
+  color: string;
+  categoryLabel: string;
+  port: number | null;
+  /** Short badge text: L, R, ARM, IN, or —. Empty for non-motors. */
+  role: string;
+  /** Full motor role text for the picture title and legend. */
+  roleLabel: string;
+  /** 3-wire port badge for a V5 Bumper Switch, or empty. */
+  wireLabel: string;
+}
+
 export interface WiringSheet {
   robotName: string;
   platform: Platform;
   platformLabel: string;
   counts: { parts: number; motors: number; sensors: number };
+  /** Counts of placed parts grouped by part id, in library order. */
+  buildList: WiringBuildItem[];
+  /** Placed parts with grid positions, sizes, ports, and roles for the robot picture. */
+  layout: WiringLayoutPart[];
   maxPorts: number;
   drive: {
     wheelSize: number;
@@ -59,9 +100,9 @@ interface SheetEntry {
   index: number;
 }
 
-const TURN_TEST = 'Turn the robot by hand and check that the heading changes.';
-const DISTANCE_TEST = 'Move a hand or an object in front of the sensor and check that the distance changes.';
-const OPTICAL_TEST = 'Change the light or show a colored object and check that the reading changes.';
+const TURN_TEST = 'Turn it by hand; the heading changes.';
+const DISTANCE_TEST = 'Move a hand in front; the distance reading changes.';
+const OPTICAL_TEST = 'Change the light or color; the reading changes.';
 
 const SENSOR_ACTIONS: Record<string, string> = {
   'v5-inertial': TURN_TEST,
@@ -70,12 +111,14 @@ const SENSOR_ACTIONS: Record<string, string> = {
   'iq-distance': DISTANCE_TEST,
   'v5-optical': OPTICAL_TEST,
   'iq-optical': OPTICAL_TEST,
-  'v5-rotation': 'Turn the shaft by hand and check that the position changes.',
-  'v5-gps': 'Move the robot on the field and check that the position changes.',
-  'v5-vision': 'Show a colored object to the camera and check that the sensor sees it.',
-  'iq-touch': 'Press the touch button and check that the value changes.',
-  bumper: 'Press the bumper and check that the switch changes state.',
+  'v5-rotation': 'Turn the shaft; the position changes.',
+  'v5-gps': 'Move the robot; the position changes.',
+  'v5-vision': 'Show a colored object; the camera sees it.',
+  'iq-touch': 'Press it; the value changes.',
+  'iq-bumper': 'Press it; the switch value changes.',
+  bumper: 'Press it; the switch value changes.',
 };
+const SENSOR_FALLBACK_ACTION = 'Change the input; the reading changes in the Devices window.';
 
 const MOTOR_ACTIONS: Record<MotorRole, string> = {
   left: 'run it forward and check that the left wheel rolls the robot forward',
@@ -83,6 +126,15 @@ const MOTOR_ACTIONS: Record<MotorRole, string> = {
   arm: 'run it and check that the arm moves up and down',
   intake: 'run it and check that the intake moves',
   unused: 'skip it; the generated code does not use this motor',
+};
+
+/** Short badge text used in the robot picture. */
+const ROLE_BADGE: Record<MotorRole, string> = {
+  left: 'L',
+  right: 'R',
+  arm: 'ARM',
+  intake: 'IN',
+  unused: '—',
 };
 
 function displayLabel(placed: PlacedPart, part: Part): string {
@@ -173,16 +225,20 @@ function buildSteps(
   if (sensors.length > 0) {
     const sensorItems = sensors.map((entry) => {
       const label = displayLabel(entry.placed, entry.part);
-      let portText = '';
+      const details = [entry.part.name];
       if (entry.part.port) {
         const n = portNumber(entry.placed.port);
-        portText = n ? ` on Port ${n}` : ' (no Brain port set)';
+        details.push(n ? `Port ${n}` : 'no Brain port set');
       } else if (entry.part.id === 'bumper') {
-        portText = v5 ? ' (V5 3-wire port, not set in Builder)' : ' (3-wire input, not in IQ code)';
+        if (v5) {
+          const wire = threeWirePortLetter(entry.placed.threeWirePort);
+          details.push(wire ? `3-wire port ${wire.toUpperCase()}` : '3-wire port A (default)');
+        } else {
+          details.push('not in IQ code');
+        }
       }
-      const action =
-        SENSOR_ACTIONS[entry.part.id] ?? 'Change its input and check that the reading changes in the Devices window.';
-      return `${label}${portText} — ${entry.part.name}: ${action}`;
+      const action = SENSOR_ACTIONS[entry.part.id] ?? SENSOR_FALLBACK_ACTION;
+      return `${label} (${details.join(', ')}): ${action}`;
     });
     steps.push({
       title: 'Test each sensor',
@@ -249,18 +305,88 @@ export function buildWiringSheet(robot: Robot): WiringSheet {
   const freePorts = Array.from({ length: maxPorts }, (_, i) => i + 1).filter((n) => !usedPorts.has(n));
   const otherParts = entries
     .filter((entry) => !entry.part.port)
-    .map((entry) => ({
-      label: displayLabel(entry.placed, entry.part),
-      partName: entry.part.name,
-      typeLabel: CATEGORY_META[entry.part.category].label,
-    }));
+    .map((entry) => {
+      let wireLabel = '';
+      if (entry.part.id === 'bumper') {
+        if (platform === 'v5') {
+          const wire = threeWirePortLetter(entry.placed.threeWirePort);
+          wireLabel = wire ? `Port ${wire.toUpperCase()}` : 'Port A (default)';
+        } else {
+          wireLabel = 'Not in IQ code';
+        }
+      }
+      return {
+        label: displayLabel(entry.placed, entry.part),
+        partName: entry.part.name,
+        typeLabel: CATEGORY_META[entry.part.category].label,
+        wireLabel,
+      };
+    });
   const checks = checkRobot(robot).map(({ level, title, detail }) => ({ level, title, detail }));
+
+  // Build list: group all placed parts by part id, in the same order as the part library.
+  const partOrder = new Map(PARTS.map((part, index) => [part.id, index]));
+  const buildMap = new Map<string, WiringBuildItem>();
+  for (const entry of entries) {
+    const meta = CATEGORY_META[entry.part.category];
+    const label = displayLabel(entry.placed, entry.part);
+    const item = buildMap.get(entry.part.id);
+    if (item) {
+      item.quantity += 1;
+      item.labels.push(label);
+    } else {
+      buildMap.set(entry.part.id, {
+        partId: entry.part.id,
+        partName: entry.part.name,
+        kit: entry.part.kit,
+        categoryLabel: meta.label,
+        quantity: 1,
+        labels: [label],
+      });
+    }
+  }
+  const buildList = [...buildMap.values()].sort(
+    (a, b) => (partOrder.get(a.partId) ?? 9999) - (partOrder.get(b.partId) ?? 9999) || a.partName.localeCompare(b.partName),
+  );
+
+  // Robot picture: one grid-aligned rectangle per placed part, with its rotated size.
+  const layout: WiringLayoutPart[] = entries.map((entry) => {
+    const { w, h } = dims(entry.part, entry.placed.rotation);
+    const meta = CATEGORY_META[entry.part.category];
+    const assignment = assignmentById.get(entry.placed.id);
+    let wireLabel = '';
+    if (entry.part.id === 'bumper' && platform === 'v5') {
+      const wire = threeWirePortLetter(entry.placed.threeWirePort);
+      wireLabel = `3W ${wire ? wire.toUpperCase() : 'A'}`;
+    }
+    return {
+      id: entry.placed.id,
+      partId: entry.part.id,
+      partName: entry.part.name,
+      label: displayLabel(entry.placed, entry.part),
+      x: Math.max(0, Math.min(COLS - w, Math.round(entry.placed.x))),
+      y: Math.max(0, Math.min(ROWS - h, Math.round(entry.placed.y))),
+      w,
+      h,
+      rotation: entry.placed.rotation,
+      color: meta.color,
+      categoryLabel: meta.label,
+      port: entry.part.port ? portNumber(entry.placed.port) || null : null,
+      role: assignment ? ROLE_BADGE[assignment.role] : '',
+      roleLabel: assignment
+        ? `${motorRoleLabel(assignment.role)}${assignment.auto && assignment.role !== 'unused' ? ' (auto)' : ''}`
+        : '',
+      wireLabel,
+    };
+  });
 
   return {
     robotName: robot.name.trim() || 'Untitled Robot',
     platform,
     platformLabel: platformTitle(platform),
     counts: robotCounts(robot),
+    buildList,
+    layout,
     maxPorts,
     drive: {
       wheelSize: hardware.wheelSize,

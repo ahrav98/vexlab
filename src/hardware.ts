@@ -204,6 +204,69 @@ export function scaleDuration(base: number, scale: number): number {
   return Math.round(Math.max(250, Math.min(3000, base * scale)));
 }
 
+export interface DrivePreview {
+  /** Wheel speed at the motor free speed, in turns per minute. */
+  wheelRpm: number;
+  /** Wheel edge speed at free speed, in millimeters per second. */
+  wheelSpeedMmPerSec: number;
+  /** Estimated top speed in meters per second. */
+  topSpeedMs: number;
+  /** Estimated top speed in miles per hour. */
+  topSpeedMph: number;
+  /** In-place turn rate in degrees per second. */
+  spinDegPerSec: number;
+  /** Seconds for one full turn in place. */
+  fullTurnSec: number;
+  /** Plain warnings for settings that look far from normal. */
+  warnings: string[];
+}
+
+/**
+ * Estimate drive speed and turn rate from the hardware settings.
+ * Numbers use the motor free speed at full throttle with no load, so a real robot is slower.
+ * IQ Smart Motors ignore the V5 cartridge setting, the same way the dry run ignores it.
+ */
+export function drivePreview(value: unknown, platform: Platform): DrivePreview {
+  const hw = resolveHardware(value, platform);
+  const motorRpm = platform === 'v5' ? MOTOR_CARTRIDGES[hw.cartridge].rpm : MOTOR_CARTRIDGES.green.rpm;
+  const wheelRpm = motorRpm / hw.gearRatio;
+  const wheelSpeed = (wheelRpm * hw.wheelSize) / 60;
+  const topSpeedMs = wheelSpeed / 1000;
+  const topSpeedMph = topSpeedMs * 2.2369362920544;
+  // In an in-place turn the wheels move at equal and opposite speeds, so the turn rate is 2v / track.
+  const spinDegPerSec = (((2 * wheelSpeed) / hw.trackWidth) * 180) / Math.PI;
+  const fullTurnSec = spinDegPerSec > 0 ? 360 / spinDegPerSec : 0;
+
+  const warnings: string[] = [];
+  if (hw.gearRatio > 5) {
+    warnings.push(`Gear ratio ${formatHardwareNumber(hw.gearRatio)} is very high. The wheels will turn slowly. Check the number.`);
+  } else if (hw.gearRatio < 0.25) {
+    warnings.push(`Gear ratio ${formatHardwareNumber(hw.gearRatio)} is very low. The wheels will turn very fast. Check the number.`);
+  }
+  if (hw.wheelSize < 80 || hw.wheelSize > 500) {
+    warnings.push(`Wheel size ${formatHardwareNumber(hw.wheelSize)} mm is far from normal VEX wheels. Check the measurement.`);
+  }
+  if (hw.trackWidth < 100 || hw.trackWidth > 600) {
+    warnings.push(`Track width ${formatHardwareNumber(hw.trackWidth)} mm is far from normal robot sizes. Check the measurement.`);
+  }
+  if (topSpeedMs > 6) {
+    warnings.push(`Top speed ${formatHardwareNumber(topSpeedMs)} m/s is very high. Check the gear ratio and wheel size.`);
+  }
+  if (spinDegPerSec > 1500) {
+    warnings.push(`Turn rate ${formatHardwareNumber(spinDegPerSec)}°/s is very high. Check the track width and gear ratio.`);
+  }
+
+  return {
+    wheelRpm: round2(wheelRpm),
+    wheelSpeedMmPerSec: round2(wheelSpeed),
+    topSpeedMs: round2(topSpeedMs),
+    topSpeedMph: round2(topSpeedMph),
+    spinDegPerSec: round2(spinDegPerSec),
+    fullTurnSec: round2(fullTurnSec),
+    warnings,
+  };
+}
+
 export interface HardwareOptions {
   hardware?: Partial<RobotHardware>;
   platform?: Platform;

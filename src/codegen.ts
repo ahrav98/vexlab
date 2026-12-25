@@ -1,4 +1,4 @@
-import { getPart, partPlatform } from './parts';
+import { bumperWirePort, getPart, partPlatform } from './parts';
 import {
   driveGeometryArgs,
   hardwareSummary,
@@ -45,7 +45,7 @@ export function robotContext(robot: Robot): string {
     if (!part) continue;
     let port = '';
     if (part.port) port = p.port ? `port ${p.port}` : 'port not set';
-    if (part.id === 'bumper') port = platform === 'v5' ? 'V5 3-wire port A' : '3-wire port (not supported by the generator)';
+    if (part.id === 'bumper') port = platform === 'v5' ? `V5 3-wire port ${bumperWirePort(p).toUpperCase()}` : '3-wire port (not supported by the generator)';
     let role = '';
     if (part.category === 'motor') {
       const a = assignments.get(p.id);
@@ -158,7 +158,10 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   const gyro = entries.find((x) => x.part.id === (v5 ? 'v5-inertial' : 'iq-gyro')) || entries.find((x) => x.part.id === 'v5-inertial' || x.part.id === 'iq-gyro');
   const distance = entries.find((x) => x.part.id === 'v5-distance' || x.part.id === 'iq-distance');
   const optical = entries.find((x) => x.part.id === 'v5-optical' || x.part.id === 'iq-optical');
-  const bumper = entries.find((x) => x.part.id === 'bumper');
+  const v5Bumper = entries.find((x) => x.part.id === 'bumper');
+  const iqBumper = entries.find((x) => x.part.id === 'iq-bumper');
+  // V5 uses the 3-wire Bumper Switch; IQ uses the smart-port IQ Bumper Switch.
+  const bumper = v5 ? v5Bumper : iqBumper;
   const kits = new Set(entries.map((x) => x.part.kit));
 
   // Check ports and mixed kits.
@@ -180,7 +183,7 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   if (kits.has('V5') && [...kits].some((k) => k.includes('IQ'))) {
     notes.push(`The robot mixes V5 and IQ parts. The code targets ${platformName(platform)}.`);
   }
-  if (!v5 && bumper) notes.push('The Bumper Switch is not wired in IQ code by the generator. Use the V5 platform for bumper examples.');
+  if (!v5 && v5Bumper && !iqBumper) notes.push('VEX IQ code from the generator does not support the Bumper Switch (V5 3-wire part). Add the IQ Bumper Switch for IQ bumper programs.');
 
   const portRef = (port: string): string => {
     const n = portNumber(port);
@@ -216,7 +219,7 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   const singleRole = motors.length === 1 ? assignments.find((a) => a.placed.id === motors[0].placed.id)?.role : undefined;
   const singleName = singleRole === 'left' || singleRole === 'right' ? motorNames[0] : '';
   const singleRoleLabel = singleRole ? motorRoleLabel(singleRole).toLowerCase() : '';
-  const bumpName = bumper && v5 ? 'bumper' : '';
+  const bumpWire = bumper && v5 ? bumperWirePort(bumper.placed) : 'a';
 
   const speedMatch = reqLower.match(/(\d{1,3})\s*(?:%|percent)/);
   const askedSpeed = speedMatch ? clampSpeed(parseInt(speedMatch[1], 10)) : null;
@@ -259,8 +262,16 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
   }
   if (distance) lines.push(`distance_sensor = Distance(${portRef(distance.placed.port)})`);
   if (optical) lines.push(`optical_sensor = Optical(${portRef(optical.placed.port)})`);
-  if (bumpName) lines.push('bumper = Bumper(brain.three_wire_port.a)  # Bumper Switch in V5 3-wire port A');
-  if (bumpName) notes.push('VEXcode V5: plug the Bumper Switch into 3-wire port A (or change brain.three_wire_port.a in the code).');
+  if (bumper) {
+    if (v5) {
+      lines.push(`bumper = Bumper(brain.three_wire_port.${bumpWire})  # Bumper Switch in V5 3-wire port ${bumpWire.toUpperCase()}`);
+      notes.push(`VEXcode V5: plug the Bumper Switch into 3-wire port ${bumpWire.toUpperCase()} (or change brain.three_wire_port.${bumpWire} in the code).`);
+    } else {
+      const n = portNumber(bumper.placed.port) || 1;
+      lines.push(`bumper = Bumper(Ports.PORT${n})  # IQ Bumper Switch on smart port ${n}`);
+      notes.push(`VEXcode IQ: plug the IQ Bumper Switch into smart port ${n}.`);
+    }
+  }
 
   if (hasDrive) {
     lines.push(
@@ -330,7 +341,7 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
     // Shared checks for "drive until a sensor triggers" clauses.
     const mentionsBumper = /(bumper|bump)/.test(clause);
     const mentionsOptical = /(optical|color sensor|colour sensor|until.*\b(line|light|color|colour)\b)/.test(clause);
-    const bumperClause = Boolean(bumper) && v5 && /(bump|press|touch|button)/.test(clause);
+    const bumperClause = Boolean(bumper) && /(bump|press|touch|button)/.test(clause);
     const untilStopClause =
       /(until|distance|wall|object|approach|near)/.test(clause) &&
       (hasDriveWord || hasStopWord || /until/.test(clause));
@@ -416,13 +427,20 @@ export function localGenerateCode(robot: Robot, request: string, options?: Local
     }
     if (mentionsBumper) {
       if (!bumper) {
-        addMissing('bumper', 'The request needs a Bumper Switch, but none is on the grid.');
-      } else if (!v5) {
-        // IQ code from the generator cannot read the Bumper Switch. Never fall back to a demo drive.
-        addMissing(
-          'bumper',
-          'VEX IQ code from the generator does not support the Bumper Switch. Use V5, or add the bumper code by hand. No bumper step was written.',
-        );
+        if (!v5 && v5Bumper) {
+          // V5 3-wire Bumper Switch on an IQ robot: never fall back to a demo drive.
+          addMissing(
+            'bumper',
+            'VEX IQ code from the generator does not support the Bumper Switch (V5 3-wire part). Add the IQ Bumper Switch, or use V5. No bumper step was written.',
+          );
+        } else {
+          addMissing(
+            'bumper',
+            v5
+              ? 'The request needs a Bumper Switch, but none is on the grid.'
+              : 'The request needs an IQ Bumper Switch, but none is on the grid.',
+          );
+        }
       }
       if (bumper || /(until|press|pressed|hit|bump)/.test(clause)) continue;
     }

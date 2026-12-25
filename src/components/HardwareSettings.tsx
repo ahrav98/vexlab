@@ -7,6 +7,8 @@ import {
   MOTOR_CARTRIDGES,
   REVERSE_ROLES,
   defaultHardware,
+  drivePreview,
+  formatHardwareNumber,
   resolveHardware,
 } from '../hardware';
 
@@ -91,6 +93,7 @@ export function HardwareSettings({ robot, onHardware }: Props) {
   const platform = robotPlatform(robot);
   const iq = platform === 'iq';
   const hardware = resolveHardware(robot.hardware, platform);
+  const preview = drivePreview(hardware, platform);
   const atDefaults = JSON.stringify(hardware) === JSON.stringify(defaultHardware(platform));
 
   return (
@@ -107,6 +110,32 @@ export function HardwareSettings({ robot, onHardware }: Props) {
         </button>
       </div>
       <p className="hardware-intro">Used by generated code, path planner code, and the dry run for this robot.</p>
+
+      <section className="hardware-preview" aria-label="Drive preview">
+        <div className="hardware-preview-head">
+          <h4>Drive preview</h4>
+          <span className="hardware-preview-note">Estimate at full throttle, no load</span>
+        </div>
+        <div className="hardware-preview-grid">
+          <div className="hardware-preview-stat">
+            <span className="hardware-preview-label">Top speed</span>
+            <strong>{formatHardwareNumber(preview.topSpeedMs)} m/s</strong>
+            <span className="hardware-preview-sub">{formatHardwareNumber(preview.topSpeedMph)} mph</span>
+          </div>
+          <div className="hardware-preview-stat">
+            <span className="hardware-preview-label">Turn rate</span>
+            <strong>{formatHardwareNumber(preview.spinDegPerSec)}°/s</strong>
+            <span className="hardware-preview-sub">{formatHardwareNumber(preview.fullTurnSec)} s per full turn</span>
+          </div>
+        </div>
+        {preview.warnings.length > 0 && (
+          <ul className="hardware-preview-warnings" aria-label="Drive preview warnings">
+            {preview.warnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       <HardwareNumberField
         label="Wheel size"

@@ -5,6 +5,7 @@ import {
   compactHardware,
   defaultHardware,
   driveGeometryArgs,
+  drivePreview,
   dryRunScales,
   formatHardwareNumber,
   hardwareNote,
@@ -246,6 +247,85 @@ test('dry-run scales are 1 for defaults and change with hardware', () => {
   assert.equal(clampedSlow.drive, 5);
   assert.equal(clampedSlow.motor, 2);
   assert.ok(clampedSlow.turn <= 5 && clampedSlow.turn >= 0.2);
+});
+
+test('drive preview estimates top speed and turn rate from hardware', () => {
+  const v5 = drivePreview(defaultHardware('v5'), 'v5');
+  assert.ok(Math.abs(v5.wheelRpm - 200) < 0.01);
+  assert.ok(Math.abs(v5.wheelSpeedMmPerSec - 1063.97) < 0.02);
+  assert.ok(Math.abs(v5.topSpeedMs - 1.06) < 0.01);
+  assert.ok(Math.abs(v5.topSpeedMph - 2.38) < 0.01);
+  // Spin in place: the wheels move at equal and opposite speeds, so the rate is 2v / track.
+  assert.ok(Math.abs(v5.spinDegPerSec - 413.31) < 0.05);
+  assert.ok(Math.abs(v5.fullTurnSec - 0.87) < 0.01);
+  assert.deepEqual(v5.warnings, []);
+
+  const iq = drivePreview(defaultHardware('iq'), 'iq');
+  assert.ok(Math.abs(iq.wheelRpm - 200) < 0.01);
+  assert.ok(Math.abs(iq.wheelSpeedMmPerSec - 666.67) < 0.02);
+  assert.ok(Math.abs(iq.topSpeedMs - 0.67) < 0.01);
+  assert.ok(Math.abs(iq.topSpeedMph - 1.49) < 0.01);
+  assert.ok(Math.abs(iq.spinDegPerSec - 441.58) < 0.05);
+  assert.ok(Math.abs(iq.fullTurnSec - 0.82) < 0.01);
+  assert.deepEqual(iq.warnings, []);
+
+  // A normal custom setup stays clean too.
+  assert.deepEqual(drivePreview(customHardware, 'v5').warnings, []);
+});
+
+test('drive preview reacts to gear ratio, cartridge, track width, and platform', () => {
+  const base = drivePreview(defaultHardware('v5'), 'v5');
+
+  const geared = drivePreview({ ...defaultHardware('v5'), gearRatio: 2 }, 'v5');
+  assert.ok(Math.abs(geared.wheelRpm - 100) < 0.01);
+  assert.ok(Math.abs(geared.topSpeedMs - base.topSpeedMs / 2) < 0.02);
+
+  const blue = drivePreview({ ...defaultHardware('v5'), cartridge: 'blue' }, 'v5');
+  assert.ok(Math.abs(blue.topSpeedMs - base.topSpeedMs * 3) < 0.05);
+  assert.ok(Math.abs(blue.spinDegPerSec - base.spinDegPerSec * 3) < 0.1);
+  assert.deepEqual(blue.warnings, []);
+  const red = drivePreview({ ...defaultHardware('v5'), cartridge: 'red' }, 'v5');
+  assert.ok(Math.abs(red.topSpeedMs - base.topSpeedMs / 2) < 0.03);
+
+  // IQ motors ignore the V5 cartridge setting.
+  const iqBase = drivePreview(defaultHardware('iq'), 'iq');
+  const iqBlue = drivePreview({ ...defaultHardware('iq'), cartridge: 'blue' }, 'iq');
+  assert.equal(iqBlue.topSpeedMs, iqBase.topSpeedMs);
+  assert.equal(iqBlue.spinDegPerSec, iqBase.spinDegPerSec);
+
+  // A wider track turns slower, but top speed stays the same.
+  const wide = drivePreview({ ...defaultHardware('v5'), trackWidth: 590 }, 'v5');
+  assert.ok(Math.abs(wide.spinDegPerSec - base.spinDegPerSec / 2) < 0.1);
+  assert.ok(Math.abs(wide.fullTurnSec - base.fullTurnSec * 2) < 0.06);
+  assert.equal(wide.topSpeedMs, base.topSpeedMs);
+
+  // A wheel with twice the circumference covers twice the distance per turn.
+  const bigWheel = drivePreview({ ...defaultHardware('v5'), wheelSize: 638.38 }, 'v5');
+  assert.ok(Math.abs(bigWheel.topSpeedMs - base.topSpeedMs * 2) < 0.05);
+});
+
+test('drive preview warns on extreme settings but not normal ones', () => {
+  const base = defaultHardware('v5');
+  assert.deepEqual(drivePreview(base, 'v5').warnings, []);
+  assert.deepEqual(drivePreview(defaultHardware('iq'), 'iq').warnings, []);
+  assert.deepEqual(drivePreview(customHardware, 'v5').warnings, []);
+
+  assert.match(drivePreview({ ...base, gearRatio: 10 }, 'v5').warnings.join(' '), /gear ratio/i);
+  assert.match(drivePreview({ ...base, gearRatio: 0.1 }, 'v5').warnings.join(' '), /gear ratio/i);
+  assert.match(drivePreview({ ...base, wheelSize: 50 }, 'v5').warnings.join(' '), /wheel size/i);
+  assert.match(drivePreview({ ...base, wheelSize: 1000 }, 'v5').warnings.join(' '), /wheel size/i);
+  assert.match(drivePreview({ ...base, trackWidth: 40 }, 'v5').warnings.join(' '), /track width/i);
+  assert.match(drivePreview({ ...base, trackWidth: 1000 }, 'v5').warnings.join(' '), /track width/i);
+
+  const fast = drivePreview({ ...base, wheelSize: 480, cartridge: 'blue', gearRatio: 0.4 }, 'v5');
+  assert.ok(fast.topSpeedMs > 6);
+  assert.match(fast.warnings.join(' '), /top speed/i);
+
+  // Bad input is cleaned like resolveHardware, so the preview never shows NaN.
+  const junk = drivePreview({ wheelSize: 'bad', gearRatio: -5 }, 'v5');
+  assert.ok(Number.isFinite(junk.topSpeedMs));
+  assert.ok(Number.isFinite(junk.spinDegPerSec));
+  assert.ok(junk.warnings.length > 0);
 });
 
 test('storage keeps cleaned hardware and deep-copies it', () => {

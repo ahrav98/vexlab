@@ -375,7 +375,10 @@ p {
   place-items: center;
   padding: 4px;
   border-radius: 10px;
+  /* Fallback colors first for Safari before 16.2. The color-mix values win where they are supported. */
+  border: 1px solid var(--line-2);
   border: 1px solid color-mix(in srgb, var(--part-accent) 55%, transparent);
+  background: linear-gradient(165deg, rgba(22, 34, 52, 0.92), rgba(7, 12, 20, 0.96));
   background:
     radial-gradient(circle at 30% 15%, color-mix(in srgb, var(--part-accent) 30%, transparent), transparent 68%),
     linear-gradient(165deg, rgba(22, 34, 52, 0.92), rgba(7, 12, 20, 0.96));
@@ -479,7 +482,10 @@ p {
   gap: 2px;
   padding: 3px;
   border-radius: 9px;
+  /* Fallback colors first for Safari before 16.2. The color-mix values win where they are supported. */
+  border: 1.5px solid var(--line-2);
   border: 1.5px solid color-mix(in srgb, var(--accent) 72%, transparent);
+  background: linear-gradient(155deg, #16243a, #080e18 88%);
   background: linear-gradient(155deg, color-mix(in srgb, var(--accent) 24%, #0b1220), #080e18 88%);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.38), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
   cursor: grab;
@@ -1027,6 +1033,11 @@ p {
   font-size: 14px;
   font-weight: 750;
   white-space: nowrap;
+}
+
+.canvas-title .approx-pill {
+  margin-left: 8px;
+  vertical-align: middle;
 }
 
 .view-switch {
@@ -4753,4 +4764,617 @@ button.check-btn:hover {
   font-size: 12px;
   line-height: 1.4;
   color: #ff9d9d;
+}
+
+/* ---------- Code quick fix and before/after view ---------- */
+
+.quick-fix-btn {
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.ai-fix-btn {
+  margin-left: 0;
+}
+
+.code-diff {
+  border-top: 1px solid var(--line);
+  background: rgba(8, 14, 24, 0.78);
+  padding: 10px 12px 12px;
+}
+
+.code-diff-top {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.code-diff-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #e6f0ff;
+}
+
+.code-diff-counts {
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.code-diff-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #cfe3ff;
+}
+
+.code-diff-scroll {
+  max-height: 420px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(4, 9, 18, 0.75);
+}
+
+.code-diff-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.code-diff-table th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 6px 8px;
+  text-align: left;
+  font-family: inherit;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+  background: #0b1524;
+  border-bottom: 1px solid var(--line);
+}
+
+.code-diff-cell {
+  padding: 1px 8px;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #dbe9ff;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.03);
+}
+
+.code-diff-old {
+  border-right: 1px solid var(--line);
+}
+
+.code-diff-ln {
+  display: inline-block;
+  min-width: 2.4em;
+  margin-right: 8px;
+  color: var(--muted);
+  text-align: right;
+  user-select: none;
+  font-size: 11px;
+}
+
+.code-diff-text {
+  white-space: pre-wrap;
+}
+
+.code-diff-row.remove .code-diff-old {
+  background: rgba(230, 74, 94, 0.16);
+  color: #ffc2cf;
+}
+
+.code-diff-row.add .code-diff-new {
+  background: rgba(73, 224, 138, 0.12);
+  color: #b8f5d3;
+}
+
+.code-diff-empty {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.code-diff-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+/* ---------- Two-tab guard ---------- */
+
+.tab-guard-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 14px;
+  background: #3b2f12;
+  color: #ffe8a3;
+  border-bottom: 1px solid #6b5320;
+  font-size: 13px;
+  text-align: center;
+}
+
+.tab-guard-btn {
+  padding: 4px 12px;
+  font-size: 12px;
+}
+
+/* ---------- Hardware drive preview ---------- */
+
+.hardware-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(30, 107, 255, 0.08);
+}
+
+.hardware-preview-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+}
+
+.hardware-preview-head h4 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hardware-preview-note {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.hardware-preview-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.hardware-preview-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(13, 18, 28, 0.6);
+}
+
+.hardware-preview-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.hardware-preview-stat strong {
+  font-size: 14px;
+  font-weight: 700;
+  color: #eaf2ff;
+  line-height: 1.25;
+}
+
+.hardware-preview-sub {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.hardware-preview-warnings {
+  margin: 0;
+  padding: 6px 8px 6px 22px;
+  border-left: 3px solid #f59e0b;
+  border-radius: 4px;
+  background: rgba(245, 158, 11, 0.1);
+  color: #ffd48a;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.hardware-preview-warnings li + li {
+  margin-top: 4px;
+}
+
+/* ---------- Wiring sheet entry points ---------- */
+
+.wiring-sheet-compact.blocked {
+  border-color: rgba(255, 92, 122, 0.6);
+  color: #ffb3b3;
+}
+
+.programs-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.programs-head-actions .wiring-sheet-tools {
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.programs-head-actions .wiring-sheet-tools .btn {
+  width: auto;
+}
+
+.programs-head-actions .wiring-sheet-error {
+  max-width: 260px;
+}
+
+/* ---------- Robot file cards ---------- */
+
+.robot-actions {
+  flex-wrap: wrap;
+}
+
+.robot-actions .btn {
+  flex: 1 1 auto;
+}
+
+@media (max-width: 560px) {
+  .code-diff-table {
+    font-size: 11px;
+  }
+}
+
+/* ---------- Read-only tab status and compact sheet alert ---------- */
+
+.saved-readonly {
+  color: #ffd48a;
+  font-weight: 600;
+}
+
+.saved-readonly .saved-dot {
+  background: #ffbf5a;
+  box-shadow: 0 0 10px rgba(255, 191, 90, 0.75);
+}
+
+.wiring-sheet-compact-error {
+  position: fixed;
+  left: 50%;
+  bottom: 26px;
+  transform: translateX(-50%);
+  z-index: 60;
+  max-width: min(92vw, 460px);
+  padding: 9px 14px;
+  border-radius: 999px;
+  background: #3a1620;
+  border: 1px solid rgba(255, 92, 122, 0.5);
+  color: #ffc2cf;
+  font-size: 12.5px;
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+/* On small phones, keep the top bar compact. The Inspector and Programs still have the button. */
+@media (max-width: 480px) {
+  .wiring-sheet-compact {
+    display: none;
+  }
+}
+
+/* ---------- Account and live sync ---------- */
+
+.sync-btn {
+  gap: 7px;
+}
+
+.sync-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: #5c6b84;
+}
+
+.sync-dot-live {
+  background: var(--ok);
+  box-shadow: 0 0 9px rgba(70, 224, 160, 0.85);
+}
+
+.sync-dot-checking,
+.sync-dot-connecting {
+  background: #ffbf5a;
+  box-shadow: 0 0 9px rgba(255, 191, 90, 0.7);
+}
+
+.sync-dot-offline {
+  background: #ff6b84;
+  box-shadow: 0 0 9px rgba(255, 107, 132, 0.7);
+}
+
+.sync-dot-off {
+  background: #5c6b84;
+}
+
+.sync-modal {
+  max-width: 500px;
+  max-height: calc(100vh - 36px);
+  max-height: calc(100dvh - 36px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sync-who {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.sync-avatar {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: linear-gradient(160deg, var(--blue-2), var(--blue));
+  color: #fff;
+  font-size: 18px;
+  font-weight: 800;
+}
+
+.sync-who-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-who-text strong {
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+
+.sync-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.sync-state-live {
+  color: #9ff0c2;
+}
+
+.sync-state-offline {
+  color: #ffc2cf;
+}
+
+.sync-state-connecting,
+.sync-state-checking {
+  color: #ffe0a8;
+}
+
+.sync-link-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.sync-url {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.sync-link-row .btn {
+  flex: none;
+}
+
+.modal .sync-tip {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.modal .sync-offline {
+  color: #ffc2cf;
+}
+
+.modal .sync-error {
+  color: #ffc2cf;
+  font-weight: 600;
+}
+
+.sync-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sync-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.sync-mode {
+  min-height: 40px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.sync-mode.active {
+  background: linear-gradient(160deg, rgba(56, 168, 255, 0.28), rgba(30, 107, 255, 0.38));
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(56, 168, 255, 0.35);
+}
+
+.sync-mode:focus-visible {
+  outline: 2px solid var(--blue-2);
+  outline-offset: 2px;
+}
+
+.sync-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* ---------- Phone, tablet, and Mac compatibility ---------- */
+
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  overscroll-behavior-y: none;
+  -webkit-tap-highlight-color: rgba(56, 168, 255, 0.12);
+}
+
+button,
+.btn,
+.tab,
+.sync-mode {
+  touch-action: manipulation;
+}
+
+.app {
+  min-height: 100vh;
+  min-height: 100dvh;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+.topbar {
+  -webkit-backdrop-filter: blur(10px);
+  padding-top: calc(12px + env(safe-area-inset-top));
+  padding-left: calc(22px + env(safe-area-inset-left));
+  padding-right: calc(22px + env(safe-area-inset-right));
+}
+
+.modal-backdrop {
+  -webkit-backdrop-filter: blur(4px);
+  padding-top: calc(18px + env(safe-area-inset-top));
+  padding-bottom: calc(18px + env(safe-area-inset-bottom));
+  padding-left: calc(18px + env(safe-area-inset-left));
+  padding-right: calc(18px + env(safe-area-inset-right));
+}
+
+.toast,
+.wiring-sheet-compact-error {
+  bottom: calc(26px + env(safe-area-inset-bottom));
+}
+
+@media (min-width: 1081px) {
+  .ai-chat {
+    height: calc(100vh - 150px);
+    height: calc(100dvh - 150px);
+  }
+
+  .ai-side {
+    max-height: calc(100vh - 150px);
+    max-height: calc(100dvh - 150px);
+  }
+}
+
+@media (min-width: 761px) and (min-height: 481px) {
+  .library {
+    max-height: calc(100vh - 110px);
+    max-height: calc(100dvh - 110px);
+  }
+
+  .program-list {
+    max-height: calc(100vh - 200px);
+    max-height: calc(100dvh - 200px);
+  }
+}
+
+@media (max-width: 760px), (max-width: 950px) and (max-height: 480px) and (orientation: landscape) {
+  .topbar {
+    padding-top: calc(8px + env(safe-area-inset-top));
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+  }
+
+  /* A little more height for fingers on a phone. */
+  .topbar-actions .btn {
+    min-height: 38px;
+    padding: 8px 10px;
+  }
+
+  .tab {
+    padding: 9px 10px;
+  }
+
+  .modal-backdrop {
+    padding-top: calc(12px + env(safe-area-inset-top));
+    padding-bottom: calc(12px + env(safe-area-inset-bottom));
+    padding-left: calc(12px + env(safe-area-inset-left));
+    padding-right: calc(12px + env(safe-area-inset-right));
+  }
+}
+
+@media (max-width: 760px), (pointer: coarse) {
+  .sync-mode {
+    min-height: 44px;
+  }
+}
+
+/* iPhone Safari zooms the page when a text field with text under 16px gets focus. */
+@media (max-width: 760px), (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='file']),
+  select,
+  textarea {
+    font-size: 16px !important;
+  }
+}
+
+@media (max-width: 480px) {
+  .modal {
+    padding: 16px;
+  }
+
+  .sync-modal {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  .sync-link-row {
+    flex-direction: column;
+  }
+
+  .sync-link-row .btn {
+    width: 100%;
+  }
 }

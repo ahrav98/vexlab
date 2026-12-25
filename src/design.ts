@@ -470,8 +470,7 @@ export function localDesignLayout(description: string): DesignLayout {
   if (askDistance) addSensor(v5 ? 'v5-distance' : 'iq-distance', 'Distance sensor');
   if (askOptical) addSensor(v5 ? 'v5-optical' : 'iq-optical', 'Optical sensor');
   if (askBumper) {
-    if (v5) addSensor('bumper', 'Bumper Switch');
-    else notes.push('The Bumper Switch is a V5 part in VEX Lab, so it was left out of this IQ layout.');
+    addSensor(v5 ? 'bumper' : 'iq-bumper', v5 ? 'Bumper Switch' : 'IQ Bumper Switch');
   }
   if (askRotation) {
     if (v5) addSensor('v5-rotation', 'Rotation sensor');

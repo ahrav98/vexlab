@@ -66,7 +66,7 @@ test('wiring sheet sorts missing ports last and includes check items in the test
   const connectStep = sheet.steps.find((step) => step.title.includes('VEXcode V5'));
   assert.ok(connectStep?.items.some((item) => item.includes('Front distance (V5 Distance Sensor): no Brain port set')));
   const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
-  assert.ok(sensorStep?.items.some((item) => item.includes('Front distance (no Brain port set)')));
+  assert.ok(sensorStep?.items.some((item) => item.includes('Front distance (V5 Distance Sensor, no Brain port set)')));
   assert.equal(sheet.steps[sheet.steps.length - 1]?.title, 'Fix the robot check items before the first run');
 
   const html = renderWiringSheetHtml(robot);
@@ -89,38 +89,96 @@ test('IQ sheet uses IQ ports, hardware defaults, and tailored first-test actions
   const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
   assert.ok(
     sensorStep?.items.some(
-      (item) => item === 'Gyro on Port 3 — IQ Gyro Sensor: Turn the robot by hand and check that the heading changes.',
+      (item) => item === 'Gyro (IQ Gyro Sensor, Port 3): Turn it by hand; the heading changes.',
     ),
   );
-  assert.ok(sensorStep?.items.some((item) => item.includes('Distance on Port 4')));
-  assert.ok(sensorStep?.items.some((item) => item.includes('Optical on Port 5')));
+  assert.ok(sensorStep?.items.some((item) => item.includes('Distance (IQ Distance Sensor, Port 4)')));
+  assert.ok(sensorStep?.items.some((item) => item.includes('Optical (IQ Optical Sensor, Port 5)')));
   assert.ok(sheet.otherParts.some((part) => part.label === 'Wheel' && part.typeLabel === 'Wheels & gears'));
 
   const html = renderWiringSheetHtml(robot);
   assert.match(html, /ports-iq/);
   assert.match(html, /VEX IQ \(2nd gen\)/);
   assert.match(html, /Free Brain ports: 6–12/);
-  assert.match(html, /Turn the robot by hand and check that the heading changes\./);
+  assert.match(html, /Turn it by hand; the heading changes\./);
   assert.doesNotMatch(html, /Port 13/);
 });
 
-test('bumper appears as an other part, explains its 3-wire port, and gets a test step', () => {
+test('bumper appears as an other part, shows its 3-wire port, and gets a test step', () => {
   const robot = v5BumperRobot();
   const sheet = buildWiringSheet(robot);
-  assert.ok(sheet.otherParts.some((part) => part.label === 'Bumper' && part.partName === 'Bumper Switch'));
+  const bumper = sheet.otherParts.find((part) => part.label === 'Bumper');
+  assert.ok(bumper);
+  assert.equal(bumper.partName, 'Bumper Switch');
+  assert.equal(bumper.wireLabel, 'Port A (default)');
   assert.ok(!sheet.ports.some((row) => row.label === 'Bumper'));
   const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
   assert.ok(
     sensorStep?.items.some(
-      (item) =>
-        item ===
-        'Bumper (V5 3-wire port, not set in Builder) — Bumper Switch: Press the bumper and check that the switch changes state.',
+      (item) => item === 'Bumper (Bumper Switch, 3-wire port A (default)): Press it; the switch value changes.',
     ),
   );
   const html = renderWiringSheetHtml(robot);
-  assert.match(html, /the Builder does not set its 3-wire port/);
-  assert.match(html, /Plug it into a V5 3-wire port and check that port in the Devices window\./);
+  assert.match(html, /<th>3-wire port<\/th>/);
+  assert.match(html, /Port A \(default\)/);
+  assert.match(html, /Bumper Switch: plug it into its V5 3-wire port and check that port in the Devices window\./);
+  assert.doesNotMatch(html, /does not set its 3-wire port/);
   assert.match(html, /6 parts · 2 motors · 2 sensors/);
+});
+
+test('bumper 3-wire port chosen in the Builder appears on the sheet and in the test steps', () => {
+  const robot = v5BumperRobot('b');
+  const sheet = buildWiringSheet(robot);
+  assert.equal(sheet.otherParts.find((part) => part.partName === 'Bumper Switch')?.wireLabel, 'Port B');
+  const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
+  assert.ok(
+    sensorStep?.items.some(
+      (item) => item === 'Bumper (Bumper Switch, 3-wire port B): Press it; the switch value changes.',
+    ),
+  );
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /<td>Port B<\/td>/);
+  assert.match(html, /Bumper \(Bumper Switch, 3-wire port B\)/);
+  assert.doesNotMatch(html, /Port A \(default\)/);
+});
+
+test('IQ bumper sheet says the built-in code supports it on V5 only', () => {
+  const robot = mkRobot('IQ Bumper Bot', [
+    mkPart('iq-brain', { id: 'iqbrain', label: 'IQ Brain' }),
+    mkPart('iq-motor', { id: 'iqm', port: '1', label: 'Motor' }),
+    mkPart('bumper', { id: 'bumper', label: 'Bumper' }),
+  ]);
+  const sheet = buildWiringSheet(robot);
+  assert.equal(sheet.otherParts.find((part) => part.partName === 'Bumper Switch')?.wireLabel, 'Not in IQ code');
+  const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
+  assert.ok(sensorStep?.items.some((item) => item.includes('Bumper (Bumper Switch, not in IQ code)')));
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /Bumper Switch: the built-in code supports it on V5 only\./);
+  assert.match(html, /Not in IQ code/);
+});
+
+test('IQ Bumper Switch appears as a smart-port sensor with a press test', () => {
+  const robot = mkRobot('IQ Smart Bumper', [
+    mkPart('iq-brain', { id: 'iqbrain', label: 'IQ Brain' }),
+    mkPart('iq-motor', { id: 'iqm', port: '1', label: 'Motor' }),
+    mkPart('iq-bumper', { id: 'iqb', port: '2', label: 'Bumper' }),
+  ]);
+  const sheet = buildWiringSheet(robot);
+  const row = sheet.ports.find((port) => port.label === 'Bumper');
+  assert.ok(row);
+  assert.equal(row!.port, 2);
+  assert.equal(row!.partName, 'IQ Bumper Switch');
+  assert.equal(sheet.otherParts.some((part) => part.partName === 'IQ Bumper Switch'), false);
+  assert.ok(
+    sheet.steps
+      .find((step) => step.title === 'Test each sensor')
+      ?.items.includes('Bumper (IQ Bumper Switch, Port 2): Press it; the switch value changes.'),
+  );
+  assert.equal(sheet.layout.find((part) => part.id === 'iqb')?.port, 2);
+  assert.deepEqual(sheet.checks, []);
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /IQ Bumper Switch/);
+  assert.doesNotMatch(html, /Not in IQ code/);
 });
 
 test('sheet counts use singular units for one sensor', () => {
@@ -185,7 +243,7 @@ test('generated sheet is printable and escapes robot and part names', () => {
   ]);
   const html = renderWiringSheetHtml(robot);
   assert.match(html, /^<!doctype html>/i);
-  assert.match(html, /<title>Wiring map - R2 &lt;Danger&gt; &amp; &quot;Bot&quot;<\/title>/);
+  assert.match(html, /<title>Design sheet and build list - R2 &lt;Danger&gt; &amp; &quot;Bot&quot;<\/title>/);
   assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt; &amp; Left/);
   assert.doesNotMatch(html, /<script>alert\(1\)<\/script>/);
   assert.match(html, /id="wiring-sheet"/);
@@ -201,6 +259,8 @@ test('generated sheet is printable and escapes robot and part names', () => {
   assert.match(html, /Test the motors one at a time/);
   assert.match(html, /Ready for the first run/);
   assert.match(html, /Free Brain ports: 3–21/);
+  assert.match(html, /Robot layout/);
+  assert.match(html, /Build list/);
 });
 
 test('empty robot sheet is graceful and asks for parts', () => {
@@ -214,5 +274,114 @@ test('empty robot sheet is graceful and asks for parts', () => {
   assert.match(html, /No motors or sensors use Brain ports yet\./);
   assert.match(html, /No parts yet\./);
   assert.match(html, /0 parts · 0 motors · 0 sensors/);
+  assert.doesNotMatch(html, /undefined/);
+});
+
+test('build list groups placed parts by part id with counts in library order', () => {
+  const robot = v5ArmRobot();
+  const sheet = buildWiringSheet(robot);
+  assert.deepEqual(
+    sheet.buildList.map((item) => [item.partName, item.kit, item.quantity]),
+    [
+      ['V5 Robot Brain', 'V5', 1],
+      ['V5 Smart Motor', 'V5', 4],
+      ['V5 Inertial Sensor', 'V5', 1],
+      ['V5 Distance Sensor', 'V5', 1],
+      ['V5 Optical Sensor', 'V5', 1],
+      ['V5 Robot Battery', 'V5', 1],
+    ],
+  );
+  assert.deepEqual(
+    sheet.buildList.find((item) => item.partId === 'v5-motor')?.labels,
+    ['Left motor', 'Right motor', 'Arm motor', 'Intake motor'],
+  );
+  assert.equal(
+    sheet.buildList.reduce((sum, item) => sum + item.quantity, 0),
+    sheet.counts.parts,
+  );
+
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /<h2>Build list<\/h2>/);
+  assert.match(html, /<th class="qty">Qty<\/th>/);
+  assert.match(html, /<td><strong>V5 Smart Motor<\/strong><\/td>\s*<td>Motors<\/td>\s*<td>V5<\/td>\s*<td class="qty">4<\/td>/);
+  assert.match(html, /Total count<\/td><td class="qty">9<\/td><td>6 part types<\/td>/);
+  assert.match(html, /Left motor, Right motor, Arm motor, Intake motor/);
+});
+
+test('robot picture draws placed parts with position, size, label, port, and role badges', () => {
+  const robot = mkRobot('Picture Bot', [
+    mkPart('v5-brain', { id: 'brain', x: 1, y: 0, label: 'Brain' }),
+    mkPart('v5-battery', { id: 'battery', x: 6, y: 0, label: 'Battery' }),
+    mkPart('v5-motor', { id: 'left', x: 1, y: 4, port: '1', label: 'Left drive', role: 'left' }),
+    mkPart('v5-motor', { id: 'arm', x: 4, y: 4, port: '3', label: 'Arm lift', role: 'arm' }),
+    mkPart('v5-inertial', { id: 'gyro', x: 7, y: 4, port: '2', label: 'Gyro' }),
+    mkPart('beam-8', { id: 'beam', x: 5, y: 8, rotation: 90, label: 'Lift beam' }),
+  ]);
+  const sheet = buildWiringSheet(robot);
+  assert.equal(sheet.layout.length, 6);
+  const left = sheet.layout.find((part) => part.id === 'left')!;
+  assert.deepEqual([left.x, left.y, left.w, left.h, left.rotation, left.port, left.role, left.roleLabel], [
+    1, 4, 2, 2, 0, 1, 'L', 'Left drive',
+  ]);
+  assert.equal(left.categoryLabel, 'Motors');
+  const arm = sheet.layout.find((part) => part.id === 'arm')!;
+  assert.deepEqual([arm.role, arm.roleLabel], ['ARM', 'Arm / lift']);
+  const gyro = sheet.layout.find((part) => part.id === 'gyro')!;
+  assert.deepEqual([gyro.w, gyro.h, gyro.port, gyro.role], [1, 1, 2, '']);
+  const beam = sheet.layout.find((part) => part.id === 'beam')!;
+  assert.deepEqual([beam.x, beam.y, beam.w, beam.h, beam.rotation], [5, 8, 1, 4, 90]);
+  assert.equal(beam.color, '#5B8DEF');
+
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /<svg class="layout-svg"/);
+  assert.match(html, /viewBox="-0\.25 -0\.25 16\.5 12\.5"/);
+  // The rotated beam swaps its grid width and height.
+  assert.match(
+    html,
+    /<g class="layout-part" data-part-id="beam-8" data-x="5" data-y="8" data-w="1" data-h="4" data-rotation="90">/,
+  );
+  assert.match(html, /class="layout-rot"/);
+  assert.match(html, /<text class="layout-label"[^>]*>Lift beam<\/text>/);
+  assert.match(html, /<text class="layout-role"[^>]*>L<\/text>/);
+  assert.match(html, /<text class="layout-role"[^>]*>ARM<\/text>/);
+  assert.match(html, /<text class="layout-port"[^>]*>P1<\/text>/);
+  assert.match(html, /rotation 0° · Brain port 2<\/title>/);
+  assert.match(html, /class="layout-legend"/);
+  assert.match(html, /legend-swatch" style="background:#5B8DEF"><\/span>Structure/);
+  assert.match(html, /Badges: <strong>P<\/strong> = Brain port/);
+  assert.doesNotMatch(html, /<image\b/);
+});
+
+test('robot picture shows 3-wire and unused badges, and escapes labels in the SVG', () => {
+  const robot = mkRobot('Bumper <Bot>', [
+    mkPart('v5-brain', { id: 'brain', x: 1, y: 0, label: 'Brain' }),
+    mkPart('v5-battery', { id: 'battery', x: 6, y: 0, label: 'Battery' }),
+    mkPart('v5-motor', { id: 'left', x: 1, y: 4, port: '1', label: 'Drive <Left> & "front"' }),
+    mkPart('v5-motor', { id: 'spare', x: 4, y: 4, port: '2', label: 'Spare', role: 'unused' }),
+    mkPart('bumper', { id: 'bumper', x: 10, y: 3, label: 'Bump <1>', wire: 'a' }),
+  ]);
+  const sheet = buildWiringSheet(robot);
+  const bumper = sheet.layout.find((part) => part.id === 'bumper')!;
+  assert.equal(bumper.wireLabel, '3W A');
+  const spare = sheet.layout.find((part) => part.id === 'spare')!;
+  assert.equal(spare.role, '—');
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /<text class="layout-wire"[^>]*>3W A<\/text>/);
+  assert.match(html, /<text class="layout-role"[^>]*>—<\/text>/);
+  assert.match(html, /Drive &lt;Left&gt; &amp; &quot;front&quot;/);
+  assert.match(html, /Bump &lt;1&gt;/);
+  assert.doesNotMatch(html, /Drive <Left>/);
+});
+
+test('empty robot has an empty robot picture and build list message', () => {
+  const robot = mkRobot('Empty', []);
+  const sheet = buildWiringSheet(robot);
+  assert.deepEqual(sheet.buildList, []);
+  assert.deepEqual(sheet.layout, []);
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /class="layout-svg"/);
+  assert.match(html, /No parts placed yet<\/text>/);
+  assert.match(html, /No parts placed yet\. Add parts in the Builder, then print a new sheet\./);
+  assert.doesNotMatch(html, /class="layout-legend"/);
   assert.doesNotMatch(html, /undefined/);
 });

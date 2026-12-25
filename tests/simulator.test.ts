@@ -30,20 +30,21 @@ test('parseProgramPlan reads drives, turns, heading, motors, and waits', () => {
   assert.equal(plan.length, 9);
 
   const [s0, s1, s2, s3, s4, s5, s6, s7, s8] = plan;
-  assert.deepEqual(s0, { kind: 'drive', direction: 'forward', inches: 24, label: 'Drive forward 24 in.' });
-  assert.deepEqual(s1, { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°' });
+  assert.deepEqual(s0, { kind: 'drive', direction: 'forward', inches: 24, label: 'Drive forward 24 in.', line: 2 });
+  assert.deepEqual(s1, { kind: 'turn', direction: 'right', degrees: 90, label: 'Turn right 90°', line: 3 });
   assert.equal(s2.kind, 'drive');
   if (s2.kind === 'drive') {
     assert.equal(s2.direction, 'backward');
     close(s2.inches, 12);
     assert.equal(s2.label, 'Drive backward 12 in.');
+    assert.equal(s2.line, 4);
   }
-  assert.deepEqual(s3, { kind: 'turn', direction: 'left', degrees: 45, label: 'Turn left 45°' });
-  assert.deepEqual(s4, { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°' });
-  assert.deepEqual(s5, { kind: 'motor', name: 'intake_motor', direction: 'reverse', degrees: 720, label: 'Intake ejects (720°)' });
-  assert.deepEqual(s6, { kind: 'motor', name: 'motor_x', direction: 'forward', degrees: 180, label: 'motor_x spins forward 180°' });
-  assert.deepEqual(s7, { kind: 'wait', seconds: 1, label: 'Wait 1 s' });
-  assert.deepEqual(s8, { kind: 'wait', seconds: 0.5, label: 'Wait 0.5 s' });
+  assert.deepEqual(s3, { kind: 'turn', direction: 'left', degrees: 45, label: 'Turn left 45°', line: 5 });
+  assert.deepEqual(s4, { kind: 'motor', name: 'arm_motor', direction: 'forward', degrees: 90, label: 'Arm up 90°', line: 6 });
+  assert.deepEqual(s5, { kind: 'motor', name: 'intake_motor', direction: 'reverse', degrees: 720, label: 'Intake ejects (720°)', line: 7 });
+  assert.deepEqual(s6, { kind: 'motor', name: 'motor_x', direction: 'forward', degrees: 180, label: 'motor_x spins forward 180°', line: 8 });
+  assert.deepEqual(s7, { kind: 'wait', seconds: 1, label: 'Wait 1 s', line: 9 });
+  assert.deepEqual(s8, { kind: 'wait', seconds: 0.5, label: 'Wait 0.5 s', line: 10 });
 });
 
 test('parseProgramPlan reads turn_to_heading and normalizes degrees', () => {
@@ -323,6 +324,39 @@ test('buildTimeline heading steps also use the hardware turn time', () => {
 test('parseProgramPlan caps steps when commands share one line with semicolons', () => {
   const many = Array.from({ length: 60 }, () => 'drivetrain.drive_for(FORWARD, 6, INCHES)').join('; ');
   assert.equal(parseProgramPlan(many).length, 40);
+});
+
+test('parseProgramPlan records 1-based source lines for every step', () => {
+  const code = [
+    '# setup',
+    'brain = Brain()',
+    'drivetrain.drive_for(FORWARD, 6, INCHES); drivetrain.turn_for(RIGHT, 90, DEGREES)',
+    '',
+    'arm_motor.spin_for(FORWARD, 90, DEGREES)',
+  ].join('\n');
+  const plan = parseProgramPlan(code);
+  assert.equal(plan.length, 3);
+  assert.deepEqual(
+    plan.map((step) => step.line),
+    [3, 3, 5],
+    'two steps on one line share a line number, and comments and blank lines keep their count',
+  );
+
+  const crlf = 'wait(1, SECONDS)\r\ndrivetrain.drive_for(FORWARD, 6, INCHES)\r\n\r\narm_motor.spin_for(FORWARD, 90, DEGREES)\r\n';
+  assert.deepEqual(
+    parseProgramPlan(crlf).map((step) => step.line),
+    [1, 2, 4],
+  );
+});
+
+test('buildTimeline carries each step source line onto its frame', () => {
+  const code = ['# start', 'drivetrain.drive_for(FORWARD, 6, INCHES)', '', 'drivetrain.turn_for(RIGHT, 90, DEGREES)'].join('\n');
+  const frames = buildTimeline(parseProgramPlan(code));
+  assert.equal(frames.length, 3);
+  assert.equal(frames[0].line, undefined, 'the start frame has no source line');
+  assert.equal(frames[1].line, 2);
+  assert.equal(frames[2].line, 4);
+  assert.ok(!('line' in frames[0]));
 });
 
 test('parseProgramPlan ignores motion commands inside strings', () => {

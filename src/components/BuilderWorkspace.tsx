@@ -4,7 +4,7 @@ import { CELL } from '../parts';
 import { TEMPLATES } from '../templates';
 import { Library } from './Library';
 import { BuilderGrid } from './BuilderGrid';
-import { Scene3D } from './Scene3D';
+import { LazyScene3D } from './LazyScene3D';
 import { Inspector } from './Inspector';
 import { DryRunBar } from './DryRunBar';
 import { PartArt } from './PartArt';
@@ -51,6 +51,14 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
         <div className="canvas-top">
           <span className="canvas-title">
             Build area <span className="muted">· 16 × 12 grid</span>
+            {robot.layoutApproximate && (
+              <span
+                className="pill approx-pill"
+                title="Parts are placed near their photo boxes. Drag them to match your robot."
+              >
+                Approx. layout from photo
+              </span>
+            )}
           </span>
           <div className="canvas-tools">
             <div className="history-btns" role="group" aria-label="Undo and redo">
@@ -118,7 +126,7 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
             onSelectPart={selectPart}
           />
         ) : (
-          <Scene3D robot={robot} selectedId={selectedId} onSelect={selectPart} onMove={movePlaced} />
+          <LazyScene3D robot={robot} selectedId={selectedId} onSelect={selectPart} onMove={movePlaced} />
         )}
         <p className="canvas-foot">
           {view === '2d'
@@ -132,6 +140,7 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
         onSelect={selectPart}
         onRename={(label) => selected && updatePlaced(selected.id, { label }, { mergeKey: `label:${selected.id}` })}
         onPort={(port) => selected && updatePlaced(selected.id, { port })}
+        onWirePort={(wire) => selected && updatePlaced(selected.id, { threeWirePort: wire })}
         onRole={(role) => selected && updatePlaced(selected.id, { role: role === '' ? undefined : role })}
         onRotate={() => selected && rotatePlaced(selected.id)}
         onDelete={() => selected && deletePlaced(selected.id)}

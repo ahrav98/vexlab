@@ -1,0 +1,233 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-25T03:12:48.145Z",
+  "examples": [
+    {
+      "id": "code-v5-drive",
+      "mode": "code",
+      "platform": "v5",
+      "templateId": "v5-drive",
+      "request": "Drive forward 2 tiles, then turn right 90 degrees and stop.",
+      "tags": [
+        "drive",
+        "forward",
+        "tiles",
+        "turn",
+        "right",
+        "stop",
+        "gyro"
+      ],
+      "verifiedAt": 1798167617972,
+      "code": "from vex import *\n\n# Brain and devices\nbrain = Brain()\nleft_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)   # left drive\nright_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)   # right drive (reversed)\ngyro = Inertial(Ports.PORT3)\n\n# Calibrate the inertial sensor\ngyro.calibrate()\nwhile gyro.is_calibrating():\n    wait(10, MSEC)\n\n# SmartDrive uses the gyro for accurate turns\nsmart = SmartDrive(left_motor, right_motor, gyro,\n                  319.19, 295, 40, MM, 1)   # wheel size, track width, wheel base\n\n# 2 tiles = 2 * 24 in = 1220 mm\nsmart.drive_for(FORWARD, 1220, MM, 50, PERCENT)\n\n# Turn right 90°\nsmart.turn_for(RIGHT, 90, DEGREES, 50, PERCENT)\n\nbrain.screen.print(\"Done\")\nwhile True:\n    wait(100, MSEC)",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "code-v5-match",
+      "mode": "code",
+      "platform": "v5",
+      "templateId": "v5-drive",
+      "request": "Write a V5 match program that drives forward 1 tile, then turns left 90 degrees in autonomous.",
+      "tags": [
+        "match",
+        "competition",
+        "autonomous",
+        "driver",
+        "drive",
+        "turn",
+        "gyro"
+      ],
+      "verifiedAt": 1798167619409,
+      "code": "from vex import *\n\nbrain = Brain()\nleft_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)   # left drive\nright_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)   # right drive (reversed)\ngyro = Inertial(Ports.PORT3)\n\n# SmartDrive uses the gyro for accurate turns\ndrive = SmartDrive(left_motor, right_motor, gyro,\n                  319.19,   # wheel travel (mm)\n                  295,      # wheel base (mm)\n                  40,       # track width (mm)\n                  MM, 1)    # units, gear ratio\n\ncontroller = Controller(PRIMARY)\n\ndef autonomous():\n    # Calibrate gyro before moving\n    gyro.calibrate()\n    while gyro.is_calibrating():\n        wait(10, MSEC)\n\n    # Drive forward 1 tile (24 in ≈ 610 mm) at 50% speed\n    drive.drive_for(FORWARD, 610, MM, 50, PERCENT)\n\n    # Turn left 90 degrees at 50% speed\n    drive.turn_for(LEFT, 90, DEGREES, 50, PERCENT)\n\ndef driver_control():\n    while True:\n        left_motor.set_velocity(controller.axis3.position(), PERCENT)\n        right_motor.set_velocity(controller.axis2.position(), PERCENT)\n        left_motor.spin(FORWARD)\n        right_motor.spin(FORWARD)\n        wait(20, MSEC)\n\ncompetition = Competition(driver_control, autonomous)",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "code-v5-arm-intake",
+      "mode": "code",
+      "platform": "v5",
+      "templateId": "v5-arm",
+      "request": "Raise the arm 90 degrees, spin the intake to collect, then stop the intake.",
+      "tags": [
+        "arm",
+        "lift",
+        "intake",
+        "collect",
+        "spin",
+        "stop"
+      ],
+      "verifiedAt": 1798167624532,
+      "code": "from vex import *\n\n# Brain and device configuration\nbrain = Brain()\ngyro = Inertial(Ports.PORT5)\ndistance = Distance(Ports.PORT6)\noptical = Optical(Ports.PORT7)\n\nleft_drive = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)\nright_drive = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)\narm_motor = Motor(Ports.PORT3, GearSetting.RATIO_18_1, False)\nintake_motor = Motor(Ports.PORT4, GearSetting.RATIO_18_1, False)\n\n# Drivetrain setup (wheel size 319.19 mm, track width 295 mm, base 40 mm)\ndrivetrain = SmartDrive(left_drive, right_drive, gyro, 319.19, 295, 40, MM, 1)\n\n# Raise arm 90 degrees at 30% speed\narm_motor.spin_for(FORWARD, 90, DEGREES, 30, PERCENT)\n\n# Spin intake roller to collect at 40% speed for 2 seconds\nintake_motor.spin(FORWARD, 40, PERCENT)\nwait(2, SECONDS)\n\n# Stop the intake\nintake_motor.stop()",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "code-v5-bumper",
+      "mode": "code",
+      "platform": "v5",
+      "templateId": "v5-sensors",
+      "request": "Drive forward until the Bumper Switch is pressed, then stop.",
+      "tags": [
+        "bumper",
+        "sensor",
+        "until",
+        "press",
+        "drive",
+        "stop"
+      ],
+      "verifiedAt": 1798167625587,
+      "code": "from vex import *\n\n# Brain and devices\nbrain = Brain()\nleft_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)   # left drive\nright_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)   # right drive (reversed)\nbumper = Bumper(brain.three_wire_port.a)\n\n# Drivetrain (wheel size 319.19 mm, track width 295 mm, wheel base 40 mm)\ndrive = DriveTrain(left_motor, right_motor, 319.19, 295, 40, MM, 1)\n\n# Drive forward until the bumper is pressed\nleft_motor.spin(FORWARD, 50, PERCENT)\nright_motor.spin(FORWARD, 50, PERCENT)\n\nwhile not bumper.pressing():\n    wait(20, MSEC)          # small delay to avoid hogging the CPU\n\n# Stop both drive motors\nleft_motor.stop()\nright_motor.stop()",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "code-v5-distance",
+      "mode": "code",
+      "platform": "v5",
+      "templateId": "v5-arm",
+      "request": "Drive forward until an object is closer than 200 mm, then stop.",
+      "tags": [
+        "distance",
+        "sensor",
+        "until",
+        "object",
+        "drive",
+        "stop"
+      ],
+      "verifiedAt": 1798167641945,
+      "code": "from vex import *\n\n# Brain and Device Initialization\nbrain = Brain()\nGyro = Inertial(Ports.PORT5)\nDistance = Distance(Ports.PORT6)\nLeft_drive = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)\nRight_drive = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)\nArm_lift = Motor(Ports.PORT3, GearSetting.RATIO_18_1, False)\nIntake_roller = Motor(Ports.PORT4, GearSetting.RATIO_18_1, False)\nOptical = Optical(Ports.PORT7)\n\n# Drivetrain setup (wheel size ~101.6 mm diameter = 319.19 mm circumference)\ndrivetrain = SmartDrive(Left_drive, Right_drive, Gyro, 319.19, 295, 40, MM, 1)\n\n# Start driving forward safely at 30% speed\ndrivetrain.drive(FORWARD, 30, PERCENT)\n\n# Loop until an object is detected closer than 200 mm\nwhile True:\n    if Distance.is_object_detected() and Distance.object_distance(MM) < 200:\n        drivetrain.stop()\n        break\n    wait(20, MSEC)",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "code-iq-drive",
+      "mode": "code",
+      "platform": "iq",
+      "templateId": "iq-arm",
+      "request": "Drive forward 300 mm, then turn right 90 degrees.",
+      "tags": [
+        "drive",
+        "forward",
+        "turn",
+        "right",
+        "iq",
+        "gyro"
+      ],
+      "verifiedAt": 1798167643195,
+      "code": "from vex import *\n\nbrain = Brain()\ngyro = Gyro(Ports.PORT3)\n\n# Drive motors (right side reversed)\nleft_motor = Motor(Ports.PORT1, 1.0, False)   # left drive\nright_motor = Motor(Ports.PORT2, 1.0, True)   # right drive (reversed)\n\n# Other motors (not used in this routine)\narm_motor = Motor(Ports.PORT6, 1.0, False)\n\n# SmartDrive uses the gyro for accurate turns\ndrivetrain = SmartDrive(left_motor, right_motor, gyro,\n                        200,   # wheel diameter (mm)\n                        173,   # track width (mm)\n                        76,    # wheel base (mm) for IQ\n                        MM,    # units\n                        1)     # gear ratio\n\n# Drive forward 300 mm\ndrivetrain.drive_for(FORWARD, 300, MM, 50, PERCENT)\n\n# Turn right 90°\ndrivetrain.turn_for(RIGHT, 90, DEGREES, 50, PERCENT)\n\n# Stop any residual motion\ndrivetrain.stop()",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "code-iq-arm",
+      "mode": "code",
+      "platform": "iq",
+      "templateId": "iq-arm",
+      "request": "Raise the arm half a turn, then lower it half a turn.",
+      "tags": [
+        "arm",
+        "lift",
+        "raise",
+        "lower",
+        "motor",
+        "iq"
+      ],
+      "verifiedAt": 1798167644264,
+      "code": "from vex import *\n\n# Brain and sensors\nbrain = Brain()\ngyro = Gyro(Ports.PORT3)\ndistance = Distance(Ports.PORT4)\ntouch_led = Touchled(Ports.PORT5)\n\n# Drive motors (left/right) – right side is reversed\nleft_motor = Motor(Ports.PORT1, 1.0, False)   # left drive\nright_motor = Motor(Ports.PORT2, 1.0, True)   # right drive (reversed)\n\n# Arm motor\narm_motor = Motor(Ports.PORT6, 1.0, False)    # arm / lift\n\n# Drivetrain (not used for this task, but created per robot spec)\ndrive = DriveTrain(left_motor, right_motor, 200, 173, 76, MM, 1)\n\n# Raise arm half a turn (180°) at 50% speed\narm_motor.spin_for(FORWARD, 180, DEGREES, 50, PERCENT)\n\n# Lower arm half a turn (180°) at 50% speed\narm_motor.spin_for(REVERSE, 180, DEGREES, 50, PERCENT)\n\n# End of program – stop all motors\nleft_motor.stop()\nright_motor.stop()\narm_motor.stop()",
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "vex-v5-gearing",
+      "mode": "vex",
+      "platform": "v5",
+      "templateId": "v5-drive",
+      "request": "Which motor gear cartridge should I use for a fast V5 drive, and how do I set it in code?",
+      "tags": [
+        "gear",
+        "cartridge",
+        "motor",
+        "speed",
+        "drive",
+        "fast"
+      ],
+      "verifiedAt": 1798167676686,
+      "reply": "**Gear Cartridge Choice**\nFor a fast V5 drive, use the **red (100 RPM, 36:1) cartridge for high torque** or the **blue (600 RPM, 6:1) cartridge for maximum speed**. The standard green cartridge is 18:1 (200 RPM). If you want high speed while still maintaining pushing power, many competitive teams use the blue cartridge geared down slightly, or stick with green for a balanced drive. \n\n**Code Setup**\nIn VEXcode V5 Python, you pass the gear setting directly into the Motor constructor using position arguments. For a green cartridge (Ratio 18:1), your code looks like this:\n\n```python\nfrom vex import *\n\nbrain = Brain()\nleft_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)\nright_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)\n\n# If using blue cartridges, change RATIO_18_1 to RATIO_6_1:\n# left_motor = Motor(Ports.PORT1, GearSetting.RATIO_6_1, False)\n```\n\nRemember to pass every argument by position, never by keyword.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-v5-wall-sensor",
+      "mode": "vex",
+      "platform": "v5",
+      "templateId": "v5-sensors",
+      "request": "Which sensor should I use to stop when my robot gets close to a wall?",
+      "tags": [
+        "distance",
+        "sensor",
+        "wall",
+        "stop",
+        "object"
+      ],
+      "verifiedAt": 1798167696964,
+      "reply": "To stop your robot when it gets close to a wall, use the **V5 Distance Sensor**. It measures how far away objects are in millimeters.\n\nHere is a complete VEXcode V5 Python program that drives forward until the distance sensor reads less than 100 millimeters (10 cm), then stops:\n\n```python\nfrom vex import *\n\n# Initialize hardware based on your robot setup\nbrain = Brain()\nleft_drive = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)\nright_drive = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)\ndrivetrain = DriveTrain(left_drive, right_drive, 319.19, 295, 40, MM, 1)\ndistance_sensor = Distance(Ports.PORT4)\n\n# Start driving forward at 40% speed\ndrivetrain.drive(FORWARD, 40, PERCENT)\n\n# Wait until an object is closer than 100 mm\nwhile distance_sensor.object_distance(MM) > 100:\n    wait(20, MSEC)\n\n# Stop the drivetrain\ndrivetrain.stop()\n```\n\nMake sure your distance sensor is plugged into port 4 as wired on your robot lab setup.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-iq-match",
+      "mode": "vex",
+      "platform": "iq",
+      "templateId": "iq-arm",
+      "request": "Can I use the V5 Competition template with autonomous and driver_control on my IQ robot?",
+      "tags": [
+        "competition",
+        "match",
+        "iq",
+        "autonomous",
+        "driver"
+      ],
+      "verifiedAt": 1798167698307,
+      "reply": "**VEX Coach:**\n\nNo, you cannot use the V5 Competition template on your IQ robot. \n\nThe VEX IQ (2nd gen) Python API does not include a Competition class or the autonomous and driver-control split structure. That template is exclusively for VEX V5.\n\nFor VEX IQ, write your code as a standard sequential script or use loops to handle driver control and autonomous tasks together. \n\nHere is how you set up your IQ arm robot hardware in VEXcode IQ Python:\n\n```python\nfrom vex import *\n\n# Brain and sensors\nbrain = Brain()\ngyro = Gyro(Ports.PORT3)\ndistance = Distance(Ports.PORT4)\ntouch_led = Touchled(Ports.PORT5)\n\n# Motors\nleft_drive_motor = Motor(Ports.PORT1, 1.0, False)\nright_drive_motor = Motor(Ports.PORT2, 1.0, True)\narm_motor = Motor(Ports.PORT6, 1.0, False)\n\n# Drivetrain\ndrivetrain = SmartDrive(left_drive_motor, right_drive_motor, gyro, 200, 173, 76, MM, 1)\n\n# Example action\ndrivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)\n```\n\nCheck the official VEX Robotics rules for this season to see how autonomous and driver-controlled periods are managed in your specific IQ competition.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-v5-intake-direction",
+      "mode": "vex",
+      "platform": "v5",
+      "templateId": "v5-arm",
+      "request": "My intake motor spins the wrong way when it collects. How do I fix it?",
+      "tags": [
+        "intake",
+        "motor",
+        "reverse",
+        "direction",
+        "spin",
+        "collect"
+      ],
+      "verifiedAt": 1798167725159,
+      "reply": "**Fixing Intake Direction**\n\nIf your intake roller spins the wrong way, you have two ways to fix it: wiring or code. \n\n**Option 1: Change the Code**\nYou can invert the motor direction directly in the `Motor` constructor by changing the third argument from `False` to `True`. For your intake motor on Port 4, update your definition like this:\n\n```python\nfrom vex import *\n\nbrain = Brain()\n# Changing the third argument to True reverses the motor direction\nintake_roller = Motor(Ports.PORT4, GearSetting.RATIO_18_1, True)\n```\n\n**Option 2: Reverse Your Spin Commands**\nIf you prefer not to change the motor definition, you can simply change `FORWARD` to `REVERSE` in your code whenever you command the intake to collect:\n\n```python\n# Instead of spinning forward to collect, spin in reverse\nintake_roller.spin(REVERSE, 50, PERCENT)\n```\n\nMake sure to pass all arguments by position, never by keyword.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-v5-bumper-wiring",
+      "mode": "vex",
+      "platform": "v5",
+      "templateId": "v5-sensors",
+      "request": "Which port does the Bumper Switch plug into on this robot, and how do I read it in code?",
+      "reply": "**Port Connection**\nThe Bumper Switch plugs directly into the V5 Brain 3-wire port A (which is its default 3-wire port). \n\n**Code Setup**\nIn VEXcode V5 Python, you instantiate the Bumper connected to the 3-wire port using `brain.three_wire_port.a`. Use the `.pressing()` method to check its state. Here is a complete example:\n\n```python\nfrom vex import *\n\nbrain = Brain()\nbumper = Bumper(brain.three_wire_port.a)\n\nwhile True:\n    if bumper.pressing():\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper pressed!\")\n    else:\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper released\")\n    wait(20, MSEC)\n```\n\nRemember to pass every argument by position, never by keyword.",
+      "tags": [
+        "bumper",
+        "wire",
+        "port",
+        "sensor",
+        "code"
+      ],
+      "verifiedAt": 1798168368145,
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    }
+  ]
+}

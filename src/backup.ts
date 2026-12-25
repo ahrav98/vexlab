@@ -1,13 +1,17 @@
 import { cleanChatList } from './clipboard';
 import type { ChatMsg } from './clipboard';
-import { cleanRobotPathBook } from './pathStore';
+import { ROUTE_FILE_KIND, cleanRobotPathBook } from './pathStore';
 import type { PathRouteBook } from './pathStore';
 import { cloneRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
-import type { Robot } from './types';
+import type { Robot, SavedProgram } from './types';
 
 export const BACKUP_APP = 'VEX Lab';
 export const BACKUP_VERSION = 1;
+export const ROBOT_FILE_KIND = 'robot';
+export const ROBOT_FILE_VERSION = 1;
+/** Largest robot file the app accepts, in bytes. */
+export const ROBOT_FILE_MAX_BYTES = 4_000_000;
 
 /** Make a backup file with all robots, chats, saved routes, and field marks. */
 export function buildBackup(
@@ -119,6 +123,68 @@ export function mergeBackupChats(
   return next;
 }
 
+/** Make one robot file with the build, hardware, programs, and saved routes of one robot. */
+export function buildRobotFile(robot: Robot, pathBook?: PathRouteBook | null): string {
+  const cleanBook = pathBook ? cleanRobotPathBook(robot, pathBook) : null;
+  return JSON.stringify(
+    {
+      app: BACKUP_APP,
+      kind: ROBOT_FILE_KIND,
+      version: ROBOT_FILE_VERSION,
+      exportedAt: new Date().toISOString(),
+      robot: cloneRobot(robot),
+      paths: cleanBook,
+    },
+    null,
+    2,
+  );
+}
+
+export type RobotFileParseResult =
+  | { ok: true; robot: Robot; pathBook: PathRouteBook | null }
+  | { ok: false; error: string };
+
+/** Read one robot file, clean the robot and programs, and fit its routes to the robot field. */
+export function parseRobotFile(text: string): RobotFileParseResult {
+  if (typeof text !== 'string') {
+    return { ok: false, error: 'That file is not a VEX Lab robot file.' };
+  }
+  if (text.length > ROBOT_FILE_MAX_BYTES) {
+    return { ok: false, error: 'That robot file is too large. Use a VEX Lab robot file under 4 MB.' };
+  }
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return { ok: false, error: 'That file is not a VEX Lab robot file. It is not valid JSON.' };
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { ok: false, error: 'That file is not a VEX Lab robot file.' };
+  }
+  const raw = data as Record<string, unknown>;
+  if (raw.app !== BACKUP_APP || raw.kind !== ROBOT_FILE_KIND) {
+    if (raw.app === BACKUP_APP && raw.kind === undefined && Array.isArray(raw.robots)) {
+      return { ok: false, error: 'That file is a VEX Lab backup, not a robot file. Use Load backup to open it.' };
+    }
+    if (raw.app === BACKUP_APP && raw.kind === ROUTE_FILE_KIND) {
+      return { ok: false, error: 'That file is a Path planner route file, not a robot file.' };
+    }
+    return { ok: false, error: 'That file is not a VEX Lab robot file.' };
+  }
+  if (typeof raw.version === 'number' && raw.version > ROBOT_FILE_VERSION) {
+    return { ok: false, error: 'That robot file came from a newer version of VEX Lab. Update the app and try again.' };
+  }
+  if (!raw.robot || typeof raw.robot !== 'object' || Array.isArray(raw.robot)) {
+    return { ok: false, error: 'This robot file has no robot in it.' };
+  }
+  const robot = normalizeRobot(raw.robot);
+  if (!robot) {
+    return { ok: false, error: 'This robot file has no usable robot in it.' };
+  }
+  const pathBook = raw.paths ? cleanRobotPathBook(robot, raw.paths) : null;
+  return { ok: true, robot, pathBook };
+}
+
 /** Add backup robots to the latest robot list with unique names. */
 export function mergeBackupRobots(robots: Robot[], pending: PendingBackupRobot[], now = Date.now()): Robot[] {
   const names = robots.map((r) => r.name);
@@ -146,8 +212,26 @@ function fromBase64Url(text: string): Uint8Array {
   return bytes;
 }
 
-/** Pack a robot into a short text for a share link. Saved programs and chat stay private. */
-export function encodeShareRobot(robot: Robot): string {
+/** Longest share token the app accepts, in URL-safe base64 characters. */
+export const SHARE_TOKEN_MAX = 200000;
+
+export interface ShareOptions {
+  /** Also put the robot's saved programs in the link. Off by default. */
+  includePrograms?: boolean;
+}
+
+/** Clean saved programs for a share link. Undo records and chat stay private. */
+function sharePrograms(robot: Robot): SavedProgram[] {
+  const list = Array.isArray(robot.programs) ? robot.programs : [];
+  if (list.length === 0) return [];
+  const cleaned = normalizeRobot({ parts: [], programs: list });
+  if (!cleaned) return [];
+  return cleaned.programs.slice(0, 30).map(({ undoFix: _undoFix, ...rest }) => rest);
+}
+
+/** Pack a robot into a short text for a share link. By default saved programs and chat stay private. */
+export function encodeShareRobot(robot: Robot, includePrograms = false): string {
+  const programs = includePrograms ? sharePrograms(robot) : [];
   const payload = {
     v: 1,
     robot: {
@@ -162,17 +246,25 @@ export function encodeShareRobot(robot: Robot): string {
         ...(p.role ? { role: p.role } : {}),
       })),
       ...(robot.hardware ? { hardware: robot.hardware } : {}),
+      ...(robot.layoutApproximate ? { layoutApproximate: true } : {}),
+      ...(programs.length > 0 ? { programs } : {}),
     },
   };
   return toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
 }
 
 /** Build a link that opens a copy of the robot, for example https://host/#share=... */
-export function buildShareLink(robot: Robot, base?: string): string {
+export function buildShareLink(robot: Robot, base?: string, opts: ShareOptions | boolean = {}): string {
+  const includePrograms = typeof opts === 'boolean' ? opts : Boolean(opts?.includePrograms);
   const rawBase =
     base ?? (typeof location !== 'undefined' ? location.origin + location.pathname : 'https://vexlab.local/');
   const cleanBase = rawBase.split('#')[0];
-  return `${cleanBase}#share=${encodeShareRobot(robot)}`;
+  return `${cleanBase}#share=${encodeShareRobot(robot, includePrograms)}`;
+}
+
+/** True when a link with the robot and its saved programs fits under the share link limit. */
+export function canSharePrograms(robot: Robot): boolean {
+  return encodeShareRobot(robot, true).length <= SHARE_TOKEN_MAX;
 }
 
 /** Read a shared robot from a link hash such as "#share=...". Returns null when the data is bad. */
@@ -181,7 +273,7 @@ export function parseShareHash(hash: string): Robot | null {
   const clean = hash.startsWith('#') ? hash.slice(1) : hash;
   if (!clean.startsWith('share=')) return null;
   const token = clean.slice('share='.length);
-  if (!token || token.length > 200000) return null;
+  if (!token || token.length > SHARE_TOKEN_MAX) return null;
   try {
     const bytes = fromBase64Url(token);
     const data = JSON.parse(new TextDecoder().decode(bytes)) as { v?: unknown; robot?: unknown };

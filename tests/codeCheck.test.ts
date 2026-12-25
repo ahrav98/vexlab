@@ -4,6 +4,7 @@ import { checkCode } from '../src/codeCheck.ts';
 import { localGenerateCode } from '../src/codegen.ts';
 import {
   iqRobot,
+  iqRobotParts,
   mkPart,
   mkRobot,
   noMotorRobot,
@@ -15,6 +16,12 @@ import {
 
 const HEAD = 'from vex import *\nbrain = Brain()\n';
 
+function iqSmartBumperRobot() {
+  const parts = iqRobotParts();
+  parts.push(mkPart('iq-bumper', { id: 'iq-bumper', x: 10, y: 3, port: '6', label: 'Bumper' }));
+  return mkRobot('IQ Smart Bumper', parts);
+}
+
 test('built-in generated code passes the code checker for V5, IQ, and match programs', () => {
   const cases: { robot: ReturnType<typeof v5Drive>; request: string; match?: boolean }[] = [
     { robot: v5Drive(), request: 'drive forward 24 inches' },
@@ -25,8 +32,10 @@ test('built-in generated code passes the code checker for V5, IQ, and match prog
     { robot: v5ArmRobot(), request: 'drive forward until an object is near' },
     { robot: v5ArmRobot(), request: 'lift the arm and spin the intake' },
     { robot: v5BumperRobot(), request: 'drive forward until the bumper is pressed' },
+    { robot: v5BumperRobot('c'), request: 'drive forward until the bumper is pressed' },
     { robot: iqRobot(), request: 'drive forward 2 tiles' },
     { robot: iqRobot(), request: 'drive until an object is near' },
+    { robot: iqSmartBumperRobot(), request: 'drive forward until the bumper is pressed' },
     { robot: oneMotorRobot(), request: 'spin the motor forward' },
     { robot: noMotorRobot(), request: 'hello' },
   ];
@@ -319,7 +328,55 @@ test('Bumper Switch matches V5 3-wire use and is rejected on IQ or a robot witho
 
   const wrongPort = checkCode(v5BumperRobot(), `${HEAD}bumper = Bumper(Ports.PORT1)\n`);
   assert.equal(wrongPort.warnings.length, 1);
-  assert.match(wrongPort.warnings[0].message, /plugs into a 3-wire port/);
+  assert.match(wrongPort.warnings[0].message, /plugs into a 3-wire port: 'Bumper\(brain\.three_wire_port\.a\)'/);
+});
+
+test('Bumper Switch 3-wire port in code must match the port set in the Builder', () => {
+  const robot = v5BumperRobot('b');
+  assert.deepEqual(checkCode(robot, `${HEAD}bumper = Bumper(brain.three_wire_port.b)\n`).warnings, []);
+
+  const mismatch = checkCode(robot, `${HEAD}bumper = Bumper(brain.three_wire_port.a)\n`);
+  assert.equal(mismatch.warnings.length, 1);
+  assert.equal(mismatch.warnings[0].level, 'error');
+  assert.match(
+    mismatch.warnings[0].message,
+    /Bumper Switch is set to 3-wire port B in the Builder, but this line uses port A\./,
+  );
+
+  const outOfRange = checkCode(robot, `${HEAD}bumper = Bumper(brain.three_wire_port.i)\n`);
+  assert.equal(outOfRange.warnings.length, 1);
+  assert.equal(outOfRange.warnings[0].level, 'error');
+  assert.match(outOfRange.warnings[0].message, /3-wire port 'i' does not exist\. V5 has 3-wire ports A to H/);
+
+  const missing = checkCode(robot, `${HEAD}bumper = Bumper(Ports.PORT1)\n`);
+  assert.equal(missing.warnings.length, 1);
+  assert.match(missing.warnings[0].message, /brain\.three_wire_port\.b/);
+
+  // A second Bumper Switch can still use its own 3-wire port.
+  const parts = v5BumperRobot('b').parts;
+  parts.push(mkPart('bumper', { id: 'bumper2', x: 12, y: 3, label: 'Rear bumper', wire: 'c' }));
+  const two = mkRobot('Two bumpers', parts);
+  assert.deepEqual(checkCode(two, `${HEAD}rear = Bumper(brain.three_wire_port.c)\n`).warnings, []);
+});
+
+test('IQ Bumper Switch uses Bumper(Ports.PORTn) and is checked against the robot port', () => {
+  const robot = iqSmartBumperRobot();
+  assert.deepEqual(checkCode(robot, `${HEAD}bumper = Bumper(Ports.PORT6)\nbumper.pressing()\n`).warnings, []);
+
+  const v5Style = checkCode(robot, `${HEAD}bumper = Bumper(brain.three_wire_port.a)\n`);
+  assert.equal(v5Style.warnings.length, 1);
+  assert.equal(v5Style.warnings[0].level, 'error');
+  assert.match(v5Style.warnings[0].message, /which V5 only has/);
+  assert.match(v5Style.warnings[0].message, /Bumper\(Ports\.PORTn\)/);
+
+  const wrongPort = checkCode(robot, `${HEAD}bumper = Bumper(Ports.PORT1)\n`);
+  assert.equal(wrongPort.warnings.length, 1);
+  assert.equal(wrongPort.warnings[0].level, 'error');
+  assert.match(wrongPort.warnings[0].message, /Port 1 has IQ Smart Motor.*does not match that part/);
+
+  const missingPart = checkCode(iqRobot(), `${HEAD}bumper = Bumper(Ports.PORT6)\n`);
+  assert.equal(missingPart.warnings.length, 1);
+  assert.match(missingPart.warnings[0].message, /This robot has no IQ Bumper Switch/);
 });
 
 test('DriveTrain and SmartDrive use the robot left/right drive motors and gyro', () => {

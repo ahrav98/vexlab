@@ -4,11 +4,11 @@ import type { HardwareOptions } from './hardware';
 
 /** One motion step found in generated code. */
 export type PlanStep =
-  | { kind: 'drive'; direction: 'forward' | 'backward'; inches: number; label: string }
-  | { kind: 'turn'; direction: 'left' | 'right'; degrees: number; label: string }
-  | { kind: 'heading'; degrees: number; label: string }
-  | { kind: 'motor'; name: string; direction: 'forward' | 'reverse'; degrees: number; label: string }
-  | { kind: 'wait'; seconds: number; label: string };
+  | { kind: 'drive'; direction: 'forward' | 'backward'; inches: number; label: string; line?: number }
+  | { kind: 'turn'; direction: 'left' | 'right'; degrees: number; label: string; line?: number }
+  | { kind: 'heading'; degrees: number; label: string; line?: number }
+  | { kind: 'motor'; name: string; direction: 'forward' | 'reverse'; degrees: number; label: string; line?: number }
+  | { kind: 'wait'; seconds: number; label: string; line?: number };
 
 /** One frame of the dry-run timeline. x and y are in grid cells. */
 export interface SimFrame {
@@ -18,6 +18,8 @@ export interface SimFrame {
   label: string;
   /** How long this step takes on screen, in milliseconds. */
   duration: number;
+  /** 1-based source code line for this step, when the plan came from parsed code. */
+  line?: number;
 }
 
 /** Preview scale: 6 inches of driving moves the marker one grid cell. */
@@ -72,8 +74,10 @@ export function parseProgramPlan(code: string): PlanStep[] {
   const steps: PlanStep[] = [];
   if (!code) return steps;
   const lines = code.replace(/\r\n?/g, '\n').split('\n');
-  for (const rawLine of lines) {
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
     if (steps.length >= MAX_STEPS) break;
+    const rawLine = lines[lineIndex];
+    const sourceLine = lineIndex + 1;
     // Remove comments and string literals so text inside print(...) is never read as motion.
     const noComment = stripCommentsAndStrings(rawLine);
     for (const piece of noComment.split(';')) {
@@ -96,6 +100,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
             direction: dir,
             inches: shown,
             label: `Drive ${dir} ${shown} in.`,
+            line: sourceLine,
           });
         }
         continue;
@@ -106,7 +111,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
         const deg = parseFloat(heading[1]);
         if (Number.isFinite(deg)) {
           const norm = ((deg % 360) + 360) % 360;
-          steps.push({ kind: 'heading', degrees: norm, label: `Turn to heading ${fmtDegrees(round1(norm))}°` });
+          steps.push({ kind: 'heading', degrees: norm, label: `Turn to heading ${fmtDegrees(round1(norm))}°`, line: sourceLine });
         }
         continue;
       }
@@ -117,7 +122,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
         const deg = Math.min(Math.abs(parseFloat(turn[3])), 1080);
         if (Number.isFinite(deg)) {
           const shown = round1(deg);
-          steps.push({ kind: 'turn', direction: dir, degrees: shown, label: `Turn ${dir} ${fmtDegrees(shown)}°` });
+          steps.push({ kind: 'turn', direction: dir, degrees: shown, label: `Turn ${dir} ${fmtDegrees(shown)}°`, line: sourceLine });
         }
         continue;
       }
@@ -138,7 +143,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
         } else {
           label = `${name} spins ${dir} ${fmtDegrees(shown)}°`;
         }
-        steps.push({ kind: 'motor', name, direction: dir, degrees: shown, label });
+        steps.push({ kind: 'motor', name, direction: dir, degrees: shown, label, line: sourceLine });
         continue;
       }
 
@@ -148,7 +153,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
         const secs = /^m/i.test(wait[2]) ? value / 1000 : value;
         // Tiny waits (like wait(20, MSEC) in joystick loops) are loop pacing, not a step to show.
         if (Number.isFinite(secs) && secs >= 0.1) {
-          steps.push({ kind: 'wait', seconds: Math.min(secs, 60), label: `Wait ${round1(secs)} s` });
+          steps.push({ kind: 'wait', seconds: Math.min(secs, 60), label: `Wait ${round1(secs)} s`, line: sourceLine });
         }
       }
     }
@@ -201,7 +206,14 @@ export function buildTimeline(plan: PlanStep[], options?: HardwareOptions): SimF
     } else {
       duration = Math.round(clamp(step.seconds * 1000, 350, 1600));
     }
-    frames.push({ x: round1(x * 100) / 100, y: round1(y * 100) / 100, heading: round1(heading * 100) / 100, label, duration });
+    frames.push({
+      x: round1(x * 100) / 100,
+      y: round1(y * 100) / 100,
+      heading: round1(heading * 100) / 100,
+      label,
+      duration,
+      ...(step.line !== undefined ? { line: step.line } : {}),
+    });
   }
   return frames;
 }

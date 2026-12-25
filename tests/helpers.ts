@@ -1,5 +1,5 @@
 import { getPart } from '../src/parts.ts';
-import type { MotorRole, PlacedPart, Robot, Rotation, SavedProgram } from '../src/types.ts';
+import type { MotorRole, PlacedPart, Robot, Rotation, SavedProgram, ThreeWirePort } from '../src/types.ts';
 
 let seq = 0;
 
@@ -13,6 +13,7 @@ export function mkPart(
     label?: string;
     role?: MotorRole;
     rotation?: Rotation;
+    wire?: ThreeWirePort;
   } = {},
 ): PlacedPart {
   seq += 1;
@@ -27,6 +28,7 @@ export function mkPart(
     port: opts.port ?? '',
   };
   if (opts.role) placed.role = opts.role;
+  if (opts.wire) placed.threeWirePort = opts.wire;
   return placed;
 }
 
@@ -69,9 +71,9 @@ export function v5ArmRobot(): Robot {
   return mkRobot('V5 Arm', v5ArmParts());
 }
 
-export function v5BumperRobot(): Robot {
+export function v5BumperRobot(wire?: ThreeWirePort): Robot {
   const parts = v5DriveParts();
-  parts.push(mkPart('bumper', { id: 'bumper', x: 10, y: 3, port: '8', label: 'Bumper' }));
+  parts.push(mkPart('bumper', { id: 'bumper', x: 10, y: 3, port: '8', label: 'Bumper', wire }));
   return mkRobot('V5 Bumper', parts);
 }
 

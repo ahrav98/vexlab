@@ -1,5 +1,5 @@
-import { getPart, partPlatform } from './parts';
-import type { MotorRole, Part, PlacedPart, Robot } from './types';
+import { bumperWirePort, getPart, partPlatform } from './parts';
+import type { MotorRole, Part, PlacedPart, Robot, ThreeWirePort } from './types';
 
 export const MOTOR_ROLES: MotorRole[] = ['left', 'right', 'arm', 'intake', 'unused'];
 
@@ -192,6 +192,28 @@ export function checkRobot(robot: Robot): RobotCheckItem[] {
     });
   }
 
+  // Bumper Switch 3-wire ports on V5.
+  if (hasV5) {
+    const wireUse = new Map<ThreeWirePort, { placed: PlacedPart; part: Part }[]>();
+    for (const e of entries) {
+      if (e.part.id !== 'bumper') continue;
+      const wire = bumperWirePort(e.placed);
+      const list = wireUse.get(wire) || [];
+      list.push(e);
+      wireUse.set(wire, list);
+    }
+    for (const [wire, list] of wireUse) {
+      if (list.length < 2) continue;
+      items.push({
+        id: `wire-dupe-${wire}`,
+        level: 'error',
+        title: `3-wire port ${wire.toUpperCase()} is used by ${list.length} Bumper Switches`,
+        detail: `${list.map((x) => x.placed.label).join(', ')} share 3-wire port ${wire.toUpperCase()}. Each Bumper Switch needs its own 3-wire port.`,
+        partId: list[1].placed.id,
+      });
+    }
+  }
+
   // Motor roles.
   const motors = resolveMotorRoles(robot);
   for (const role of ['left', 'right', 'arm', 'intake'] as MotorRole[]) {
@@ -224,14 +246,14 @@ export function checkRobot(robot: Robot): RobotCheckItem[] {
   }
 
   // IQ limits of the built-in generator.
-  const bumper = entries.find((e) => e.part.id === 'bumper');
-  if (bumper && hasIq && !hasV5) {
+  const v5Bumper = entries.find((e) => e.part.id === 'bumper');
+  if (v5Bumper && hasIq && !hasV5) {
     items.push({
       id: 'iq-bumper',
       level: 'warn',
-      title: 'Bumper Switch is not in IQ code',
-      detail: 'The built-in generator writes Bumper Switch stops for V5 only. Use the V5 kit for bumper examples, or ask the AI in Code Mode.',
-      partId: bumper.placed.id,
+      title: 'V5 Bumper Switch is not in IQ code',
+      detail: 'The V5 Bumper Switch uses a 3-wire port. Add the IQ Bumper Switch for VEX IQ code, or use the V5 kit for this part.',
+      partId: v5Bumper.placed.id,
     });
   }
 

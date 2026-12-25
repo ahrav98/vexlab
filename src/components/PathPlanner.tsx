@@ -122,7 +122,7 @@ function hitWarning(hits: RouteHit[], ending: string): string {
 }
 
 const ROUTE_STORAGE_ERROR =
-  'Browser storage is blocked or full. Route changes are not saved. Free up space or allow storage, then try again.';
+  'This tab is read-only, or browser storage is blocked or full. Route changes are not saved. Free up space or allow storage, then try again.';
 
 function cleanRouteName(value: string, fallback: string): string {
   return value.trim().slice(0, ROUTE_NAME_MAX) || fallback;
@@ -305,7 +305,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       const name = cleanRouteName(latest.routeName, saved.name);
       const nextRoutes = routeWithDraft(latest.routes, latest.activeId, name, latest.plan, field);
       if (!savePathBook(robotIdRef.current, { activeId: latest.activeId, routes: nextRoutes }, field)) {
-        notifyRef.current?.('Could not save your route changes before leaving. Browser storage is blocked or full.');
+        notifyRef.current?.('Could not save your route changes before leaving. This tab is read-only, or browser storage is blocked or full.');
       }
     };
   }, []);
@@ -331,7 +331,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!dirty) return;
     const nextRoutes = routeWithDraft(routes, activeId, cleanName, plan, field);
     if (!persistBook(nextRoutes, activeId)) {
-      onNotify?.('Could not save this route. Browser storage is blocked or full.');
+      onNotify?.('Could not save this route. This tab is read-only, or browser storage is blocked or full.');
       return;
     }
     setRoutes(nextRoutes);
@@ -348,7 +348,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       const savedName = cleanRouteName(routeName, activeRoute.name);
       const nextRoutes = routeWithDraft(routes, activeId, savedName, plan, field);
       if (!persistBook(nextRoutes, target.id)) {
-        onNotify?.(`Could not save “${savedName}” before switching. Browser storage is blocked or full.`);
+        onNotify?.(`Could not save “${savedName}” before switching. This tab is read-only, or browser storage is blocked or full.`);
         return;
       }
       if (dryRun.bar) dryRun.close();
@@ -361,7 +361,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     if (!persistBook(routes, target.id)) {
-      onNotify?.(`Could not switch to “${target.name}”. Browser storage is blocked or full.`);
+      onNotify?.(`Could not switch to “${target.name}”. This tab is read-only, or browser storage is blocked or full.`);
       return;
     }
     if (dryRun.bar) dryRun.close();
@@ -384,8 +384,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!persistBook(nextRoutes, fresh.id)) {
       onNotify?.(
         savedDraft
-          ? `Could not save “${savedDraft}” before starting a new route. Browser storage is blocked or full.`
-          : 'Could not start a new route. Browser storage is blocked or full.',
+          ? `Could not save “${savedDraft}” before starting a new route. This tab is read-only, or browser storage is blocked or full.`
+          : 'Could not start a new route. This tab is read-only, or browser storage is blocked or full.',
       );
       return;
     }
@@ -415,8 +415,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!persistBook(nextRoutes, copy.id)) {
       onNotify?.(
         savedDraft
-          ? `Could not save “${savedDraft}” before duplicating it. Browser storage is blocked or full.`
-          : `Could not duplicate “${activeDisplayName}”. Browser storage is blocked or full.`,
+          ? `Could not save “${savedDraft}” before duplicating it. This tab is read-only, or browser storage is blocked or full.`
+          : `Could not duplicate “${activeDisplayName}”. This tab is read-only, or browser storage is blocked or full.`,
       );
       return;
     }
@@ -447,7 +447,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       return;
     }
     if (!persistBook(remaining, next.id)) {
-      onNotify?.(`Could not delete “${deletedName}”. Browser storage is blocked or full.`);
+      onNotify?.(`Could not delete “${deletedName}”. This tab is read-only, or browser storage is blocked or full.`);
       return;
     }
     if (dryRun.bar) dryRun.close();
@@ -496,8 +496,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (!persistBook(nextRoutes, imported.id)) {
       onNotify?.(
         savedDraft
-          ? `Could not save “${savedDraft}” before importing. Browser storage is blocked or full.`
-          : `Could not import “${name}”. Browser storage is blocked or full.`,
+          ? `Could not save “${savedDraft}” before importing. This tab is read-only, or browser storage is blocked or full.`
+          : `Could not import “${name}”. This tab is read-only, or browser storage is blocked or full.`,
       );
       return;
     }

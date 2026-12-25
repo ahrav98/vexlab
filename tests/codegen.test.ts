@@ -111,6 +111,16 @@ test('bumper loop uses 40% by default and honors 80%', () => {
   assert.match(fast.code, /drivetrain\.drive\(FORWARD, 80, PERCENT\)/);
 });
 
+test('bumper code, notes, and robot context use the 3-wire port set in the Builder', () => {
+  const robot = v5BumperRobot('b');
+  const res = localGenerateCode(robot, 'drive until the bumper is pressed');
+  assert.match(res.code, /bumper = Bumper\(brain\.three_wire_port\.b\)  # Bumper Switch in V5 3-wire port B/);
+  assert.match(res.explanation, /plug the Bumper Switch into 3-wire port B/);
+  assert.match(res.explanation, /brain\.three_wire_port\.b/);
+  assert.ok(!res.code.includes('three_wire_port.a'));
+  assert.match(robotContext(robot), /Bumper Switch "Bumper" \(sensor, V5 \/ IQ\) at col 11, row 4, V5 3-wire port B/);
+});
+
 test('optical loop uses 35% by default and honors 70%', () => {
   const def = localGenerateCode(v5ArmRobot(), 'drive until the optical sensor sees red');
   assert.match(def.code, /while optical_sensor\.color\(\) != Color\.RED:/);
@@ -248,6 +258,21 @@ test('an IQ bumper request writes safe code instead of an unrelated demo drive',
   const withStop = localGenerateCode(robot, 'drive forward until the bumper is pressed, then stop');
   assert.ok(!withStop.code.includes('drive_for'));
   assert.ok(!withStop.code.includes('turn_for'));
+});
+
+test('IQ Bumper Switch generates a smart-port bumper loop in IQ code', () => {
+  const parts = iqRobotParts();
+  parts.push(mkPart('iq-bumper', { id: 'iq-bumper', x: 10, y: 3, port: '6', label: 'Bumper' }));
+  const robot = mkRobot('IQ Smart Bumper', parts);
+
+  const res = localGenerateCode(robot, 'drive forward until the bumper is pressed');
+  assert.equal(res.platform, 'iq');
+  assert.match(res.code, /bumper = Bumper\(Ports\.PORT6\)/);
+  assert.match(res.code, /while not bumper\.pressing\(\):/);
+  assert.ok(!res.code.includes('three_wire_port'));
+  assert.ok(!res.code.includes('Add the missing part'));
+  assert.match(res.explanation, /IQ Bumper Switch into smart port 6/);
+  assert.ok(!res.explanation.includes('does not support the Bumper Switch'));
 });
 
 test('a single drive motor can run a bumper loop directly', () => {

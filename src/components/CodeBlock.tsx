@@ -4,8 +4,10 @@ import { copyText } from '../clipboard';
 import { checkCode } from '../codeCheck';
 import { robotContext } from '../codegen';
 import { makeFix } from '../fixUndo';
+import { localFixCode } from '../localFix';
 import { newId } from '../storage';
 import type { AppliedAiFix, Robot } from '../types';
+import { CodeDiff } from './CodeDiff';
 
 interface Props {
   code: string;
@@ -32,6 +34,12 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
   const [fixBusy, setFixBusy] = useState(false);
   const [fixError, setFixError] = useState<string | null>(null);
   const [fixNote, setFixNote] = useState<string | null>(null);
+  const [pendingFix, setPendingFix] = useState<{
+    robotId: string;
+    fixed: string;
+    source: 'ai' | 'quick';
+    changes: string[];
+  } | null>(null);
   const [activeLine, setActiveLine] = useState<number | null>(null);
   const copyTimer = useRef<number | null>(null);
   const saveTimer = useRef<number | null>(null);
@@ -66,6 +74,7 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
     setConfirmSave(false);
     setActiveLine(null);
     setFixError(null);
+    setPendingFix(null);
     if (expectedCodeRef.current !== code) {
       expectedCodeRef.current = null;
       setFixNote(null);
@@ -113,18 +122,63 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
       setFixNote('AI returned the same code. Try again or fix the lines by hand.');
       return;
     }
-    const fix: AppliedAiFix = makeFix(code, fixed, undoFix, newId());
-    expectedCodeRef.current = fixed;
-    onApplyFix(fixed, fix);
-    setFixNote('AI updated the code. Review it, then save, download, or dry run.');
-    preRef.current?.focus({ preventScroll: true });
+    setPendingFix({ robotId: robot.id, fixed, source: 'ai', changes: [] });
+    setFixNote('Review the AI changes, then use or cancel the fix.');
+  }
+
+  function onQuickFix() {
+    if (!robot || !hasProblems || !onApplyFix || fixBusy || pendingFix) return;
+    setFixError(null);
+    setFixNote(null);
+    const res = localFixCode(robot, code);
+    if (!res.ok) {
+      setFixError(res.reason);
+      return;
+    }
+    const fixed = res.code.replace(/\r\n?/g, '\n').trim();
+    if (fixed === code.trim()) {
+      setFixNote('The simple fix made no change. Use Fix with AI or edit the code by hand.');
+      return;
+    }
+    setPendingFix({ robotId: robot.id, fixed, source: 'quick', changes: res.changes });
+    setFixNote('Review the simple fix, then use or cancel it.');
+  }
+
+  function acceptPendingFix() {
+    const pending = pendingFix;
+    if (!pending || !onApplyFix || fixBusy) return;
+    if (!robot || robot.id !== pending.robotId) {
+      setPendingFix(null);
+      setFixError('The robot changed. Run the fix again.');
+      return;
+    }
+    const fix: AppliedAiFix = makeFix(code, pending.fixed, undoFix, newId());
+    expectedCodeRef.current = pending.fixed;
+    setPendingFix(null);
+    setFixError(null);
+    onApplyFix(pending.fixed, fix);
+    setFixNote(
+      pending.source === 'quick'
+        ? 'Quick fix updated the code. Review it, then save, download, or dry run.'
+        : 'AI updated the code. Review it, then save, download, or dry run.',
+    );
+    window.requestAnimationFrame(() => preRef.current?.focus({ preventScroll: true }));
+  }
+
+  function cancelPendingFix() {
+    if (!pendingFix) return;
+    setPendingFix(null);
+    setFixError(null);
+    setFixNote('Fix canceled. The code was not changed.');
+    window.requestAnimationFrame(() => preRef.current?.focus({ preventScroll: true }));
   }
 
   function onUndoFixClick() {
     if (!undoFix || !onUndoFix || fixBusy || code !== undoFix.fixed) return;
     expectedCodeRef.current = undoFix.before;
     setFixError(null);
-    setFixNote('Restored the code from before the AI fix.');
+    setPendingFix(null);
+    setFixNote('Restored the code from before the fix.');
     onUndoFix(undoFix);
     preRef.current?.focus({ preventScroll: true });
   }
@@ -193,15 +247,30 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
           </button>
         </div>
       </div>
-      <pre className="code-pre" tabIndex={0} aria-label={`${langLabel} code`} ref={preRef}>
-        <code>
-          {code.split('\n').map((line, i) => (
-            <span key={i} className={activeLine === i + 1 ? 'code-line active' : 'code-line'}>
-              {line || ' '}
-            </span>
-          ))}
-        </code>
-      </pre>
+      {pendingFix ? (
+        <CodeDiff
+          before={code}
+          after={pendingFix.fixed}
+          note={
+            pendingFix.source === 'quick'
+              ? pendingFix.changes.join(' ')
+              : 'AI changed the code to fix the problems.'
+          }
+          busy={fixBusy}
+          onAccept={acceptPendingFix}
+          onCancel={cancelPendingFix}
+        />
+      ) : (
+        <pre className="code-pre" tabIndex={0} aria-label={`${langLabel} code`} ref={preRef}>
+          <code>
+            {code.split('\n').map((line, i) => (
+              <span key={i} className={activeLine === i + 1 ? 'code-line active' : 'code-line'}>
+                {line || ' '}
+              </span>
+            ))}
+          </code>
+        </pre>
+      )}
       {(fixError || fixNote || canUndoFix) && (
         <div className="code-fix-bar">
           <div className="code-fix-copy">
@@ -221,10 +290,10 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
               type="button"
               className="copy-btn ghost code-undo-btn"
               onClick={onUndoFixClick}
-              disabled={fixBusy}
-              title="Restore the code from before this AI fix"
+              disabled={fixBusy || Boolean(pendingFix)}
+              title="Restore the code from before this fix"
             >
-              Undo AI fix
+              Undo fix
             </button>
           )}
         </div>
@@ -238,15 +307,26 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
             </span>
             <span className="code-check-summary">{summary}</span>
             {hasProblems && onApplyFix && robot && (
-              <button
-                type="button"
-                className="copy-btn ghost ai-fix-btn"
-                onClick={() => void onFix()}
-                disabled={fixBusy}
-                title="Ask AI to fix these problems and update this code"
-              >
-                {fixBusy ? 'Fixing…' : 'Fix with AI'}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="copy-btn ghost quick-fix-btn"
+                  onClick={onQuickFix}
+                  disabled={fixBusy || Boolean(pendingFix)}
+                  title="Fix simple code problems without AI"
+                >
+                  Quick fix
+                </button>
+                <button
+                  type="button"
+                  className="copy-btn ghost ai-fix-btn"
+                  onClick={() => void onFix()}
+                  disabled={fixBusy || Boolean(pendingFix)}
+                  title="Ask AI to fix these problems and update this code"
+                >
+                  {fixBusy ? 'Fixing…' : 'Fix with AI'}
+                </button>
+              </>
             )}
           </div>
           {hasProblems && (

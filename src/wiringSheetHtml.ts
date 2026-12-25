@@ -1,5 +1,7 @@
 import { formatHardwareNumber } from './hardware';
+import { COLS, ROWS } from './parts';
 import { buildWiringSheet, formatPortList } from './wiringSheet';
+import type { WiringBuildItem, WiringLayoutPart, WiringSheet } from './wiringSheet';
 import type { Robot } from './types';
 
 function escapeHtml(value: string): string {
@@ -13,6 +15,123 @@ function escapeHtml(value: string): string {
 
 function countText(n: number, singular: string): string {
   return `${n} ${singular}${n === 1 ? '' : 's'}`;
+}
+
+/** Shorten a part label so it fits inside its box in the robot picture. Tall, narrow parts read top to bottom. */
+function fitLayoutLabel(label: string, w: number, h: number): string {
+  const clean = label.replace(/\s+/g, ' ').trim() || 'Part';
+  const vertical = h > w && w <= 1;
+  const length = vertical ? h : w;
+  const thickness = vertical ? w : h;
+  const max = Math.max(3, Math.floor(length * 6 * (thickness >= 2 ? 1.2 : 1)));
+  return clean.length > max ? `${clean.slice(0, Math.max(1, max - 1))}…` : clean;
+}
+
+function renderLayoutPart(p: WiringLayoutPart): string {
+  const esc = escapeHtml;
+  const x = p.x + 0.07;
+  const y = p.y + 0.07;
+  const w = Math.max(0.2, p.w - 0.14);
+  const h = Math.max(0.2, p.h - 0.14);
+  const cx = p.x + p.w / 2;
+  const cy = p.y + p.h / 2;
+  const small = p.w === 1 && p.h === 1;
+  const labelSize = small ? 0.19 : p.w >= 4 ? 0.3 : 0.25;
+  const hasTopBadge = Boolean(p.role || p.port !== null);
+  const vertical = h > w && p.w <= 1 && p.h >= 3;
+  const labelY = small ? p.y + p.h - 0.12 : vertical ? cy + 0.04 : cy + (hasTopBadge ? 0.14 : 0.04);
+  const labelTransform = vertical ? ` transform="rotate(-90 ${cx.toFixed(2)} ${cy.toFixed(2)})"` : '';
+  const shapes: string[] = [
+    `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${w.toFixed(2)}" height="${h.toFixed(2)}" rx="0.16" fill="${p.color}" fill-opacity="0.24" stroke="${p.color}" stroke-width="0.07" />`,
+  ];
+  // A corner dot marks a part that is turned, so rotation is visible as well as measured.
+  if (p.rotation !== 0) {
+    shapes.push(
+      `<circle class="layout-rot" cx="${(p.x + 0.22).toFixed(2)}" cy="${(p.y + p.h - 0.22).toFixed(2)}" r="0.07" fill="${p.color}" />`,
+    );
+  }
+  if (p.role) {
+    shapes.push(
+      `<text class="layout-role" x="${(p.x + 0.14).toFixed(2)}" y="${(p.y + 0.36).toFixed(2)}" font-size="0.22" font-weight="800">${esc(p.role)}</text>`,
+    );
+  }
+  if (p.port !== null) {
+    shapes.push(
+      `<text class="layout-port" x="${(p.x + p.w - 0.14).toFixed(2)}" y="${(p.y + 0.36).toFixed(2)}" text-anchor="end" font-size="0.22" font-weight="800">P${p.port}</text>`,
+    );
+  }
+  if (p.wireLabel) {
+    shapes.push(
+      `<text class="layout-wire" x="${(p.x + p.w - 0.14).toFixed(2)}" y="${(p.y + p.h - 0.16).toFixed(2)}" text-anchor="end" font-size="0.2" font-weight="700">${esc(p.wireLabel)}</text>`,
+    );
+  }
+  shapes.push(
+    `<text class="layout-label" x="${cx}" y="${labelY.toFixed(2)}" text-anchor="middle" font-size="${labelSize}"${labelTransform}>${esc(fitLayoutLabel(p.label, p.w, p.h))}</text>`,
+  );
+  const titleBits = [p.label, `${p.w}×${p.h} cells`, `rotation ${p.rotation}°`];
+  if (p.port !== null) titleBits.push(`Brain port ${p.port}`);
+  if (p.roleLabel) titleBits.push(p.roleLabel);
+  if (p.wireLabel) titleBits.push(`3-wire ${p.wireLabel.replace(/^3W\s*/, '')}`);
+  return `<g class="layout-part" data-part-id="${esc(p.partId)}" data-x="${p.x}" data-y="${p.y}" data-w="${p.w}" data-h="${p.h}" data-rotation="${p.rotation}"><title>${esc(titleBits.join(' · '))}</title>${shapes.join('')}</g>`;
+}
+
+/** Inline robot picture for the design sheet. It uses only inline SVG, so it prints offline. */
+export function renderRobotLayoutSvg(sheet: WiringSheet): string {
+  const esc = escapeHtml;
+  const grid: string[] = [];
+  for (let x = 0; x <= COLS; x += 1) {
+    grid.push(`<line x1="${x}" y1="0" x2="${x}" y2="${ROWS}" />`);
+  }
+  for (let y = 0; y <= ROWS; y += 1) {
+    grid.push(`<line x1="0" y1="${y}" x2="${COLS}" y2="${y}" />`);
+  }
+  const parts = sheet.layout.map(renderLayoutPart).join('');
+  const empty =
+    sheet.layout.length === 0
+      ? `<text class="layout-empty-text" x="${COLS / 2}" y="${ROWS / 2}" text-anchor="middle">No parts placed yet</text>`
+      : '';
+  const label = `Robot layout: ${sheet.robotName}. ${countText(sheet.layout.length, 'placed part')}.`;
+  return `<svg class="layout-svg" viewBox="-0.25 -0.25 ${COLS + 0.5} ${ROWS + 0.5}" role="img" aria-label="${esc(label)}" xmlns="http://www.w3.org/2000/svg">
+        <rect class="layout-bg" x="0" y="0" width="${COLS}" height="${ROWS}" rx="0.2" />
+        <g class="layout-grid">${grid.join('')}</g>
+        ${parts}${empty}
+      </svg>`;
+}
+
+function renderLayoutLegend(layout: WiringLayoutPart[]): string {
+  const seen = new Map<string, string>();
+  for (const p of layout) {
+    if (!seen.has(p.categoryLabel)) seen.set(p.categoryLabel, p.color);
+  }
+  return [...seen.entries()]
+    .map(
+      ([label, color]) =>
+        `<span class="legend-item"><span class="legend-swatch" style="background:${color}"></span>${escapeHtml(label)}</span>`,
+    )
+    .join('');
+}
+
+function renderBuildList(items: WiringBuildItem[], total: number): string {
+  const esc = escapeHtml;
+  if (items.length === 0) {
+    return '<p class="empty">No parts placed yet. Add parts in the Builder, then print a new sheet.</p>';
+  }
+  const rows = items
+    .map(
+      (item) => `<tr>
+          <td><strong>${esc(item.partName)}</strong></td>
+          <td>${esc(item.categoryLabel)}</td>
+          <td>${esc(item.kit)}</td>
+          <td class="qty">${item.quantity}</td>
+          <td>${item.labels.map(esc).join(', ')}</td>
+        </tr>`,
+    )
+    .join('');
+  return `<table class="build-table">
+        <thead><tr><th>Part</th><th>Type</th><th>Kit</th><th class="qty">Qty</th><th>Placed as</th></tr></thead>
+        <tbody>${rows}</tbody>
+        <tfoot><tr><td colspan="3">Total count</td><td class="qty">${total}</td><td>${countText(items.length, 'part type')}</td></tr></tfoot>
+      </table>`;
 }
 
 const SHEET_CSS = `
@@ -135,14 +254,40 @@ const SHEET_CSS = `
     .test-steps li > ul { margin: 5px 0 0; padding-left: 18px; }
     .test-steps li > ul li { margin-top: 3px; }
     .sheet-foot { margin-top: 22px; padding-top: 10px; border-top: 1px solid #cbd5e1; color: #4b5563; font-size: 11px; }
+    .layout-wrap { max-width: 720px; }
+    .layout-svg {
+      display: block;
+      width: 100%;
+      max-width: 720px;
+      height: auto;
+      margin-top: 10px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #f8fafc;
+    }
+    .layout-bg { fill: #ffffff; }
+    .layout-grid line { stroke: #e2e8f0; stroke-width: 0.025; }
+    .layout-label { fill: #111827; font-weight: 700; font-family: inherit; }
+    .layout-role { fill: #1d4ed8; }
+    .layout-port { fill: #b91c1c; }
+    .layout-wire { fill: #6d28d9; }
+    .layout-empty-text { fill: #64748b; font-size: 0.5px; font-weight: 600; }
+    .layout-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 9px; font-size: 11.5px; color: #374151; }
+    .legend-item { display: inline-flex; align-items: center; gap: 5px; }
+    .legend-swatch { display: inline-block; width: 13px; height: 13px; border-radius: 3px; border: 1px solid #94a3b8; }
+    .layout-badges { margin: 6px 0 0; color: #4b5563; font-size: 11.5px; }
+    .build-table { table-layout: auto; }
+    .build-table th.qty, .build-table td.qty { width: 52px; text-align: right; white-space: nowrap; }
+    .build-table tfoot td { background: #f8fafc; font-weight: 700; }
     @media (max-width: 560px) {
       .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     }
     @media print {
       .no-print { display: none !important; }
       .sheet { max-width: none; padding: 0; }
-      .section, .port-grid, table, .check, .test-steps li { break-inside: avoid; }
+      .section, .port-grid, table, .check, .test-steps li, .layout-wrap { break-inside: avoid; }
       h2 { break-after: avoid; }
+      .layout-svg { max-width: 620px; }
     }
   `;
 
@@ -181,25 +326,24 @@ export function renderWiringSheetHtml(robot: Robot): string {
       .join('') || '<tr><td colspan="4" class="empty">No motors or sensors use Brain ports yet.</td></tr>';
 
   const hasBumper = sheet.otherParts.some((part) => part.partName === 'Bumper Switch');
-  const bumperNote =
-    hasBumper && sheet.platform === 'v5'
-      ? '<p class="hint">Bumper Switch: the Builder does not set its 3-wire port. Plug it into a V5 3-wire port and check that port in the Devices window.</p>'
-      : hasBumper
-        ? '<p class="hint">Bumper Switch: the Builder does not set its 3-wire port. The built-in code supports it on V5 only.</p>'
-        : '';
+  const bumperNote = !hasBumper
+    ? ''
+    : sheet.platform === 'v5'
+      ? '<p class="hint">Bumper Switch: plug it into its V5 3-wire port and check that port in the Devices window.</p>'
+      : '<p class="hint">Bumper Switch: the built-in code supports it on V5 only.</p>';
   const otherSection =
     sheet.otherParts.length > 0
       ? `<section class="section">
           <h2>Other parts on the robot</h2>
           <table>
-            <thead><tr><th>Part name</th><th>Part type</th><th>Group</th></tr></thead>
+            <thead><tr><th>Part name</th><th>Part type</th><th>Group</th><th>3-wire port</th></tr></thead>
             <tbody>
               ${sheet.otherParts
                 .map(
                   (part) =>
                     `<tr><td><strong>${esc(part.label)}</strong></td><td>${esc(part.partName)}</td><td>${esc(
                       part.typeLabel,
-                    )}</td></tr>`,
+                    )}</td><td>${esc(part.wireLabel || '—')}</td></tr>`,
                 )
                 .join('')}
             </tbody>
@@ -242,13 +386,16 @@ export function renderWiringSheetHtml(robot: Robot): string {
     sheet.counts.motors,
     'motor',
   )} · ${countText(sheet.counts.sensors, 'sensor')}`;
+  const robotPicture = renderRobotLayoutSvg(sheet);
+  const legend = renderLayoutLegend(sheet.layout);
+  const buildTable = renderBuildList(sheet.buildList, sheet.counts.parts);
 
   return `<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Wiring map - ${esc(sheet.robotName)}</title>
+  <title>Design sheet and build list - ${esc(sheet.robotName)}</title>
   <style>${SHEET_CSS}</style>
 </head>
 <body>
@@ -259,9 +406,9 @@ export function renderWiringSheetHtml(robot: Robot): string {
   <main class="sheet" id="wiring-sheet">
     <header class="sheet-head">
       <div>
-        <p class="eyebrow">VEX robot wiring sheet</p>
+        <p class="eyebrow">VEX robot design sheet</p>
         <h1>${esc(sheet.robotName)}</h1>
-        <p class="subtle">Wiring map and first-test steps</p>
+        <p class="subtle">Robot picture, build list, wiring map, and first-test steps</p>
       </div>
       <div class="head-meta">
         <span class="badge">${esc(sheet.platformLabel)}</span>
@@ -276,6 +423,22 @@ export function renderWiringSheetHtml(robot: Robot): string {
       <div><span>Gear ratio</span><strong>${esc(formatHardwareNumber(sheet.drive.gearRatio))} ×</strong></div>
       <div><span>Motor cartridge</span><strong>${esc(sheet.drive.cartridge)}</strong></div>
       <div><span>Reversed motors</span><strong>${esc(sheet.drive.reversed)}</strong></div>
+    </section>
+
+    <section class="section">
+      <h2>Robot layout</h2>
+      <p class="hint">Top view of the 16 × 12 build grid. Each box shows the part's grid position and size, with its label. Rotated parts have a corner dot.</p>
+      <div class="layout-wrap">
+        ${robotPicture}
+        ${legend ? `<div class="layout-legend" aria-label="Part type colors">${legend}</div>` : ''}
+        <p class="layout-badges">Badges: <strong>P</strong> = Brain port · <strong>L</strong> = left drive · <strong>R</strong> = right drive · <strong>ARM</strong> = arm / lift · <strong>IN</strong> = intake / roller · <strong>—</strong> = unused · <strong>3W</strong> = 3-wire port</p>
+      </div>
+    </section>
+
+    <section class="section">
+      <h2>Build list</h2>
+      <p class="hint">All parts placed on the robot, grouped by part.</p>
+      ${buildTable}
     </section>
 
     <section class="section">
@@ -305,7 +468,7 @@ export function renderWiringSheetHtml(robot: Robot): string {
       <ol class="test-steps">${stepsHtml}</ol>
     </section>
 
-    <p class="sheet-foot">Printed from the Builder parts, ports, and hardware settings. Check each plug before you power on the robot.</p>
+    <p class="sheet-foot">Printed from the Builder parts, ports, and hardware settings. The robot picture uses the 16 × 12 build grid. Check each plug before you power on the robot.</p>
   </main>
 </body>
 </html>`;

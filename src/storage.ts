@@ -1,4 +1,4 @@
-import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform } from './parts';
+import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform, threeWirePortLetter } from './parts';
 import { cleanHardware } from './hardware';
 import { cleanFixUndo, cloneFix } from './fixUndo';
 import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
@@ -51,6 +51,7 @@ function normalizePart(raw: unknown): PlacedPart | null {
     port = Number.isInteger(n) && n >= 1 && n <= maxPorts(part) && String(n) === portText ? String(n) : '';
   }
   const role = part.category === 'motor' && typeof r.role === 'string' && ROLES.includes(r.role as MotorRole) ? (r.role as MotorRole) : undefined;
+  const wire = r.partId === 'bumper' ? threeWirePortLetter((r as { threeWirePort?: unknown }).threeWirePort) : null;
 
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
@@ -61,6 +62,7 @@ function normalizePart(raw: unknown): PlacedPart | null {
     label,
     port,
     ...(role ? { role } : {}),
+    ...(wire ? { threeWirePort: wire } : {}),
   };
 }
 
@@ -128,12 +130,14 @@ export function normalizeRobot(value: unknown): Robot | null {
   const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : now;
   const updatedAt = typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : createdAt;
   const hardware = cleanHardware(r.hardware);
+  const layoutApproximate = r.layoutApproximate === true;
 
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),
     name,
     parts,
     ...(hardware ? { hardware } : {}),
+    ...(layoutApproximate ? { layoutApproximate: true } : {}),
     createdAt,
     updatedAt,
     programs,

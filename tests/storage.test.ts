@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { saveState } from '../src/storage.ts';
+import { normalizeRobot, saveState } from '../src/storage.ts';
 
 test('saveState reports true on success and false when storage throws', () => {
   const g = globalThis as unknown as { localStorage?: unknown };
@@ -26,4 +26,23 @@ test('saveState reports true on success and false when storage throws', () => {
     if (had) g.localStorage = original;
     else delete g.localStorage;
   }
+});
+
+test('normalizeRobot keeps a valid Bumper Switch 3-wire port and drops bad values', () => {
+  const robot = normalizeRobot({
+    name: 'Bumpers',
+    parts: [
+      { id: 'ok', partId: 'bumper', x: 0, y: 0, threeWirePort: 'B' },
+      { id: 'bad', partId: 'bumper', x: 2, y: 0, threeWirePort: 'z' },
+      { id: 'number', partId: 'bumper', x: 4, y: 0, threeWirePort: 2 },
+      { id: 'motor', partId: 'v5-motor', x: 6, y: 2, port: '1', threeWirePort: 'c' },
+    ],
+  });
+  assert.ok(robot);
+  const wire = (id: string) => robot!.parts.find((p) => p.id === id)?.threeWirePort;
+  assert.equal(wire('ok'), 'b');
+  assert.equal(wire('bad'), undefined);
+  assert.equal(wire('number'), undefined);
+  assert.equal(wire('motor'), undefined);
+  assert.equal(robot!.parts.find((p) => p.id === 'motor')?.port, '1');
 });

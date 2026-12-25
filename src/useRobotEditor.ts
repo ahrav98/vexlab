@@ -6,7 +6,7 @@ import type { ChangeOptions, RobotHistory } from './history';
 import type { Robot } from './types';
 
 /** Owns the saved robot list, the open robot, browser save status, and Undo/Redo history. */
-export function useRobotEditor() {
+export function useRobotEditor({ allowSave = true }: { allowSave?: boolean } = {}) {
   const [state, setState] = useState<AppState>(() => loadState());
   const [savedAt, setSavedAt] = useState<number>(() => Date.now());
   const [saveOk, setSaveOk] = useState(true);
@@ -17,8 +17,9 @@ export function useRobotEditor() {
   const robotRef = useRef(robot);
   robotRef.current = robot;
 
-  // Save every change to this browser.
+  // Save every change to this browser. Another open tab can pause saving.
   useEffect(() => {
+    if (!allowSave) return;
     const ok = saveState(state);
     setSaveOk(ok);
     if (firstSave.current) {
@@ -27,7 +28,7 @@ export function useRobotEditor() {
     } else if (ok) {
       setSavedAt(Date.now());
     }
-  }, [state]);
+  }, [state, allowSave]);
 
   function historyFor(robotId: string): RobotHistory {
     let h = historiesRef.current.get(robotId);
@@ -71,6 +72,12 @@ export function useRobotEditor() {
     historiesRef.current.delete(robotId);
   }
 
+  /** Replace the whole workspace, for example with a newer copy from the account. Clears Undo history. */
+  function replaceState(next: AppState) {
+    historiesRef.current.clear();
+    setState(next);
+  }
+
   const currentHistory = historiesRef.current.get(robot.id);
   const canUndo = Boolean(currentHistory && currentHistory.past.length > 0);
   const canRedo = Boolean(currentHistory && currentHistory.future.length > 0);
@@ -86,6 +93,7 @@ export function useRobotEditor() {
     undoStep,
     redoStep,
     forgetHistory,
+    replaceState,
     canUndo,
     canRedo,
   };

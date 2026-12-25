@@ -2,6 +2,7 @@ import { robotPlatform } from './codegen';
 import { V5_FIELD, cleanPathPlan, defaultPathPlan, fieldForPlatform, planOutsideField } from './pathPlan';
 import type { FieldSize, PathPlan } from './pathPlan';
 import type { Robot } from './types';
+import { tabWritesAllowed } from './tabSync';
 
 const PATH_KEY = 'vexlab.paths.v1';
 export const MAX_NAMED_ROUTES = 20;
@@ -20,6 +21,8 @@ export interface NamedPathRoute {
 export interface PathRouteBook {
   activeId: string;
   routes: NamedPathRoute[];
+  /** When this route book last changed on any device (ms since epoch). Used to pick the newer copy. */
+  updatedAt?: number;
 }
 
 function readAll(): Record<string, unknown> {
@@ -83,14 +86,21 @@ export function cleanRobotPathBook(robot: Robot, value: unknown): PathRouteBook 
   return cleanPathBook(value, pathFieldForRobot(robot));
 }
 
+/** Keep a route book's save time when it is a usable timestamp. */
+function cleanBookTime(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 export function cleanPathBook(value: unknown, field: FieldSize = V5_FIELD): PathRouteBook {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return defaultBook(field);
   const raw = value as Record<string, unknown>;
+  const updatedAt = cleanBookTime(raw.updatedAt);
   if (!Array.isArray(raw.routes)) {
     if (!looksLikePlan(raw)) return defaultBook(field);
     return {
       activeId: 'route-1',
       routes: [{ id: 'route-1', name: 'Route 1', plan: cleanPathPlan(raw, field) }],
+      ...(updatedAt !== undefined ? { updatedAt } : {}),
     };
   }
   const routes: NamedPathRoute[] = [];
@@ -107,7 +117,7 @@ export function cleanPathBook(value: unknown, field: FieldSize = V5_FIELD): Path
   if (routes.length === 0) return defaultBook(field);
   const activeRaw = typeof raw.activeId === 'string' ? raw.activeId : '';
   const activeId = routes.some((route) => route.id === activeRaw) ? activeRaw : routes[0].id;
-  return { activeId, routes };
+  return { activeId, routes, ...(updatedAt !== undefined ? { updatedAt } : {}) };
 }
 
 /** A unique name for an imported route: keep the name or add " (2)", " (3)", and so on. */
@@ -252,11 +262,46 @@ export function loadPathBooksForBackup(robots: Robot[]): Record<string, PathRout
   return books;
 }
 
+type PathChangeListener = () => void;
+const pathChangeListeners = new Set<PathChangeListener>();
+
+/** Hear about route saves in this tab, so live sync can upload them. Returns an unsubscribe function. */
+export function subscribePathChanges(listener: PathChangeListener): () => void {
+  pathChangeListeners.add(listener);
+  return () => {
+    pathChangeListeners.delete(listener);
+  };
+}
+
+function notifyPathChange(): void {
+  for (const listener of [...pathChangeListeners]) {
+    try {
+      listener();
+    } catch {
+      // One bad listener must not stop the save or the other listeners.
+    }
+  }
+}
+
+/** Replace every saved route book, for example with the copy from the account. Does not notify listeners. */
+export function replaceAllPathBooks(books: Record<string, PathRouteBook>): boolean {
+  if (!tabWritesAllowed()) return false;
+  try {
+    localStorage.setItem(PATH_KEY, JSON.stringify(books));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function savePathBook(robotId: string, book: PathRouteBook, field: FieldSize = V5_FIELD): boolean {
+  if (!tabWritesAllowed()) return false;
   try {
     const all = readAll();
-    all[robotId] = cleanPathBook(book, field);
+    // Stamp each save so sync can tell the newer route book when two devices edit routes.
+    all[robotId] = { ...cleanPathBook(book, field), updatedAt: Date.now() };
     localStorage.setItem(PATH_KEY, JSON.stringify(all));
+    notifyPathChange();
     return true;
   } catch {
     return false;
@@ -265,11 +310,13 @@ export function savePathBook(robotId: string, book: PathRouteBook, field: FieldS
 
 /** Remove every saved route for a deleted robot. */
 export function deletePathPlan(robotId: string): void {
+  if (!tabWritesAllowed()) return;
   try {
     const all = readAll();
     if (!(robotId in all)) return;
     delete all[robotId];
     localStorage.setItem(PATH_KEY, JSON.stringify(all));
+    notifyPathChange();
   } catch {
     // Storage may be full or blocked; leftover routes are harmless.
   }

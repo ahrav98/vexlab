@@ -1,10 +1,13 @@
-export type Category = 'motor' | 'sensor' | 'control' | 'power' | 'motion' | 'structure';
+export type Category = 'motor' | 'sensor' | 'control' | 'controller' | 'power' | 'motion' | 'structure';
 
 export type Rotation = 0 | 90 | 180 | 270;
 
 export type Platform = 'v5' | 'iq';
 
 export type MotorCartridge = 'green' | 'blue' | 'red';
+
+/** V5 Brain 3-wire port letter, from A to H. */
+export type ThreeWirePort = 'a' | 'b' | 'c' | 'd' | 'e' | 'f' | 'g' | 'h';
 
 /** Per-robot drive hardware settings. A missing field uses the platform default. */
 export interface RobotHardware {
@@ -53,6 +56,8 @@ export interface PlacedPart {
   port: string;
   /** Motor role. Missing means auto (first motors by port become left, right, arm, intake). */
   role?: MotorRole;
+  /** V5 3-wire port for the Bumper Switch. Missing means port A. */
+  threeWirePort?: ThreeWirePort;
 }
 
 /** Code before and after an AI code fix, kept so the fix can be undone later. */
@@ -84,6 +89,8 @@ export interface Robot {
   parts: PlacedPart[];
   /** Hardware settings. Missing fields use the platform defaults (safe for old robots). */
   hardware?: Partial<RobotHardware>;
+  /** True when parts were placed in approximate positions from a photo scan. */
+  layoutApproximate?: boolean;
   createdAt: number;
   updatedAt: number;
   programs: SavedProgram[];

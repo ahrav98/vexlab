@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { AppView } from './types';
 import { fetchAiStatus } from './api';
 import type { AiStatus } from './api';
@@ -13,12 +13,28 @@ import { PathPlanner } from './components/PathPlanner';
 import { TopBar } from './components/TopBar';
 import { BuilderWorkspace } from './components/BuilderWorkspace';
 import { ShareDialog } from './components/ShareDialog';
+import { FirstRobotGuide } from './components/FirstRobotGuide';
+import { TrashDialog } from './components/TrashDialog';
+import { VersionsDialog } from './components/VersionsDialog';
+import { UpdateNotice } from './components/UpdateNotice';
+import { useUpdateNotice } from './useUpdateNotice';
 import { useBuilder } from './builder/useBuilder';
 import { useRobotEditor } from './useRobotEditor';
 import { useRobotCommands } from './useRobotCommands';
 import { useToast } from './useToast';
+import { useTabGuard } from './useTabSync';
+import { WiringSheetButton } from './components/WiringSheetButton';
+import { SyncDialog } from './components/SyncDialog';
+import { useWorkspaceSync } from './useWorkspaceSync';
+import { canSharePrograms } from './backup';
+import { dismissGuide, shouldAutoOpenGuide } from './guide';
+import { addAutoVersion, addVersion, forgetVersions, listVersions, removeVersion, restoreFromVersion } from './versionStore';
+import type { RobotVersion } from './versionStore';
+import { clearTrash, loadTrash } from './trash';
+import type { TrashEntry } from './trash';
 
 export default function App() {
+  const tabGuard = useTabGuard();
   const {
     state,
     setState,
@@ -30,16 +46,33 @@ export default function App() {
     undoStep,
     redoStep,
     forgetHistory,
+    replaceState,
     canUndo,
     canRedo,
-  } = useRobotEditor();
+  } = useRobotEditor({ allowSave: tabGuard.isOwner });
   const { toast, showToast } = useToast();
+  const sync = useWorkspaceSync({
+    state,
+    applyRemoteState: replaceState,
+    isOwner: tabGuard.isOwner,
+    showToast,
+  });
+  const updateNotice = useUpdateNotice();
+  const [syncOpen, setSyncOpen] = useState(false);
   const [view, setView] = useState<AppView>('builder');
   const [chatOk, setChatOk] = useState(true);
   const [chats, setChats] = useState<Record<string, ChatMsg[]>>(() => loadChats());
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [aiChecked, setAiChecked] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
+  const [sharePrograms, setSharePrograms] = useState(false);
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [versions, setVersions] = useState<RobotVersion[]>([]);
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashEntries, setTrashEntries] = useState<TrashEntry[]>([]);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideDryRunRobotId, setGuideDryRunRobotId] = useState<string | null>(null);
+  const guideChecked = useRef(false);
 
   const builder = useBuilder({
     robotRef,
@@ -68,8 +101,10 @@ export default function App() {
   });
 
   useEffect(() => {
+    // A read-only tab must not overwrite chats saved by the editor tab.
+    if (!tabGuard.isOwner) return;
     setChatOk(saveChats(chats));
-  }, [chats]);
+  }, [chats, tabGuard.isOwner]);
 
   async function refreshAi() {
     const s = await fetchAiStatus();
@@ -81,11 +116,100 @@ export default function App() {
     void refreshAi();
   }, []);
 
+  // Open the first-robot guide by itself only for a fresh, unused starter robot.
+  useEffect(() => {
+    if (guideChecked.current) return;
+    guideChecked.current = true;
+    if (shouldAutoOpenGuide(state)) setGuideOpen(true);
+  }, [state]);
+
   function openView(next: AppView) {
     setView(next);
     window.scrollTo(0, 0);
     if (next !== 'builder') builder.closeDryRun();
     if (next === 'ai' || next === 'photo' || next === 'design') void refreshAi();
+  }
+
+  function handlePreviewCode(code: string) {
+    const started = commands.previewCode(code);
+    if (started) setGuideDryRunRobotId(robotRef.current.id);
+  }
+
+  function openGuide() {
+    openView('builder');
+    setGuideOpen(true);
+  }
+
+  function closeGuide() {
+    dismissGuide();
+    setGuideOpen(false);
+  }
+
+  function openVersions() {
+    setVersions(listVersions(robotRef.current.id));
+    setVersionsOpen(true);
+  }
+
+  function createVersion(name: string) {
+    const current = robotRef.current;
+    const saved = addVersion(current.id, name, current, false);
+    if (!saved) {
+      showToast('Could not save a restore point. Browser storage may be full or blocked.');
+      return;
+    }
+    setVersions(listVersions(current.id));
+    showToast(`Saved restore point "${saved.name}".`);
+  }
+
+  function restoreVersion(versionId: string) {
+    const current = robotRef.current;
+    const version = listVersions(current.id).find((v) => v.id === versionId);
+    if (!version) {
+      setVersions(listVersions(current.id));
+      showToast('That restore point is no longer there.');
+      return;
+    }
+    // Keep the current robot as an automatic point before it is replaced.
+    addAutoVersion(current, 'Before restore');
+    changeCurrent(() => restoreFromVersion(current, version));
+    builder.selectPart(null);
+    builder.closeDryRun();
+    setShareUrl(null);
+    setSharePrograms(false);
+    setVersions(listVersions(current.id));
+    showToast(`Restored "${version.name}".`);
+  }
+
+  function deleteVersion(versionId: string) {
+    const current = robotRef.current;
+    const removed = removeVersion(current.id, versionId);
+    setVersions(listVersions(current.id));
+    showToast(removed ? 'Restore point deleted.' : 'That restore point was already gone.');
+  }
+
+  function openTrash() {
+    setTrashEntries(loadTrash());
+    setTrashOpen(true);
+  }
+
+  function restoreTrashRobot(entryId: string) {
+    commands.restoreTrashedRobot(entryId);
+    setTrashEntries(loadTrash());
+  }
+
+  function restoreTrashProgram(entryId: string) {
+    commands.restoreTrashedProgram(entryId);
+    setTrashEntries(loadTrash());
+  }
+
+  function emptyTrash() {
+    const items = loadTrash();
+    for (const item of items) {
+      if (item.kind === 'robot') forgetVersions(item.robot.id);
+    }
+    clearTrash();
+    setTrashEntries([]);
+    showToast('Trash emptied.');
   }
 
   const savedLabel = `Saved ${new Date(savedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
@@ -99,6 +223,7 @@ export default function App() {
         robotName={robot.name}
         savedLabel={savedLabel}
         storageOk={storageOk}
+        readOnly={Boolean(tabGuard.banner)}
         view={view}
         programCount={programCount}
         robotCount={state.robots.length}
@@ -107,9 +232,32 @@ export default function App() {
           if (!name.trim()) changeCurrent((r) => ({ ...r, name: 'Untitled Robot' }), { mergeKey: 'robot-name' });
         }}
         onOpenView={openView}
-        onShare={commands.openShare}
+        onShare={() => {
+          setSharePrograms(false);
+          commands.openShare(false);
+        }}
         onNewRobot={commands.newRobot}
+        onGuide={openGuide}
+        onVersions={openVersions}
+        onTrash={openTrash}
+        syncStatus={sync.status}
+        syncUser={sync.user?.name ?? null}
+        onSync={() => setSyncOpen(true)}
+        wiringButton={<WiringSheetButton robot={robot} compact />}
       />
+
+      {tabGuard.banner && (
+        <div className="tab-guard-banner" role="status">
+          <span>{tabGuard.banner}</span>
+          {tabGuard.canTakeOver && (
+            <button type="button" className="btn tab-guard-btn" onClick={tabGuard.takeOver}>
+              Use this tab
+            </button>
+          )}
+        </div>
+      )}
+
+      {updateNotice.updateReady && <UpdateNotice onReload={updateNotice.reload} onDismiss={updateNotice.dismiss} />}
 
       {view === 'builder' && (
         <BuilderWorkspace robot={robot} applyTemplate={commands.applyTemplate} builder={builder} />
@@ -117,7 +265,7 @@ export default function App() {
 
       {view === 'plan' && (
         <PathPlanner
-          key={robot.id}
+          key={`${robot.id}:${sync.pathsVersion}`}
           robot={robot}
           onSaveProgram={commands.saveProgram}
           onOpenBuilder={() => openView('builder')}
@@ -161,7 +309,7 @@ export default function App() {
           }
           onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
           onSaveProgram={commands.saveProgram}
-          onPreviewCode={commands.previewCode}
+          onPreviewCode={handlePreviewCode}
           onApplyChatFix={commands.applyChatFix}
           onUndoChatFix={commands.undoChatFix}
         />
@@ -172,8 +320,10 @@ export default function App() {
           robot={robot}
           onRename={commands.renameProgram}
           onDelete={commands.deleteProgram}
-          onPreview={commands.previewCode}
+          onPreview={handlePreviewCode}
           onGoAi={() => openView('ai')}
+          onSaveCode={commands.saveEditedProgram}
+          onDuplicate={commands.duplicateSavedProgram}
           onApplyProgramFix={commands.applyProgramFix}
           onUndoProgramFix={commands.undoProgramFix}
         />
@@ -189,6 +339,31 @@ export default function App() {
           onUseTemplate={commands.applyTemplate}
           onBackup={commands.saveBackup}
           onRestore={(file) => void commands.restoreBackup(file)}
+          onSaveRobotFile={commands.saveRobotFile}
+          onLoadRobotFile={(file) => void commands.importRobotFile(file)}
+        />
+      )}
+
+      {syncOpen && <SyncDialog sync={sync} onClose={() => setSyncOpen(false)} />}
+
+      {versionsOpen && (
+        <VersionsDialog
+          robot={robot}
+          versions={versions}
+          onClose={() => setVersionsOpen(false)}
+          onCreate={createVersion}
+          onRestore={restoreVersion}
+          onDelete={deleteVersion}
+        />
+      )}
+
+      {trashOpen && (
+        <TrashDialog
+          entries={trashEntries}
+          onRestoreRobot={restoreTrashRobot}
+          onRestoreProgram={restoreTrashProgram}
+          onEmpty={emptyTrash}
+          onClose={() => setTrashOpen(false)}
         />
       )}
 
@@ -197,9 +372,50 @@ export default function App() {
           robotName={robot.name}
           url={shareUrl}
           onCopy={() => void commands.copyShareLink()}
-          onClose={() => setShareUrl(null)}
+          onClose={() => {
+            setShareUrl(null);
+            setSharePrograms(false);
+          }}
+          includePrograms={sharePrograms}
+          programCount={programCount}
+          canIncludePrograms={canSharePrograms(robot)}
+          onIncludeProgramsChange={(include) => {
+            setSharePrograms(include);
+            commands.openShare(include);
+          }}
         />
       )}
+
+      <FirstRobotGuide
+        robot={robot}
+        open={guideOpen}
+        hasChat={robotChats.some((message) => message.mode === 'code')}
+        dryRunDone={guideDryRunRobotId === robot.id}
+        onPlacePart={(partId) => {
+          openView('builder');
+          builder.placeFromLibrary(partId);
+        }}
+        onAutoSetupDrive={commands.autoSetupDrive}
+        onSelectPart={(id) => {
+          openView('builder');
+          builder.selectPart(id);
+        }}
+        onOpenView={(next) => openView(next)}
+        onOpenPrograms={() => openView('programs')}
+        onDryRun={() => {
+          const program = robotRef.current.programs?.[0];
+          if (!program) {
+            showToast('Save a program first. Ask for code in AI, then press Save.');
+            return;
+          }
+          const started = commands.previewCode(program.code);
+          if (started) {
+            setGuideDryRunRobotId(robotRef.current.id);
+            setGuideOpen(false);
+          }
+        }}
+        onClose={closeGuide}
+      />
 
       {toast && (
         <div className="toast" role="status">

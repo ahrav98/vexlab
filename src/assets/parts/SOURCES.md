@@ -32,3 +32,15 @@ matching SKU. Product names and photos belong to their owners.
 | `beam-16.webp` | 1x16 Beam (from 1x Beam Long Pack) | 228-2500-014 / 228-4416 | https://www.vexrobotics.com/media/catalog/product/2/2/228-4416_grey_.jpg |
 | `beam-8.webp` | 1x8 Beam (from 1x Beam Pack) | 228-2500-007 / 228-9059 | https://www.vexrobotics.com/media/catalog/product/2/2/228-9059_iq_1xbeampack_front_rev1.jpg |
 | `beam-4.webp` | 1x4 Beam (from 1x Beam Pack) | 228-2500-003 / 228-9059 | https://www.vexrobotics.com/media/catalog/product/2/2/228-9059_iq_1xbeampack_front_rev1.jpg |
+| `v5-controller.webp` | V5 Controller | 276-4820 | https://vexrobotics.com/media/catalog/product/2/7/276-4820_vex_v5controller_vex_catalog_render_rev_01.jpg |
+| `iq-controller.webp` | IQ Controller (2nd Generation) | 228-6470 | https://www.vexrobotics.com/media/catalog/product/2/2/228-6470_iq_controller2nd_gen_left_render_rev_01.jpg |
+| `v5-radio.webp` | V5 Robot Radio | 276-4831 | https://vexrobotics.com/media/catalog/product/2/7/276-4831_v5_robotradiofsaupdate_left_render_rev_01.jpg |
+| `v5-3wire-expander.webp` | 3-Wire Expander | 276-5299 | https://vexrobotics.com/media/catalog/product/2/7/276-5299_3-wireexpander_lqc_rev1.jpg |
+| `v5-potentiometer.webp` | Potentiometer V2 | 276-7417 | https://vexrobotics.com/media/catalog/product/v/e/vex_v5_potentiometer_back_right_v01_05252021.jpg |
+| `v5-line-tracker.webp` | Line Tracker (3-pack) | 276-2154 | https://vexrobotics.com/media/catalog/product/2/7/276-2154-000_objectsensor_3ql_rev1.jpg |
+| `v5-limit-switch.webp` | Limit Switch (2-pack) | 276-2174 | https://vexrobotics.com/media/catalog/product/2/7/276-2174_limitswitch_lqc_rev1.jpg |
+| `iq-bumper.webp` | IQ Bumper Switch | 228-2677 | https://vexrobotics.com/media/catalog/product/2/2/228-2677_iq_bumperswitch_rqc_rev1.jpg |
+| `v5-axle.webp` | High Strength Shafts & Hardware | 276-3440 / 276-3522 / 276-3523 | https://vexrobotics.com/media/catalog/product/h/s/hsshafts.png |
+| `iq-axle.webp` | Motor Shaft Add-On Pack | 228-7456 | https://www.vexrobotics.com/media/catalog/product/2/2/228-7456_motorshaftaddonpack.jpg |
+| `connector-pin.webp` | Connector Pin Pack (Blue) | 228-3058 | https://www.vexrobotics.com/media/catalog/product/2/2/228-3058_base.jpg |
+| `chain.webp` | Chain Add-on Pack (VEX IQ) | 228-4983 | https://nooby.tech/98-large_default/vex-iq-chain-add-on-pack.jpg |

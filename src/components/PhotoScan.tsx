@@ -10,7 +10,7 @@ interface Props {
   status: AiStatus | null;
   statusChecked: boolean;
   onRefreshStatus: () => void;
-  onBuild: (items: { partId: string; count: number }[], replace: boolean) => void;
+  onBuild: (items: { partId: string; count: number; region?: [number, number, number, number] }[], replace: boolean) => void;
 }
 
 /** Read a photo file, shrink it to a sensible size, and return a JPEG data URL. */
@@ -235,7 +235,11 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
   function build(replace: boolean) {
     if (!results || results.length === 0) return;
     onBuild(
-      results.map((r) => ({ partId: r.partId, count: r.count })),
+      results.map((r) => ({
+        partId: r.partId,
+        count: r.count,
+        ...(validRegion(r.region) ? { region: r.region } : {}),
+      })),
       replace,
     );
   }
@@ -357,7 +361,7 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
               ? 'Scan a photo to see the parts the AI finds. You can fix counts or add a missed part.'
               : results.length === 0
                 ? 'Nothing matched yet. Fix the photo or add parts by hand below.'
-                : 'Check each part and count. Then build it on the grid.'}
+                : 'Check each part and count. Then build it on the grid near the photo positions.'}
           </p>
         </div>
 
@@ -411,7 +415,8 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
               </button>
               <p className="scan-hint">
                 “Build on grid” clears the current grid of <strong>{robotName || 'Untitled Robot'}</strong> and places these parts.
-                “Add to grid” keeps the parts you already placed.
+                “Add to grid” keeps the parts you already placed. Parts go near their boxes in the photo, so the layout is
+                approximate. Drag parts on the grid to adjust them.
               </p>
             </div>
           </>

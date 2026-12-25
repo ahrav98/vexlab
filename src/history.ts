@@ -38,6 +38,7 @@ export function snapshotRobot(robot: Robot): RobotSnapshot {
     name: robot.name,
     parts: robot.parts.map((p) => ({ ...p })),
     ...(robot.hardware ? { hardware: { ...robot.hardware } } : {}),
+    ...(robot.layoutApproximate ? { layoutApproximate: true } : {}),
     createdAt: robot.createdAt,
     updatedAt: robot.updatedAt,
   };
@@ -49,6 +50,7 @@ export function applySnapshot(current: Robot, snapshot: RobotSnapshot, now = Dat
     ...snapshot,
     parts: snapshot.parts.map((p) => ({ ...p })),
     ...(snapshot.hardware ? { hardware: { ...snapshot.hardware } } : {}),
+    ...(snapshot.layoutApproximate ? { layoutApproximate: true } : {}),
     programs: (current.programs || []).map((p) => ({ ...p })),
     updatedAt: now,
   };

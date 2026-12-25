@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRobotFromTemplate, TEMPLATES } from '../src/templates.ts';
 import { checkRobot, motorRoleLabel, portNumber, resolveMotorRoles, roleMotor } from '../src/robotCheck.ts';
-import { mkPart, mkRobot, v5ArmParts, v5ArmRobot, v5BumperRobot, v5DriveParts, iqRobot } from './helpers.ts';
+import { mkPart, mkRobot, v5ArmParts, v5ArmRobot, v5BumperRobot, v5DriveParts, iqRobot, iqRobotParts } from './helpers.ts';
 
 test('portNumber and motorRoleLabel helpers', () => {
   assert.equal(portNumber('1'), 1);
@@ -246,6 +246,25 @@ test('a V5 robot with shared wheels still passes the robot check', () => {
 
 test('a V5 robot with a Bumper Switch still passes the robot check', () => {
   assert.deepEqual(checkRobot(v5BumperRobot()), []);
+  assert.deepEqual(checkRobot(v5BumperRobot('b')), []);
+});
+
+test('checkRobot reports two Bumper Switches on the same 3-wire port', () => {
+  const parts = v5DriveParts();
+  parts.push(mkPart('bumper', { id: 'bumper1', x: 10, y: 3, label: 'Front bumper', wire: 'a' }));
+  parts.push(mkPart('bumper', { id: 'bumper2', x: 12, y: 3, label: 'Rear bumper', wire: 'a' }));
+  const items = checkRobot(mkRobot('Two bumpers', parts));
+  const item = items.find((i) => i.id === 'wire-dupe-a');
+  assert.ok(item, 'wire-dupe-a error is expected');
+  assert.equal(item.level, 'error');
+  assert.equal(item.partId, 'bumper2');
+  assert.match(item.title, /3-wire port A is used by 2 Bumper Switches/);
+  assert.match(item.detail, /Front bumper, Rear bumper share 3-wire port A/);
+
+  const split = v5DriveParts();
+  split.push(mkPart('bumper', { id: 'bumper1', x: 10, y: 3, label: 'Front bumper', wire: 'a' }));
+  split.push(mkPart('bumper', { id: 'bumper2', x: 12, y: 3, label: 'Rear bumper', wire: 'b' }));
+  assert.deepEqual(checkRobot(mkRobot('Split bumpers', split)), []);
 });
 
 test('an IQ robot with shared wheels still passes the robot check', () => {
@@ -265,6 +284,23 @@ test('checkRobot warns that the Bumper Switch is not wired on IQ only', () => {
   assert.equal(item.partId, 'bumper');
   assert.ok(!items.some((i) => i.id === 'mixed-kits'), 'shared Bumper Switch must not count as V5');
   assert.ok(!items.some((i) => i.id === 'battery-v5'), 'IQ robots do not need a V5 battery');
+});
+
+test('an IQ robot with the IQ Bumper Switch passes the robot check', () => {
+  const parts = [...iqRobotParts(), mkPart('iq-bumper', { id: 'iqb', x: 10, y: 3, port: '6', label: 'Bumper' })];
+  assert.deepEqual(checkRobot(mkRobot('IQ smart bumper', parts)), []);
+});
+
+test('checkRobot still warns about a V5 Bumper Switch on an IQ robot', () => {
+  const robot = mkRobot('IQ with V5 bumper', [
+    mkPart('iq-brain', { id: 'iqbrain', label: 'IQ Brain' }),
+    mkPart('iq-motor', { id: 'iqm', port: '1', label: 'Motor' }),
+    mkPart('bumper', { id: 'bumper', port: '2', label: 'Bumper' }),
+    mkPart('iq-bumper', { id: 'iqb', port: '3', label: 'IQ Bumper' }),
+  ]);
+  const item = checkRobot(robot).find((i) => i.id === 'iq-bumper');
+  assert.ok(item, 'the V5 bumper warning is still expected');
+  assert.match(item!.detail, /Add the IQ Bumper Switch/);
 });
 
 test('all starter templates pass the robot check', () => {

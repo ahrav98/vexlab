@@ -13,6 +13,8 @@ interface Props {
   onUseTemplate: (templateId: string) => void;
   onBackup: () => void;
   onRestore: (file: File) => void;
+  onSaveRobotFile?: (id: string) => void;
+  onLoadRobotFile?: (file: File) => void;
 }
 
 function summary(robot: Robot): string {
@@ -20,7 +22,8 @@ function summary(robot: Robot): string {
   const partsLabel = parts === 1 ? '1 part' : `${parts} parts`;
   const programCount = robot.programs?.length ?? 0;
   const programsLabel = programCount > 0 ? ` · ${programCount} ${programCount === 1 ? 'program' : 'programs'}` : '';
-  return `${partsLabel} · ${motors} ${motors === 1 ? 'motor' : 'motors'} · ${sensors} ${sensors === 1 ? 'sensor' : 'sensors'}${programsLabel}`;
+  const approxLabel = robot.layoutApproximate ? ' · Approx. photo layout' : '';
+  return `${partsLabel} · ${motors} ${motors === 1 ? 'motor' : 'motors'} · ${sensors} ${sensors === 1 ? 'sensor' : 'sensors'}${programsLabel}${approxLabel}`;
 }
 
 function when(ts: number): string {
@@ -28,9 +31,10 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore }: Props) {
+export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore, onSaveRobotFile, onLoadRobotFile }: Props) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const robotFileRef = useRef<HTMLInputElement | null>(null);
   const sorted = [...robots].sort((a, b) => b.updatedAt - a.updatedAt);
 
   return (
@@ -38,7 +42,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
       <div className="robots-head">
         <div>
           <h1>My robots</h1>
-          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots, chats, and Path planner routes.</p>
+          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots, chats, and Path planner routes. Save a robot file to share one robot with its programs and routes.</p>
         </div>
         <div className="robots-head-actions">
           <button type="button" className="btn" onClick={onBackup}>
@@ -47,6 +51,11 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
           <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
             Load backup
           </button>
+          {onLoadRobotFile && (
+            <button type="button" className="btn" onClick={() => robotFileRef.current?.click()}>
+              Load robot file
+            </button>
+          )}
           <button type="button" className="btn primary" onClick={onNew}>
             + New robot
           </button>
@@ -62,6 +71,20 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
               if (file) onRestore(file);
             }}
           />
+          {onLoadRobotFile && (
+            <input
+              ref={robotFileRef}
+              className="visually-hidden"
+              type="file"
+              accept=".json,application/json"
+              aria-label="Load robot file"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = '';
+                if (file) onLoadRobotFile(file);
+              }}
+            />
+          )}
         </div>
       </div>
 
@@ -124,7 +147,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
 
               {confirmId === r.id ? (
                 <div className="robot-confirm">
-                  <p>Delete this robot? This cannot be undone.</p>
+                  <p>Move this robot to the Trash? You can restore it for 7 days.</p>
                   <div className="robot-actions">
                     <button
                       type="button"
@@ -134,7 +157,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
                         onDelete(r.id);
                       }}
                     >
-                      Yes, delete
+                      Yes, move to trash
                     </button>
                     <button type="button" className="btn" onClick={() => setConfirmId(null)}>
                       Cancel
@@ -146,6 +169,16 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
                   <button type="button" className="btn primary" onClick={() => onOpen(r.id)}>
                     {isCurrent ? 'Keep building' : 'Open'}
                   </button>
+                  {onSaveRobotFile && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => onSaveRobotFile(r.id)}
+                      title="Save this robot with its programs and routes to a file"
+                    >
+                      Save file
+                    </button>
+                  )}
                   <button type="button" className="btn danger" onClick={() => setConfirmId(r.id)}>
                     Delete
                   </button>

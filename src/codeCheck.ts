@@ -1,4 +1,4 @@
-import { PORT_COUNT, V5_PORT_COUNT, getPart, partPlatform } from './parts';
+import { PORT_COUNT, V5_PORT_COUNT, bumperWirePort, getPart, partPlatform, threeWirePortLetter } from './parts';
 import { portNumber, resolveMotorRoles } from './robotCheck';
 import type { MotorRole, Part, Platform, PlacedPart, Robot } from './types';
 
@@ -31,6 +31,7 @@ const EXPECTED_CLASS: Record<string, string> = {
   'v5-gps': 'Gps',
   'v5-vision': 'Vision',
   'iq-touch': 'Touchled',
+  'iq-bumper': 'Bumper',
   bumper: 'Bumper',
 };
 
@@ -351,19 +352,53 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
       add(call.line, 'error', "The IQ Touch LED class is 'Touchled', not 'TouchLED'.");
     }
 
-    if (canonical === 'Bumper') {
-      if (!isV5) {
-        add(call.line, 'error', "Bumper(...) uses 'brain.three_wire_port', which V5 only has. This IQ robot cannot use it.");
-      } else if (!robot.parts.some((p) => p.partId === 'bumper')) {
+    if (canonical === 'Bumper' && isV5) {
+      const bumpers = robot.parts.filter((p) => p.partId === 'bumper');
+      if (bumpers.length === 0) {
         add(call.line, 'error', 'This robot has no Bumper Switch. Add one in the Builder or remove this line.');
-      } else if (!/three_wire_port/.test(call.args)) {
-        add(call.line, 'warn', "The V5 Bumper Switch plugs into a 3-wire port: 'Bumper(brain.three_wire_port.a)'.");
+      } else {
+        const wireMatch = call.args.match(/three_wire_port\s*\.\s*([A-Za-z0-9_]+)/);
+        if (!wireMatch) {
+          const wire = bumperWirePort(bumpers[0]);
+          add(call.line, 'warn', `The V5 Bumper Switch plugs into a 3-wire port: 'Bumper(brain.three_wire_port.${wire})'.`);
+        } else {
+          const used = threeWirePortLetter(wireMatch[1]);
+          if (!used) {
+            add(call.line, 'error', `3-wire port '${wireMatch[1]}' does not exist. V5 has 3-wire ports A to H.`);
+          } else if (!bumpers.some((p) => bumperWirePort(p) === used)) {
+            const set = bumperWirePort(bumpers[0]);
+            add(
+              call.line,
+              'error',
+              `Bumper Switch is set to 3-wire port ${set.toUpperCase()} in the Builder, but this line uses port ${used.toUpperCase()}. Change one to match.`,
+            );
+          }
+        }
       }
       if (call.varName) {
         decls.set(call.varName, { canonical, line: call.line, port: null });
         noteCreation(call.varName, call.line);
       }
       continue;
+    }
+    if (canonical === 'Bumper') {
+      if (/three_wire_port/.test(call.args)) {
+        add(call.line, 'error', "Bumper(...) uses 'brain.three_wire_port', which V5 only has. On VEX IQ use 'Bumper(Ports.PORTn)'.");
+        if (call.varName) {
+          decls.set(call.varName, { canonical, line: call.line, port: null });
+          noteCreation(call.varName, call.line);
+        }
+        continue;
+      }
+      if (!robot.parts.some((p) => p.partId === 'iq-bumper')) {
+        add(call.line, 'error', 'This robot has no IQ Bumper Switch. Add one in the Builder or remove this line.');
+        if (call.varName) {
+          decls.set(call.varName, { canonical, line: call.line, port: null });
+          noteCreation(call.varName, call.line);
+        }
+        continue;
+      }
+      // IQ Bumper Switch is a smart-port device: check it through the normal port checks below.
     }
 
     let skipPort = false;

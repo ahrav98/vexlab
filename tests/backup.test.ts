@@ -5,10 +5,16 @@ import type { Dispatch, SetStateAction } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BACKUP_VERSION,
+  ROBOT_FILE_MAX_BYTES,
+  ROBOT_FILE_VERSION,
   buildBackup,
+  buildRobotFile,
+  SHARE_TOKEN_MAX,
   buildShareLink,
+  canSharePrograms,
   encodeShareRobot,
   parseBackup,
+  parseRobotFile,
   parseShareHash,
   prepareBackupRestore,
   safeFilename,
@@ -17,14 +23,15 @@ import { cleanChatList, cleanChatMsg } from '../src/clipboard.ts';
 import type { ChatMsg } from '../src/clipboard.ts';
 import { COLS, ROWS, dims, getPart } from '../src/parts.ts';
 import { cleanPathPlan, defaultPathPlan } from '../src/pathPlan.ts';
-import { loadPathBook } from '../src/pathStore.ts';
+import { buildRouteFile, loadPathBook, savePathBook } from '../src/pathStore.ts';
+import { loadTrash } from '../src/trash.ts';
 import type { PathRouteBook } from '../src/pathStore.ts';
 import { cloneRobot, createRobot, normalizeRobot, uniqueRobotName } from '../src/storage.ts';
 import type { AppState } from '../src/storage.ts';
 import { useRobotCommands } from '../src/useRobotCommands.ts';
 import type { UseBuilderResult } from '../src/builder/types.ts';
 import type { Robot, SavedProgram } from '../src/types.ts';
-import { iqRobotParts, mkRobot, v5ArmRobot, v5DriveParts } from './helpers.ts';
+import { iqRobot, iqRobotParts, mkRobot, v5ArmRobot, v5DriveParts } from './helpers.ts';
 
 const program: SavedProgram = {
   id: 'p1',
@@ -547,6 +554,7 @@ test('uniqueRobotName adds a number only when the name is taken', () => {
 
 test('share links round-trip a robot (including unicode names) without programs', () => {
   const robot = mkRobot('机器人 🤖', v5ArmRobot().parts, [program]);
+  robot.layoutApproximate = true;
   const link = buildShareLink(robot, 'https://example.com/app?x=1#old-hash');
   assert.ok(link.startsWith('https://example.com/app?x=1#share='));
   assert.ok(!link.includes('#old-hash'));
@@ -555,6 +563,7 @@ test('share links round-trip a robot (including unicode names) without programs'
   assert.ok(back);
   assert.equal(back!.name, '机器人 🤖');
   assert.deepEqual(back!.programs, [], 'saved programs stay private');
+  assert.equal(back!.layoutApproximate, true, 'the approximate photo layout flag stays with the robot');
   assert.equal(back!.parts.length, robot.parts.length);
   const summary = (r: Robot) =>
     r.parts.map((p) => ({ partId: p.partId, x: p.x, y: p.y, rotation: p.rotation, label: p.label, port: p.port, role: p.role }));
@@ -575,6 +584,88 @@ test('parseShareHash returns null for bad input', () => {
   assert.equal(parseShareHash('#share=' + btoa(JSON.stringify({ v: 1 }))), null);
   assert.equal(parseShareHash('#share=' + btoa(JSON.stringify({ v: 1, robot: { parts: 'no' } }))), null);
   assert.equal(parseShareHash('#share=' + 'A'.repeat(200001)), null);
+});
+
+function shareHash(url: string): string {
+  return url.slice(url.indexOf('#'));
+}
+
+test('share links include saved programs only when the option is on', () => {
+  const second: SavedProgram = {
+    id: 'p2',
+    name: 'Turn 90',
+    code: 'from vex import *\n\nbrain = Brain()\nturn()\n',
+    platform: 'v5',
+    request: 'turn right 90',
+    createdAt: 1700000001000,
+  };
+  const withFix: SavedProgram = {
+    ...program,
+    id: 'p3',
+    name: 'Fixed',
+    undoFix: { before: 'old code', fixed: program.code },
+  };
+  const robot = mkRobot('Shared Programs', v5DriveParts(), [program, second, withFix]);
+  robot.layoutApproximate = true;
+
+  // Default: the option is off, so programs stay private.
+  const offLink = buildShareLink(robot, 'https://example.com/app?x=1#old-hash');
+  assert.ok(offLink.startsWith('https://example.com/app?x=1#share='));
+  const off = parseShareHash(shareHash(offLink));
+  assert.ok(off);
+  assert.deepEqual(off!.programs, []);
+  assert.ok(!JSON.stringify(off).includes('Auto 1'));
+  assert.equal(parseShareHash('#share=' + encodeShareRobot(robot))!.programs.length, 0);
+  assert.equal(parseShareHash('#share=' + encodeShareRobot(robot, false))!.programs.length, 0);
+
+  // With the option on, programs and their details open with the robot.
+  const onLink = buildShareLink(robot, 'https://example.com/app', { includePrograms: true });
+  assert.ok(onLink.startsWith('https://example.com/app#share='));
+  const on = parseShareHash(shareHash(onLink));
+  assert.ok(on);
+  assert.equal(on!.name, 'Shared Programs');
+  assert.equal(on!.layoutApproximate, true);
+  assert.equal(on!.parts.length, robot.parts.length);
+  assert.deepEqual(
+    on!.programs.map((p) => [p.id, p.name, p.platform, p.request, p.createdAt]),
+    [
+      ['p1', 'Auto 1', 'v5', 'drive forward', program.createdAt],
+      ['p2', 'Turn 90', 'v5', 'turn right 90', 1700000001000],
+      ['p3', 'Fixed', 'v5', 'drive forward', program.createdAt],
+    ],
+  );
+  assert.equal(on!.programs[0].code, program.code);
+  assert.equal(on!.programs[1].code, second.code);
+  assert.equal('undoFix' in on!.programs[2], false, 'undo records stay private');
+  assert.equal(canSharePrograms(robot), true);
+  // The older boolean shorthand works too.
+  const boolBack = parseShareHash(shareHash(buildShareLink(robot, 'https://example.com/app', true)));
+  assert.equal(boolBack!.programs.length, 3);
+});
+
+test('share links with programs refuse to build a link over the token limit', () => {
+  const longCode = 'from vex import *\n' + '# pad\n'.repeat(5000);
+  const programs: SavedProgram[] = Array.from({ length: 10 }, (_, i) => ({
+    id: `big-${i}`,
+    name: `Big ${i}`,
+    code: longCode + `# ${i}\n`,
+    platform: 'v5' as const,
+    request: '',
+    createdAt: 1700000000000 + i,
+  }));
+  const robot = mkRobot('Big Programs', v5DriveParts(), programs);
+  assert.equal(canSharePrograms(robot), false);
+  const token = encodeShareRobot(robot, true);
+  assert.ok(token.length > SHARE_TOKEN_MAX, `token is ${token.length} characters`);
+  const link = buildShareLink(robot, 'https://example.com/app', { includePrograms: true });
+  assert.ok(link.length > SHARE_TOKEN_MAX);
+  assert.equal(parseShareHash(shareHash(link)), null, 'a link over the limit cannot be opened');
+
+  // The same robot still shares without its programs, and a short robot keeps the option.
+  assert.equal(canSharePrograms(mkRobot('Big Programs', v5DriveParts(), [])), true);
+  const off = parseShareHash(shareHash(buildShareLink(robot, 'https://example.com/app')));
+  assert.ok(off);
+  assert.deepEqual(off!.programs, []);
 });
 
 test('safeFilename makes file names safe', () => {
@@ -663,6 +754,346 @@ test('normalizeRobot gives duplicate program ids new ids', () => {
   assert.equal(robot!.programs[0].id, 'p1');
   assert.notEqual(robot!.programs[1].id, 'p1');
   assert.notEqual(robot!.programs[0].id, robot!.programs[1].id);
+});
+
+test('buildRobotFile and parseRobotFile round-trip one robot with programs, hardware, and routes', () => {
+  const base = mkRobot('Shared Bot', v5DriveParts(), [program]);
+  const robot: Robot = { ...base, hardware: { wheelSize: 300, gearRatio: 1.5, cartridge: 'blue', reverseLeft: true } };
+  const plan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 35, reverse: true, rollingTurn: true }],
+    finalHeading: 90,
+    marks: [{ id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 }],
+  };
+  const book: PathRouteBook = {
+    activeId: 'r2',
+    routes: [
+      { id: 'r1', name: 'Left auto', plan },
+      { id: 'r2', name: 'Right auto', plan: defaultPathPlan() },
+    ],
+  };
+  const text = buildRobotFile(robot, book);
+  const raw = JSON.parse(text) as { app: string; kind: string; version: number; exportedAt: string };
+  assert.equal(raw.app, 'VEX Lab');
+  assert.equal(raw.kind, 'robot');
+  assert.equal(raw.version, ROBOT_FILE_VERSION);
+  assert.ok(!Number.isNaN(Date.parse(raw.exportedAt)));
+
+  const res = parseRobotFile(text);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.equal(res.robot.name, 'Shared Bot');
+  assert.equal(res.robot.parts.length, robot.parts.length);
+  assert.deepEqual(res.robot.programs, [program]);
+  assert.deepEqual(res.robot.hardware, robot.hardware);
+  assert.ok(res.pathBook);
+  assert.equal(res.pathBook!.activeId, 'r2');
+  assert.deepEqual(
+    res.pathBook!.routes.map((route) => route.name),
+    ['Left auto', 'Right auto'],
+  );
+  assert.deepEqual(res.pathBook!.routes[0].plan, cleanPathPlan(plan));
+  assert.deepEqual(res.pathBook!.routes[0].plan.marks, plan.marks);
+  assert.equal(res.pathBook!.routes[0].plan.waypoints[0].speed, 35);
+  assert.equal(res.pathBook!.routes[0].plan.waypoints[0].rollingTurn, true);
+
+  const bare = parseRobotFile(buildRobotFile(robot));
+  assert.equal(bare.ok, true);
+  if (bare.ok) assert.equal(bare.pathBook, null);
+});
+
+test('parseRobotFile rejects bad files and never mistakes a backup or route file for a robot', () => {
+  const robot = mkRobot('Bot', v5DriveParts());
+  const robotText = buildRobotFile(robot);
+  const backupText = buildBackup({ robots: [robot], currentId: robot.id }, {});
+  const routeText = buildRouteFile('Left auto', defaultPathPlan());
+
+  const fromBackup = parseRobotFile(backupText);
+  assert.equal(fromBackup.ok, false);
+  if (!fromBackup.ok) assert.match(fromBackup.error, /backup, not a robot file/);
+  const fromRoute = parseRobotFile(routeText);
+  assert.equal(fromRoute.ok, false);
+  if (!fromRoute.ok) assert.match(fromRoute.error, /route file, not a robot file/);
+  const backupOfRobotFile = parseBackup(robotText);
+  assert.equal(backupOfRobotFile.ok, false);
+  if (!backupOfRobotFile.ok) assert.match(backupOfRobotFile.error, /not a VEX Lab backup/);
+
+  const bad: [string, RegExp][] = [
+    ['', /not valid JSON/],
+    ['{nope', /not valid JSON/],
+    ['null', /not a VEX Lab robot file/],
+    ['[]', /not a VEX Lab robot file/],
+    ['{}', /not a VEX Lab robot file/],
+    [JSON.stringify({ app: 'Other', kind: 'robot', robot: { parts: [] } }), /not a VEX Lab robot file/],
+    [JSON.stringify({ app: 'VEX Lab', kind: 'robot', version: 99, robot: { parts: [] } }), /newer version/],
+    [JSON.stringify({ app: 'VEX Lab', kind: 'robot', version: 1 }), /no robot in it/],
+    [JSON.stringify({ app: 'VEX Lab', kind: 'robot', robot: [] }), /no robot in it/],
+    [JSON.stringify({ app: 'VEX Lab', kind: 'robot', robot: { parts: 'nope' } }), /no usable robot/],
+    [' '.repeat(ROBOT_FILE_MAX_BYTES + 1), /too large/],
+  ];
+  for (const [text, pattern] of bad) {
+    const res = parseRobotFile(text);
+    assert.equal(res.ok, false, `expected failure for ${text.slice(0, 60)}`);
+    if (!res.ok) assert.match(res.error, pattern);
+  }
+});
+
+test('parseRobotFile ignores routes for other robots and fits routes to the robot field', () => {
+  const v5 = mkRobot('V5', v5DriveParts());
+  const plan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72 }],
+    finalHeading: 90,
+    marks: [{ id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 }],
+  };
+  const otherRobotRoutes = JSON.stringify({
+    app: 'VEX Lab',
+    kind: 'robot',
+    version: 1,
+    robot: v5,
+    paths: { 'other-id': { routes: [{ id: 'x', name: 'X', plan }] } },
+  });
+  const wrong = parseRobotFile(otherRobotRoutes);
+  assert.equal(wrong.ok, true);
+  if (wrong.ok) assert.equal(wrong.pathBook, null);
+  const junkRoutes = parseRobotFile(
+    JSON.stringify({ app: 'VEX Lab', kind: 'robot', version: 1, robot: v5, paths: 'nope' }),
+  );
+  assert.equal(junkRoutes.ok, true);
+  if (junkRoutes.ok) assert.equal(junkRoutes.pathBook, null);
+
+  // A V5-sized route in an IQ robot file is fitted into the smaller IQ field.
+  const iq = iqRobot();
+  const text = JSON.stringify({
+    app: 'VEX Lab',
+    kind: 'robot',
+    version: 1,
+    robot: { name: iq.name, parts: iq.parts },
+    paths: { activeId: 'a', routes: [{ id: 'a', name: 'Big route', plan }] },
+  });
+  const res = parseRobotFile(text);
+  assert.equal(res.ok, true);
+  if (!res.ok) return;
+  assert.ok(res.pathBook);
+  const fitted = res.pathBook!.routes[0].plan;
+  assert.deepEqual(fitted.start, { x: 60, y: 84, heading: 0 });
+  assert.equal(fitted.waypoints[0].x, 60);
+  assert.equal(fitted.waypoints[0].y, 72);
+  assert.deepEqual(
+    fitted.marks.map((mark) => [mark.x, mark.y, mark.w, mark.h]),
+    [[60, 84, 24, 24]],
+  );
+});
+
+test('importRobotFile adds a new copy with its programs and routes and opens it in the Builder', async () => {
+  const original = mkRobot('Shared Bot', [], []);
+  const robot = mkRobot('Shared Bot', v5DriveParts(), [program]);
+  const plan = {
+    start: { x: 72, y: 120, heading: 0 },
+    waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 30, reverse: true }],
+    finalHeading: null,
+    marks: [{ id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 }],
+  };
+  const book: PathRouteBook = { activeId: 'r1', routes: [{ id: 'r1', name: 'Left auto', plan }] };
+  const robotText = buildRobotFile(robot, book);
+  const file = { size: robotText.length, text: async () => robotText } as unknown as File;
+
+  const store = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage?: unknown; window?: unknown };
+  const hadStorage = Object.prototype.hasOwnProperty.call(g, 'localStorage');
+  const originalStorage = g.localStorage;
+  const hadWindow = Object.prototype.hasOwnProperty.call(g, 'window');
+  const originalWindow = g.window;
+  g.localStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+  };
+  g.window = { scrollTo: () => {} };
+
+  let state: AppState = { robots: [original], currentId: original.id };
+  const toasts: string[] = [];
+  const views: string[] = [];
+  const builderViews: string[] = [];
+  const setState: Dispatch<SetStateAction<AppState>> = (action) => {
+    state = typeof action === 'function' ? (action as (prev: AppState) => AppState)(state) : action;
+  };
+  let rendered: ReturnType<typeof useRobotCommands> | undefined;
+  function Harness() {
+    rendered = useRobotCommands({
+      state,
+      setState,
+      robotRef: { current: original },
+      changeCurrent: () => {},
+      forgetHistory: () => {},
+      builder: { selectPart: () => {}, closeDryRun: () => {}, setView: (v: string) => builderViews.push(v) } as unknown as UseBuilderResult,
+      setView: (v) => {
+        if (typeof v === 'string') views.push(v);
+      },
+      shareUrl: null,
+      setShareUrl: () => {},
+      chats: {},
+      setChats: () => {},
+      showToast: (text) => toasts.push(text),
+    });
+    return null;
+  }
+  try {
+    renderToStaticMarkup(createElement(Harness));
+    const commands = rendered;
+    assert.ok(commands);
+    await commands.importRobotFile(file);
+
+    assert.equal(state.robots.length, 2);
+    const added = state.robots[1];
+    assert.equal(added.name, 'Shared Bot (2)');
+    assert.notEqual(added.id, robot.id);
+    assert.equal(state.currentId, added.id);
+    assert.deepEqual(added.programs, [program]);
+    assert.equal(added.parts.length, robot.parts.length);
+    const loaded = loadPathBook(added.id);
+    assert.equal(loaded.activeId, 'r1');
+    assert.equal(loaded.routes[0].name, 'Left auto');
+    assert.deepEqual(loaded.routes[0].plan, cleanPathPlan(plan));
+    assert.deepEqual(loaded.routes[0].plan.marks, plan.marks);
+    assert.equal(views[0], 'builder');
+    assert.deepEqual(builderViews, ['2d']);
+    assert.deepEqual(toasts, ['Added "Shared Bot (2)" from the robot file.']);
+
+    // A full storage space still adds the robot, but warns that routes were not saved.
+    g.localStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {},
+    };
+    // Render again with the latest state, like the app does after each change.
+    renderToStaticMarkup(createElement(Harness));
+    await rendered!.importRobotFile(file);
+    assert.equal(state.robots.length, 3);
+    assert.equal(state.robots[2].name, 'Shared Bot (3)');
+    assert.match(toasts[1], /^Added "Shared Bot \(3\)" from the robot file\. Some routes could not be saved/);
+
+    // Files that are too large or not robot files are rejected with a clear message.
+    const huge = { size: ROBOT_FILE_MAX_BYTES + 1, text: async () => robotText } as unknown as File;
+    await commands.importRobotFile(huge);
+    assert.match(toasts[2], /too large/);
+    const junk = { size: 4, text: async () => 'junk' } as unknown as File;
+    await commands.importRobotFile(junk);
+    assert.match(toasts[3], /not valid JSON/);
+    assert.equal(state.robots.length, 3);
+  } finally {
+    if (hadStorage) g.localStorage = originalStorage;
+    else delete g.localStorage;
+    if (hadWindow) g.window = originalWindow;
+    else delete g.window;
+  }
+});
+
+test('deleting a robot keeps its Path routes in Trash and Restore brings them back', () => {
+  const store = new Map<string, string>();
+  const g = globalThis as unknown as { localStorage?: unknown; window?: unknown };
+  const hadStorage = Object.prototype.hasOwnProperty.call(g, 'localStorage');
+  const originalStorage = g.localStorage;
+  const hadWindow = Object.prototype.hasOwnProperty.call(g, 'window');
+  const originalWindow = g.window;
+  g.localStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+    removeItem: (key: string) => {
+      store.delete(key);
+    },
+  };
+  g.window = { scrollTo: () => {} };
+  try {
+    const robot = mkRobot('Route Trash Bot', v5DriveParts(), [program]);
+    const markedPlan = {
+      start: { x: 72, y: 120, heading: 0 },
+      waypoints: [{ id: 'wp-1', x: 100, y: 72, speed: 35 }],
+      finalHeading: 90,
+      marks: [{ id: 'o1', kind: 'obstacle' as const, x: 90, y: 90, w: 24, h: 24 }],
+    };
+    const book: PathRouteBook = {
+      activeId: 'left',
+      routes: [{ id: 'left', name: 'Left auto', plan: markedPlan }],
+    };
+    assert.equal(savePathBook(robot.id, book), true);
+    const chat: ChatMsg = { id: 'c1', role: 'user', mode: 'code', content: 'Make it drive', ts: 1 };
+
+    let state: AppState = { robots: [robot], currentId: robot.id };
+    let chats: Record<string, ChatMsg[]> = { [robot.id]: [chat] };
+    const toasts: string[] = [];
+    const setState: Dispatch<SetStateAction<AppState>> = (action) => {
+      state = typeof action === 'function' ? (action as (prev: AppState) => AppState)(state) : action;
+    };
+    const setChats: Dispatch<SetStateAction<Record<string, ChatMsg[]>>> = (action) => {
+      chats =
+        typeof action === 'function'
+          ? (action as (prev: Record<string, ChatMsg[]>) => Record<string, ChatMsg[]>)(chats)
+          : action;
+    };
+    const robotRef = { current: robot };
+    let rendered: ReturnType<typeof useRobotCommands> | undefined;
+    function Harness() {
+      rendered = useRobotCommands({
+        state,
+        setState,
+        robotRef,
+        changeCurrent: () => {},
+        forgetHistory: () => {},
+        builder: { selectPart: () => {}, closeDryRun: () => {}, setView: () => {} } as unknown as UseBuilderResult,
+        setView: () => {},
+        shareUrl: null,
+        setShareUrl: () => {},
+        chats,
+        setChats,
+        showToast: (text) => toasts.push(text),
+      });
+      return null;
+    }
+
+    renderToStaticMarkup(createElement(Harness));
+    assert.ok(rendered);
+    rendered.deleteRobot(robot.id);
+    assert.equal(state.robots.some((item) => item.id === robot.id), false);
+    assert.equal(state.robots.length, 1, 'an empty workspace gets a fresh starter robot');
+    const trash = loadTrash();
+    const entry = trash.find((item) => item.kind === 'robot' && item.robot.id === robot.id);
+    assert.ok(entry && entry.kind === 'robot');
+    assert.equal(entry.pathBook?.activeId, 'left');
+    assert.equal(loadPathBook(robot.id).routes[0].name, 'Route 1', 'old routes are removed while the robot is in Trash');
+
+    renderToStaticMarkup(createElement(Harness));
+    assert.ok(rendered);
+    assert.equal(rendered.restoreTrashedRobot(entry.id), true);
+    const restored = state.robots.find((item) => item.name === 'Route Trash Bot');
+    assert.ok(restored);
+    assert.equal(restored!.id, robot.id);
+    assert.equal(state.currentId, restored!.id);
+    assert.deepEqual(restored!.programs, [program]);
+    assert.deepEqual(chats[restored!.id], [chat]);
+    const loaded = loadPathBook(restored!.id);
+    assert.equal(loaded.activeId, 'left');
+    assert.equal(loaded.routes[0].name, 'Left auto');
+    assert.deepEqual(loaded.routes[0].plan, cleanPathPlan(markedPlan));
+    assert.deepEqual(loaded.routes[0].plan.marks, markedPlan.marks);
+    assert.deepEqual(toasts, [
+      'Moved "Route Trash Bot" to Trash. Restore it from Trash for 7 days.',
+      'Restored "Route Trash Bot" from the Trash.',
+    ]);
+  } finally {
+    if (hadStorage) g.localStorage = originalStorage;
+    else delete g.localStorage;
+    if (hadWindow) g.window = originalWindow;
+    else delete g.window;
+  }
 });
 
 test('normalizeRobot keeps V5 ports up to 21, IQ ports up to 12, and no bumper port', () => {

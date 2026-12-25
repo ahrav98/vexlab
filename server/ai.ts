@@ -13,6 +13,7 @@ import {
 } from './prompts.ts';
 import { cleanCitations, exaSearch, freeWebSearch } from './webSearch.ts';
 import type { WebResult } from './webSearch.ts';
+import { trainingBlockFor } from './training.ts';
 
 export { readAiEnv } from './providers.ts';
 export { cleanCitations };
@@ -211,6 +212,11 @@ export async function handleChat(env: AiEnv, body: any) {
   }
 
   const robotBlock = `ROBOT (from the builder):\n${robotText}`;
+  // Match only the platform line, so a robot name such as "VEXcode IQ demo" cannot pick IQ examples for a V5 robot.
+  const trainingPlatform = /Target platform:\s*VEXcode IQ/i.test(robotText) ? 'iq' : 'v5';
+  // Add one verified training example that matches this mode, platform, and request.
+  const trainingFor = (trainingMode: 'vex' | 'code', request: string) =>
+    trainingBlockFor({ mode: trainingMode, platform: trainingPlatform, request });
   const askedMatch = body?.match === true && (mode === 'code' || mode === 'blend');
   const isV5Robot = /Target platform: VEXcode V5 Python/i.test(robotText);
   const wantMatch = askedMatch && isV5Robot;
@@ -223,7 +229,7 @@ export async function handleChat(env: AiEnv, body: any) {
   try {
     if (mode === 'code') {
       const res = await askLlm(env, ['groq', 'gemini', 'openrouter'], {
-        system: `${CODE_PROMPT}\n\n${robotBlock}${matchExtra}`,
+        system: `${CODE_PROMPT}${trainingFor('code', lastUser)}\n\n${robotBlock}${matchExtra}`,
         messages,
         temperature: 0.3,
       });
@@ -232,7 +238,7 @@ export async function handleChat(env: AiEnv, body: any) {
 
     if (mode === 'vex') {
       const res = await askLlm(env, ['gemini', 'groq', 'openrouter'], {
-        system: `${COACH_PROMPT}\n\n${robotBlock}`,
+        system: `${COACH_PROMPT}${trainingFor('vex', lastUser)}\n\n${robotBlock}`,
         messages,
         temperature: 0.4,
       });
@@ -241,12 +247,12 @@ export async function handleChat(env: AiEnv, body: any) {
 
     // Blend: VEX Coach writes a plan, Code Mode writes the code from that plan.
     const plan = await askLlm(env, ['gemini', 'groq', 'openrouter'], {
-      system: `${BLEND_PLAN_PROMPT}\n\n${robotBlock}${matchExtra}`,
+      system: `${BLEND_PLAN_PROMPT}${trainingFor('vex', lastUser)}\n\n${robotBlock}${matchExtra}`,
       messages,
       temperature: 0.4,
     });
     const code = await askLlm(env, ['groq', 'gemini', 'openrouter'], {
-      system: `${CODE_PROMPT}\n\n${robotBlock}${matchExtra}`,
+      system: `${CODE_PROMPT}${trainingFor('code', lastUser)}\n\n${robotBlock}${matchExtra}`,
       messages: [
         ...messages.slice(0, -1),
         {

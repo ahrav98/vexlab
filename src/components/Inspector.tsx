@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react';
-import type { MotorRole, PlacedPart, Robot, RobotHardware } from '../types';
-import { CATEGORY_META, getPart, maxPorts, robotCounts } from '../parts';
+import type { MotorRole, PlacedPart, Robot, RobotHardware, ThreeWirePort } from '../types';
+import { CATEGORY_META, V5_THREE_WIRE_PORTS, bumperWirePort, getPart, maxPorts, robotCounts, threeWirePortLabel } from '../parts';
+import { robotPlatform } from '../codegen';
 import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
 import { PartArt } from './PartArt';
 import { RobotCheck } from './RobotCheck';
@@ -13,13 +14,14 @@ interface Props {
   onSelect: (id: string) => void;
   onRename: (label: string) => void;
   onPort: (port: string) => void;
+  onWirePort: (port: ThreeWirePort) => void;
   onRole: (role: MotorRole | '') => void;
   onRotate: () => void;
   onDelete: () => void;
   onHardware: (patch: Partial<RobotHardware>, mergeKey?: string) => void;
 }
 
-export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole, onRotate, onDelete, onHardware }: Props) {
+export function Inspector({ robot, selected, onSelect, onRename, onPort, onWirePort, onRole, onRotate, onDelete, onHardware }: Props) {
   const part = selected ? getPart(selected.partId) : undefined;
 
   if (selected && part) {
@@ -68,6 +70,27 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onRole,
                 </option>
               ))}
             </select>
+          </label>
+        )}
+
+        {part.id === 'bumper' && robotPlatform(robot) === 'v5' && (
+          <label className="field">
+            <span className="field-label">3-wire port</span>
+            <select
+              className="select-input"
+              value={bumperWirePort(selected)}
+              onChange={(e) => onWirePort(e.target.value as ThreeWirePort)}
+            >
+              {V5_THREE_WIRE_PORTS.map((wire) => (
+                <option key={wire} value={wire}>
+                  {threeWirePortLabel(wire)}
+                </option>
+              ))}
+            </select>
+            <span className="field-hint">
+              VEXcode uses this port in Bumper(brain.three_wire_port.{bumperWirePort(selected)}). Plug the Bumper Switch
+              into the same 3-wire port on the V5 Brain.
+            </span>
           </label>
         )}
 

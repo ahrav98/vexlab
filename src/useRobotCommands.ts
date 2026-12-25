@@ -1,20 +1,24 @@
 import { useEffect } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
-import { createRobot, forgetSelectedProgram, newId, uniqueRobotName } from './storage';
+import { cloneRobot, createRobot, forgetSelectedProgram, newId, saveSelectedProgram, uniqueRobotName } from './storage';
 import type { ChangeOptions } from './history';
 import type { AppliedAiFix, AppView, Robot, RobotRef, SavedProgram } from './types';
 import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import {
+  ROBOT_FILE_MAX_BYTES,
   buildBackup,
+  buildRobotFile,
   buildShareLink,
   downloadText,
   mergeBackupChats,
   mergeBackupRobots,
   parseBackup,
+  parseRobotFile,
   parseShareHash,
   prepareBackupRestore,
+  safeFilename,
 } from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
 import { hardwareNote, resolveHardware } from './hardware';
@@ -22,6 +26,11 @@ import { copyText, restoreChatCodeBlock, restoreChatFix, setChatCodeFix } from '
 import type { ChatMsg } from './clipboard';
 import { cleanFixUndo, restoreProgramsByFix } from './fixUndo';
 import { placeScannedParts } from './photoBuild';
+import type { ScannedPart } from './photoBuild';
+import { addAutoVersion } from './versionStore';
+import { addProgramTrash, addRobotTrash, loadTrash, takeProgramFromTrash, takeRobotFromTrash } from './trash';
+import { duplicateProgram, editProgramCode } from './programEdit';
+import { autoSetupDriveRobot } from './guide';
 import { designToPlacedParts } from './design';
 import type { DesignLayout } from './design';
 import { deletePathPlan, loadPathBooksForBackup, pathFieldForRobot, savePathBook } from './pathStore';
@@ -77,11 +86,20 @@ export function useRobotCommands({
     if (grid2d) builder.setView('2d');
   }
 
+  /** Save an automatic restore point before a change that can replace the current build. */
+  function snapshotBefore(label: string) {
+    const cur = robotRef.current;
+    if (!cur || (cur.parts.length === 0 && (cur.programs?.length ?? 0) === 0)) return;
+    addAutoVersion(cur, label);
+  }
+
   // ----- Templates -----
 
   function applyTemplate(templateId: string) {
     const template = getTemplate(templateId);
     if (!template) return;
+    // Starting a template opens a new robot, but keep a restore point of the current one first.
+    snapshotBefore(`Before template: ${template.short}`);
     setState((s) => {
       const name = uniqueRobotName(template.name, s.robots.map((r) => r.name));
       const fresh = buildRobotFromTemplate(template, name);
@@ -131,9 +149,46 @@ export function useRobotCommands({
     );
   }
 
+  function saveEditedProgram(programId: string, code: string): boolean {
+    const cur = robotRef.current;
+    const result = editProgramCode(cur.programs ?? [], programId, code);
+    if (!result.ok) {
+      showToast(result.reason);
+      return false;
+    }
+    if (!result.changed) {
+      showToast('No changes to save.');
+      return true;
+    }
+    changeCurrent((r) => ({ ...r, programs: result.programs }), { history: false });
+    showToast(`Saved changes to "${result.program.name}".`);
+    return true;
+  }
+
+  function duplicateSavedProgram(programId: string): string | undefined {
+    const cur = robotRef.current;
+    const result = duplicateProgram(cur.programs ?? [], programId);
+    if (!result.ok) {
+      showToast(result.reason);
+      return undefined;
+    }
+    changeCurrent((r) => ({ ...r, programs: result.programs }), { history: false });
+    saveSelectedProgram(cur.id, result.program.id);
+    showToast(`Saved a copy as "${result.program.name}".`);
+    return result.program.id;
+  }
+
   function deleteProgram(programId: string) {
+    const cur = robotRef.current;
+    const program = (cur.programs ?? []).find((p) => p.id === programId);
+    if (!program) return;
+    const entry = addProgramTrash(cur.id, cur.name, program);
     changeCurrent((r) => ({ ...r, programs: (r.programs ?? []).filter((p) => p.id !== programId) }), { history: false });
-    showToast('Program deleted.');
+    showToast(
+      entry
+        ? `Moved "${program.name}" to Trash. Restore it from Trash for 7 days.`
+        : 'Program could not be moved to Trash.',
+    );
   }
 
   function applyProgramFix(programId: string, fixed: string, fix: AppliedAiFix) {
@@ -202,7 +257,7 @@ export function useRobotCommands({
     restoreProgramsFromFix(safe);
   }
 
-  function previewCode(code: string) {
+  function previewCode(code: string): boolean {
     const current = robotRef.current;
     const platform = robotPlatform(current);
     const hardware = resolveHardware(current.hardware, platform);
@@ -210,25 +265,36 @@ export function useRobotCommands({
     const frames = buildTimeline(plan, { hardware: current.hardware, platform });
     if (frames.length === 0) {
       showToast('No fixed drive, turn, or motor steps to dry run. Sensor loops and joystick code are not simulated.');
-      return;
+      return false;
     }
     setShareUrl(null);
     builder.setView('2d');
     setView('builder');
     builder.startDryRun(frames, `${hardwareNote(hardware, platform)} · 6 in. per cell`);
+    return true;
   }
 
   // ----- Photo scan -> grid -----
 
-  function buildFromPhoto(items: { partId: string; count: number }[], replace: boolean) {
-    const result = placeScannedParts(robotRef.current.parts, items, replace);
+  function buildFromPhoto(items: ScannedPart[], replace: boolean) {
+    const current = robotRef.current;
+    if (replace) snapshotBefore('Before photo build');
+    const result = placeScannedParts(current.parts, items, replace);
     if (result.added > 0) {
-      changeCurrent((r) => ({ ...r, parts: result.parts }));
+      changeCurrent((r) => {
+        const next: Robot = { ...r, parts: result.parts };
+        if (result.approximate || (!replace && r.layoutApproximate)) next.layoutApproximate = true;
+        else delete next.layoutApproximate;
+        return next;
+      });
       builder.selectPart(null);
+      const placedNote = result.approximate
+        ? ' near their photo positions (approximate layout). Drag parts to adjust.'
+        : ' on the grid.';
       showToast(
         result.skipped > 0
-          ? `Built ${result.added} part(s) on the grid. ${result.skipped} part(s) did not fit.`
-          : `Built ${result.added} part(s) on the grid.`,
+          ? `Built ${result.added} part(s)${placedNote} ${result.skipped} part(s) did not fit.`
+          : `Built ${result.added} part(s)${placedNote}`,
       );
       setView('builder');
     } else if (replace) {
@@ -246,8 +312,14 @@ export function useRobotCommands({
       showToast('This design has no parts to apply.');
       return;
     }
+    // Replacing the grid is risky: save an automatic restore point first.
+    snapshotBefore('Before AI design');
     // Normal builder change: recorded in history, so one Undo brings the old grid back.
-    changeCurrent((r) => ({ ...r, parts }));
+    changeCurrent((r) => {
+      const next: Robot = { ...r, parts };
+      delete next.layoutApproximate;
+      return next;
+    });
     resetBuilder({ openBuilder: true, grid2d: true, clearShare: true });
     showToast(`Applied design: ${parts.length} part${parts.length === 1 ? '' : 's'} on the grid. Undo brings back the old grid.`);
   }
@@ -273,6 +345,10 @@ export function useRobotCommands({
   }
 
   function deleteRobot(id: string) {
+    const target = state.robots.find((r) => r.id === id) ?? (robotRef.current.id === id ? robotRef.current : null);
+    // Keep the saved routes in Trash so Restore brings them back with the robot.
+    const pathBook = target ? loadPathBooksForBackup([target])[target.id] ?? null : null;
+    if (target) addRobotTrash(target, chats[id] ?? [], Date.now(), undefined, pathBook);
     forgetHistory(id);
     deletePathPlan(id);
     forgetSelectedProgram(id);
@@ -292,6 +368,85 @@ export function useRobotCommands({
       return { robots: remaining, currentId };
     });
     resetBuilder();
+    showToast(
+      target
+        ? `Moved "${target.name || 'Untitled Robot'}" to Trash. Restore it from Trash for 7 days.`
+        : 'Robot deleted.',
+    );
+  }
+
+  /** Put a robot from the Trash back into the workspace and open it. */
+  function restoreTrashedRobot(entryId: string): boolean {
+    const entry = takeRobotFromTrash(entryId);
+    if (!entry) {
+      showToast('That robot is no longer in the Trash.');
+      return false;
+    }
+    const now = Date.now();
+    const idTaken = state.robots.some((r) => r.id === entry.robot.id);
+    const id = idTaken ? newId() : entry.robot.id;
+    const name = uniqueRobotName(entry.robot.name, state.robots.map((r) => r.name));
+    const restored: Robot = { ...cloneRobot(entry.robot), id, name, updatedAt: now };
+    let routesFailed = false;
+    if (entry.pathBook) {
+      routesFailed = !savePathBook(restored.id, entry.pathBook, pathFieldForRobot(restored));
+    }
+    setState((s) => ({ robots: [...s.robots, restored], currentId: restored.id }));
+    if (entry.chats.length > 0) {
+      setChats((prev) => ({ ...prev, [restored.id]: entry.chats }));
+    }
+    resetBuilder({ openBuilder: true, grid2d: true, clearShare: true });
+    showToast(
+      routesFailed
+        ? `Restored "${restored.name}" from the Trash. Routes could not be saved.`
+        : `Restored "${restored.name}" from the Trash.`,
+    );
+    return true;
+  }
+
+  /** Put a program from the Trash back on its robot. */
+  function restoreTrashedProgram(entryId: string): boolean {
+    const entry = loadTrash().find((item) => item.kind === 'program' && item.id === entryId);
+    if (!entry || entry.kind !== 'program') {
+      showToast('That program is no longer in the Trash.');
+      return false;
+    }
+    const target = state.robots.find((r) => r.id === entry.robotId);
+    if (!target) {
+      showToast('Restore the robot first, then restore this program.');
+      return false;
+    }
+    if ((target.programs?.length ?? 0) >= 30) {
+      showToast(`${target.name || 'That robot'} already has 30 programs. Delete one before you restore this program.`);
+      return false;
+    }
+    const taken = takeProgramFromTrash(entryId);
+    if (!taken) {
+      showToast('That program is no longer in the Trash.');
+      return false;
+    }
+    const program: SavedProgram = (target.programs ?? []).some((p) => p.id === taken.program.id)
+      ? { ...taken.program, id: newId() }
+      : taken.program;
+    setState((s) => ({
+      ...s,
+      robots: s.robots.map((r) =>
+        r.id === entry.robotId ? { ...r, programs: [...(r.programs ?? []), program], updatedAt: Date.now() } : r,
+      ),
+    }));
+    showToast(`Restored "${program.name}" to ${target.name || 'the robot'}.`);
+    return true;
+  }
+
+  /** Set Ports 1 and 2 and Left/Right drive roles for the first two motors. */
+  function autoSetupDrive() {
+    const result = autoSetupDriveRobot(robotRef.current);
+    if (!result.changed) {
+      showToast(result.message || 'The drive ports and roles are already set.');
+      return;
+    }
+    changeCurrent(() => result.robot);
+    showToast('Set the first two motors to Ports 1 and 2 with Left/Right drive roles.');
   }
 
   // ----- Backup and share -----
@@ -340,11 +495,61 @@ export function useRobotCommands({
     }
     resetBuilder({ openBuilder: true });
     const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`;
-    showToast(pathsFailed ? `${added} Some routes could not be saved because browser storage is full or blocked.` : added);
+    showToast(pathsFailed ? `${added} Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.` : added);
   }
 
-  function openShare() {
-    const url = buildShareLink(robotRef.current, window.location.href);
+  /** Save one robot, with its programs and routes, to a file that opens on another device. */
+  function saveRobotFile(robotId?: string) {
+    const target = robotId ? state.robots.find((r) => r.id === robotId) : robotRef.current;
+    if (!target) return;
+    const book = loadPathBooksForBackup([target])[target.id];
+    const data = buildRobotFile(target, book);
+    downloadText(`${safeFilename(target.name, 'vex-robot')}.json`, data, 'application/json');
+    const name = target.name.trim() || 'Untitled Robot';
+    showToast(`Saved "${name}" to a robot file.`);
+  }
+
+  /** Add one robot from a robot file as a new copy, with its programs and routes. */
+  async function importRobotFile(file: File) {
+    if (file.size > ROBOT_FILE_MAX_BYTES) {
+      showToast('That robot file is too large. Use a VEX Lab robot file under 4 MB.');
+      return;
+    }
+    let text = '';
+    try {
+      text = await file.text();
+    } catch {
+      showToast('The app could not read that file.');
+      return;
+    }
+    const parsed = parseRobotFile(text);
+    if (!parsed.ok) {
+      showToast(parsed.error);
+      return;
+    }
+    const now = Date.now();
+    const id = newId();
+    const name = uniqueRobotName(parsed.robot.name, state.robots.map((r) => r.name));
+    // Use an updater so edits made while the robot file loads are not overwritten.
+    setState((s) => {
+      const latestName = uniqueRobotName(parsed.robot.name, s.robots.map((r) => r.name));
+      const fresh: Robot = { ...cloneRobot(parsed.robot), id, name: latestName, createdAt: now, updatedAt: now };
+      return { robots: [...s.robots, fresh], currentId: id };
+    });
+    let pathsFailed = false;
+    if (parsed.pathBook) {
+      const fresh: Robot = { ...parsed.robot, id, name };
+      if (!savePathBook(id, parsed.pathBook, pathFieldForRobot(fresh))) pathsFailed = true;
+    }
+    resetBuilder({ openBuilder: true, grid2d: true, clearShare: true });
+    const added = `Added "${name}" from the robot file.`;
+    showToast(
+      pathsFailed ? `${added} Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.` : added,
+    );
+  }
+
+  function openShare(includePrograms = false) {
+    const url = buildShareLink(robotRef.current, window.location.href, { includePrograms });
     setShareUrl(url);
   }
 
@@ -368,13 +573,25 @@ export function useRobotCommands({
         showToast('That share link is not valid or is incomplete. Ask for a new link.');
         return;
       }
+      const sharedPrograms = shared.programs ?? [];
       setState((s) => {
         const name = uniqueRobotName(shared.name, s.robots.map((r) => r.name));
-        const fresh: Robot = { ...shared, id: newId(), name, programs: [], createdAt: Date.now(), updatedAt: Date.now() };
+        const fresh: Robot = {
+          ...shared,
+          id: newId(),
+          name,
+          programs: sharedPrograms.map((p) => ({ ...p })),
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
         return { robots: [...s.robots, fresh], currentId: fresh.id };
       });
       resetBuilder({ openBuilder: true, grid2d: true, clearShare: true });
-      showToast('Opened the shared robot as a new copy.');
+      showToast(
+        sharedPrograms.length > 0
+          ? `Opened the shared robot with ${sharedPrograms.length} saved program${sharedPrograms.length === 1 ? '' : 's'} as a new copy.`
+          : 'Opened the shared robot as a new copy.',
+      );
     }
     openShared();
     window.addEventListener('hashchange', openShared);
@@ -385,6 +602,8 @@ export function useRobotCommands({
   return {
     applyTemplate,
     saveProgram,
+    saveEditedProgram,
+    duplicateSavedProgram,
     renameProgram,
     deleteProgram,
     applyProgramFix,
@@ -397,8 +616,13 @@ export function useRobotCommands({
     newRobot,
     openRobot,
     deleteRobot,
+    restoreTrashedRobot,
+    restoreTrashedProgram,
+    autoSetupDrive,
     saveBackup,
     restoreBackup,
+    saveRobotFile,
+    importRobotFile,
     openShare,
     copyShareLink,
   };

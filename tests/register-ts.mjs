@@ -1,3 +1,1 @@
-import { register } from 'node:module';
-
-register('./resolve-hook.mjs', import.meta.url);
+import '../scripts/register-ts.mjs';

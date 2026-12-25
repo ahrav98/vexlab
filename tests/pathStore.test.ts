@@ -16,10 +16,13 @@ import {
   nextDuplicateRouteName,
   nextRouteName,
   parseRouteFile,
+  replaceAllPathBooks,
   savePathBook,
+  subscribePathChanges,
   uniqueRouteName,
 } from '../src/pathStore.ts';
 import type { NamedPathRoute, PathRouteBook } from '../src/pathStore.ts';
+import { setTabWritesAllowed } from '../src/tabSync.ts';
 import { iqRobot, mkRobot, v5DriveParts } from './helpers.ts';
 
 function withMemoryStorage(run: (store: Map<string, string>) => void): void {
@@ -188,6 +191,7 @@ test('savePathBook stores several named routes for each robot and deletePathPlan
     const raw = JSON.parse(store.get('vexlab.paths.v1') || '{}');
     assert.equal(raw['robot-a'].activeId, 'b');
     assert.equal(raw['robot-a'].routes.length, 2);
+    assert.equal(typeof raw['robot-a'].updatedAt, 'number', 'each route save carries a time for sync merge');
     assert.equal(raw['robot-b'].routes[0].name, 'IQ route');
 
     deletePathPlan('robot-a');
@@ -413,5 +417,38 @@ test('IQ route books use the 6 ft × 8 ft field for defaults and stored points',
     assert.equal(v5.routes[0].plan.start.x, 60);
     assert.equal(v5.routes[0].plan.start.y, 84);
     assert.equal(loadPathBookReport('iq-save', IQ_FIELD).adjusted, false, 'in-bounds IQ routes need no notice');
+  });
+});
+
+test('replaceAllPathBooks swaps route books, and path listeners hear local saves but not remote swaps', () => {
+  withMemoryStorage((store) => {
+    let calls = 0;
+    const off = subscribePathChanges(() => {
+      calls += 1;
+    });
+    const bookA: PathRouteBook = {
+      activeId: 'a',
+      routes: [{ id: 'a', name: 'Left auto', plan: planA }],
+    };
+    const bookB: PathRouteBook = {
+      activeId: 'b',
+      routes: [{ id: 'b', name: 'Right auto', plan: planB }],
+    };
+    assert.equal(savePathBook('robot-a', bookA), true);
+    assert.equal(calls, 1);
+    assert.equal(replaceAllPathBooks({ 'robot-b': bookB }), true);
+    assert.equal(calls, 1, 'a remote swap is not a local change');
+    assert.equal(loadPathBook('robot-a').routes[0].name, 'Route 1');
+    assert.equal(loadPathBook('robot-b').routes[0].name, 'Right auto');
+    deletePathPlan('robot-b');
+    assert.equal(calls, 2);
+    off();
+    assert.equal(savePathBook('robot-c', bookA), true);
+    assert.equal(calls, 2, 'unsubscribed listeners are not called');
+    setTabWritesAllowed(false);
+    assert.equal(replaceAllPathBooks({}), false, 'a read-only tab does not replace routes');
+    setTabWritesAllowed(true);
+    assert.equal(loadPathBook('robot-c').routes[0].name, 'Left auto');
+    assert.ok(store.get('vexlab.paths.v1'));
   });
 });

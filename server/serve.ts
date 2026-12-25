@@ -1,9 +1,10 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiHandler, readAiEnv } from './ai.ts';
+import { createSyncHandler } from './sync.ts';
 
 /**
  * VEX Lab production server.
@@ -15,6 +16,18 @@ import { createAiHandler, readAiEnv } from './ai.ts';
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const DIST = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
+const VERSION_FILE = resolve(DIST, 'version.json');
+
+/** Build id of the deployed app. Read fresh for each request so a redeploy is noticed. */
+function readServerBuildId(): string {
+  try {
+    const data = JSON.parse(readFileSync(VERSION_FILE, 'utf8')) as { buildId?: unknown };
+    if (typeof data.buildId === 'string' && data.buildId.trim()) return data.buildId.trim();
+  } catch {
+    // No built app or bad version file: fall through to the env id.
+  }
+  return (process.env.VEXLAB_BUILD_ID || '').trim() || 'dev';
+}
 
 const MIME: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -145,6 +158,7 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string
 }
 
 const aiHandler = createAiHandler(() => readAiEnv(process.env));
+const syncHandler = createSyncHandler();
 
 const server = createServer((req, res) => {
   const rawUrl = req.url || '/';
@@ -170,11 +184,31 @@ const server = createServer((req, res) => {
     return;
   }
 
+  // The sync handler expects paths relative to /api/sync, the same way Vite mounts it in dev.
+  if (pathname === '/api/sync' || pathname.startsWith('/api/sync/')) {
+    const queryAt = rawUrl.indexOf('?');
+    const query = queryAt >= 0 ? rawUrl.slice(queryAt) : '';
+    const rest = pathname === '/api/sync' ? '' : pathname.slice('/api/sync'.length);
+    req.url = (rest || '/') + query;
+    syncHandler(req, res);
+    return;
+  }
+
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.statusCode = 405;
     res.setHeader('allow', 'GET, HEAD');
     res.setHeader('content-type', 'text/plain; charset=utf-8');
     res.end('Method not allowed');
+    return;
+  }
+
+  // Open tabs poll this route to learn when a new app build is ready.
+  if (pathname === '/api/version') {
+    res.statusCode = 200;
+    res.setHeader('content-type', 'application/json; charset=utf-8');
+    res.setHeader('cache-control', 'no-store');
+    res.setHeader('x-content-type-options', 'nosniff');
+    res.end(req.method === 'HEAD' ? undefined : JSON.stringify({ buildId: readServerBuildId() }));
     return;
   }
 
@@ -198,6 +232,8 @@ server.listen(PORT, HOST, () => {
 });
 
 function shutdown(): void {
+  // End open live sync streams first, so server.close() can finish.
+  syncHandler.close();
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 4000).unref();
 }

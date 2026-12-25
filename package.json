@@ -5,11 +5,13 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 3000",
+    "dev:keep": "node scripts/dev-keepalive.mjs",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host 0.0.0.0 --port 3000",
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local server/serve.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --import ./tests/register-ts.mjs --test tests/*.test.ts"
+    "test": "node --import ./tests/register-ts.mjs --test tests/*.test.ts",
+    "train:vex": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --import ./scripts/register-ts.mjs scripts/train-vex-ai.ts"
   },
   "engines": {
     "node": ">=24"

@@ -1,10 +1,14 @@
 import { useEffect, useRef } from 'react';
+import type { ReactNode } from 'react';
 import type { AppView } from '../types';
+import type { SyncStatus } from '../sync';
 
 interface Props {
   robotName: string;
   savedLabel: string;
   storageOk: boolean;
+  /** Another tab is the editor; this tab does not save. */
+  readOnly?: boolean;
   view: AppView;
   programCount: number;
   robotCount: number;
@@ -13,12 +17,23 @@ interface Props {
   onOpenView: (view: AppView) => void;
   onShare: () => void;
   onNewRobot: () => void;
+  /** Optional actions for the guided mission, restore points, and trash. */
+  onGuide?: () => void;
+  onVersions?: () => void;
+  onTrash?: () => void;
+  /** Account and live sync state shown on the Sync button. */
+  syncStatus: SyncStatus;
+  syncUser: string | null;
+  onSync: () => void;
+  /** Optional action shown next to Share, such as the wiring sheet button. */
+  wiringButton?: ReactNode;
 }
 
 export function TopBar({
   robotName,
   savedLabel,
   storageOk,
+  readOnly = false,
   view,
   programCount,
   robotCount,
@@ -27,18 +42,32 @@ export function TopBar({
   onOpenView,
   onShare,
   onNewRobot,
+  onGuide,
+  onVersions,
+  onTrash,
+  syncStatus,
+  syncUser,
+  onSync,
+  wiringButton,
 }: Props) {
   const tabsRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const nav = tabsRef.current;
-    const active = nav?.querySelector<HTMLElement>('.tab.active');
-    if (!nav || !active) return;
-    const navRect = nav.getBoundingClientRect();
-    const activeRect = active.getBoundingClientRect();
-    if (activeRect.left < navRect.left || activeRect.right > navRect.right) {
-      nav.scrollLeft += activeRect.left - navRect.left - (nav.clientWidth - activeRect.width) / 2;
-    }
+    if (!nav) return;
+    const showActive = () => {
+      const active = nav.querySelector<HTMLElement>('.tab.active');
+      if (!active) return;
+      const navRect = nav.getBoundingClientRect();
+      const activeRect = active.getBoundingClientRect();
+      if (activeRect.left < navRect.left || activeRect.right > navRect.right) {
+        nav.scrollLeft += activeRect.left - navRect.left - (nav.clientWidth - activeRect.width) / 2;
+      }
+    };
+    showActive();
+    // Keep the open tab visible after a phone rotates or the window changes size.
+    window.addEventListener('resize', showActive);
+    return () => window.removeEventListener('resize', showActive);
   }, [view]);
 
   return (
@@ -58,16 +87,18 @@ export function TopBar({
           onBlur={(e) => onNameBlur(e.target.value)}
         />
         <span
-          className={storageOk ? 'saved' : 'saved saved-error'}
+          className={readOnly ? 'saved saved-readonly' : storageOk ? 'saved' : 'saved saved-error'}
           role="status"
           title={
-            storageOk
-              ? 'Your work is saved in this browser'
-              : 'Browser storage is full or blocked. Save a backup file in My robots.'
+            readOnly
+              ? 'Another tab is the editor. Select Use this tab to edit and save here.'
+              : storageOk
+                ? 'Your work is saved in this browser'
+                : 'Browser storage is full or blocked. Save a backup file in My robots.'
           }
         >
           <span className="saved-dot" aria-hidden="true" />
-          {storageOk ? savedLabel : 'Not saved · storage full'}
+          {readOnly ? 'Read-only' : storageOk ? savedLabel : 'Not saved · storage full'}
         </span>
       </div>
 
@@ -99,9 +130,38 @@ export function TopBar({
             My robots <span className="tab-count">{robotCount}</span>
           </button>
         </nav>
+        <button
+          type="button"
+          className="btn sync-btn"
+          onClick={onSync}
+          aria-label={syncUser ? `Sync settings. Signed in as ${syncUser}.` : 'Sync settings. Sign in to sync devices.'}
+          title={syncUser ? `Signed in as ${syncUser}` : 'Sign in to show your robots on your phone and computer'}
+        >
+          <span
+            className={`sync-dot sync-dot-${syncUser ? syncStatus : 'off'}`}
+            aria-hidden="true"
+          />
+          Sync
+        </button>
         <button type="button" className="btn" onClick={onShare} title="Make a link that opens a copy of this robot">
           Share
         </button>
+        {onGuide && (
+          <button type="button" className="btn" onClick={onGuide} title="Open the guided first-robot mission">
+            Guide
+          </button>
+        )}
+        {onVersions && (
+          <button type="button" className="btn" onClick={onVersions} title="Save or restore robot restore points">
+            Restore points
+          </button>
+        )}
+        {onTrash && (
+          <button type="button" className="btn" onClick={onTrash} title="Restore robots and programs you deleted">
+            Trash
+          </button>
+        )}
+        {wiringButton}
         <button type="button" className="btn primary" onClick={onNewRobot}>
           + New robot
         </button>
