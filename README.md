@@ -39,7 +39,7 @@ npx playwright install chromium
 
 On a fresh Linux machine, `npx playwright install --with-deps chromium` also installs the system libraries that Chromium needs.
 
-The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
+The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
 
 ## AI keys (optional)
 

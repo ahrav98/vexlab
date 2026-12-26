@@ -57,6 +57,8 @@ export interface WorkspaceSync {
   signOut: () => Promise<boolean>;
   /** True when AI chats and restore points sync with this account on this device. */
   extrasEnabled: boolean;
+  /** True when chats and restore points are too large for this account, so they stay on this device. */
+  extrasBlocked: boolean;
   /** Turn the extra sync option on or off on this device. */
   setSyncExtras: (enabled: boolean) => void;
 }
@@ -82,6 +84,15 @@ function writeExtrasEnabled(enabled: boolean): void {
     // Storage is blocked. The option still works for this session.
   }
 }
+
+/** True when a workspace snapshot carries at least one chat message or restore point. */
+function workspaceHasExtras(workspace: SyncWorkspace): boolean {
+  return (
+    Object.values(workspace.chats ?? {}).some((list) => list.length > 0) ||
+    Object.values(workspace.versions ?? {}).some((list) => list.length > 0)
+  );
+}
+
 /** EventSource readyState values, so checks also work where EventSource is not defined. */
 const READY_OPEN = 1;
 const READY_CLOSED = 2;
@@ -113,6 +124,7 @@ export function useWorkspaceSync({
   const [devices, setDevices] = useState(0);
   const [pathsVersion, setPathsVersion] = useState(0);
   const [extrasEnabled, setExtrasEnabled] = useState(() => readExtrasEnabled());
+  const [extrasBlocked, setExtrasBlocked] = useState(false);
   const extrasEnabledRef = useRef(extrasEnabled);
   extrasEnabledRef.current = extrasEnabled;
   const chatsRef = useRef(chats);
@@ -155,6 +167,8 @@ export function useWorkspaceSync({
   const reconnectTimerRef = useRef<number | null>(null);
   const watchdogRef = useRef<number | null>(null);
   const pushingRef = useRef(false);
+  /** True while a save that includes chats or restore points is in flight. */
+  const pushingExtrasRef = useRef(false);
   const pushAgainRef = useRef(false);
   const dirtyRef = useRef(false);
   /** Parts and programs from this device's last upload, checked against the next account copy. */
@@ -201,9 +215,14 @@ export function useWorkspaceSync({
     sourceClientIdRef.current = null;
   }
 
+  function markExtrasBlocked(blocked: boolean) {
+    extrasBlockedRef.current = blocked;
+    setExtrasBlocked(blocked);
+  }
+
   function clearRemoteExtras() {
     lastRemoteChatsJsonRef.current = null;
-    extrasBlockedRef.current = false;
+    markExtrasBlocked(false);
     lastRemoteExtrasRef.current = {};
   }
 
@@ -243,6 +262,8 @@ export function useWorkspaceSync({
       ...(workspace.versions !== undefined ? { versions: workspace.versions } : {}),
     };
     if (!extrasEnabledRef.current) return;
+    // A save with extras is on its way. Keep local extras until the server answers.
+    if (pushingExtrasRef.current) return;
     // Local extras could not upload. Keep them; an older account copy must not erase them.
     if (extrasBlockedRef.current) return;
     if (workspace.chats !== undefined) {
@@ -351,9 +372,11 @@ export function useWorkspaceSync({
     const workspace = workspaceFor(current);
     let result;
     try {
+      if (workspace.chats !== undefined) pushingExtrasRef.current = true;
       result = await syncPutState(revisionRef.current, workspace);
     } finally {
       pushingRef.current = false;
+      pushingExtrasRef.current = false;
     }
     if (gen !== generationRef.current) {
       // A sign-in or sign-out happened while this save was in flight. Upload the new session's edit if one waited.
@@ -433,7 +456,7 @@ export function useWorkspaceSync({
 
     if (result.status === 413 && workspace.chats !== undefined) {
       // Extras are optional. Keep robots and routes syncing when chats or restore points are too large.
-      extrasBlockedRef.current = true;
+      markExtrasBlocked(true);
       pushAgainRef.current = false;
       toastRef.current('Chats and restore points are too large to sync. Robots and routes will still sync.');
       schedulePush(0);
@@ -525,7 +548,7 @@ export function useWorkspaceSync({
         // Local edits are waiting to upload. Combine them with the newer account copy.
         const current = stateRef.current;
         applyRemoteOrCombine(workspace, workspaceFor(current), revision);
-                return;
+        return;
       }
       // A normal live update can still replace a part or program this device just uploaded
       // (two devices saved the same robot at almost the same time). Tell the user.
@@ -600,14 +623,12 @@ export function useWorkspaceSync({
     const current = stateRef.current;
     const localPaths = loadPathBooksForBackup(current.robots);
     const local = workspaceFor(current);
-    // Local chats and restore points are real work too, even when the robot is still the starter.
-    const hasExtras = Object.values(local.chats ?? {}).some((list) => list.length > 0) ||
-      Object.values(local.versions ?? {}).some((list) => list.length > 0);
     const plan = planSignIn({
       userName: userRef.current?.name ?? '',
       local,
       remote,
-      pristine: isPristineWorkspace(current, localPaths) && !hasExtras,
+      // Local chats and restore points are real work too, even when the robot is still the starter.
+      pristine: isPristineWorkspace(current, localPaths) && !workspaceHasExtras(local),
       memory: readDeviceMemory(),
     });
 
@@ -664,7 +685,7 @@ export function useWorkspaceSync({
   /** Turn the extra sync option on or off on this device. */
   function setSyncExtras(enabled: boolean) {
     extrasEnabledRef.current = enabled;
-    extrasBlockedRef.current = false;
+    markExtrasBlocked(false);
     setExtrasEnabled(enabled);
     writeExtrasEnabled(enabled);
     if (!signedInRef.current || !hydratedRef.current || !isOwnerRef.current) return;
@@ -817,5 +838,5 @@ export function useWorkspaceSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { status, user, devices, pathsVersion, extrasEnabled, setSyncExtras, signIn, register, signOut };
+  return { status, user, devices, pathsVersion, extrasEnabled, extrasBlocked, setSyncExtras, signIn, register, signOut };
 }

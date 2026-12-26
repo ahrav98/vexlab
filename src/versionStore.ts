@@ -1,5 +1,5 @@
 import { robotCounts } from './parts';
-import { cloneRobot, newId } from './storage';
+import { cloneRobot, newId, normalizeRobot } from './storage';
 import { tabWritesAllowed } from './tabSync';
 import type { Robot } from './types';
 
@@ -63,9 +63,12 @@ function cleanVersion(raw: unknown, robotId: string): RobotVersion | null {
   if (typeof r.robotId === 'string' && r.robotId !== robotId) return null;
   const auto = r.auto === true;
   const createdAt = typeof r.createdAt === 'number' && Number.isFinite(r.createdAt) ? r.createdAt : 0;
+  // Restore points can come from a backup file or the account, so clean the robot like any other untrusted data.
   let robot: Robot;
   try {
-    robot = cloneRobot(r.robot);
+    const clean = normalizeRobot(r.robot);
+    if (!clean) return null;
+    robot = clean;
   } catch {
     return null;
   }

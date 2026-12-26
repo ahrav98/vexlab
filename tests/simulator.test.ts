@@ -162,13 +162,65 @@ test('parseProgramPlan reads sensor loops for bumper, optical, single motor, and
   }
 
   const waitLoop = [
-    'left_motor.spin(FORWARD, 50, PERCENT)',
     'while not bumper.pressing():',
     '    wait(20, MSEC)',
-    'left_motor.stop()',
+    'bumper.wait_for_press()',
   ].join('\n');
   assert.deepEqual(parseProgramPlan(waitLoop), [
-    { kind: 'until', direction: null, inches: 0, label: 'Wait until the Bumper Switch is pressed', line: 2 },
+    { kind: 'until', direction: null, inches: 0, label: 'Wait until the Bumper Switch is pressed', line: 1 },
+  ]);
+});
+
+test('parseProgramPlan reads a drive before a sensor wait loop and drive_for inside a loop as rough steps', () => {
+  // The shape of the trainer IQ distance and IQ bumper examples: start a drive, then wait on a sensor.
+  const distance = [
+    'drivetrain.drive(FORWARD, 50, PERCENT)',
+    '',
+    '# Keep driving until an object is closer than 100 mm',
+    'while distance.object_distance(MM) > 100:',
+    '    wait(20, MSEC)',
+    'drivetrain.stop()',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(distance), [
+    {
+      kind: 'until',
+      direction: 'forward',
+      inches: 18,
+      label: 'Drive forward until an object is closer than 100 mm, then stop (rough)',
+      line: 4,
+    },
+  ]);
+
+  const bumper = [
+    'right_motor.spin(FORWARD, 50, PERCENT)',
+    'while not bumper.pressing():',
+    '    wait(20, MSEC)',
+    'right_motor.stop()',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(bumper), [
+    {
+      kind: 'until',
+      direction: 'forward',
+      inches: 18,
+      label: 'Drive forward until the Bumper Switch is pressed, then stop (rough)',
+      line: 2,
+    },
+  ]);
+
+  // A drive_for inside a sensor loop is a drive until the sensor triggers.
+  const driveFor = [
+    'while not bumper.pressing():',
+    '    drivetrain.drive_for(REVERSE, 2, INCHES)',
+    'drivetrain.stop()',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(driveFor), [
+    {
+      kind: 'until',
+      direction: 'backward',
+      inches: 12,
+      label: 'Drive backward until the Bumper Switch is pressed, then stop (rough)',
+      line: 1,
+    },
   ]);
 });
 

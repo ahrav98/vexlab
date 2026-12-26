@@ -158,7 +158,7 @@ interface LoopMotion {
 /** The first continuous drive or spin command inside a loop body. */
 function loopMotion(bodyLines: string[]): LoopMotion | null {
   for (const line of bodyLines) {
-    const drive = line.match(/([A-Za-z_]\w*)\.drive\s*\(\s*(FORWARD|REVERSE)\b/i);
+    const drive = line.match(/([A-Za-z_]\w*)\.(?:drive|drive_for)\s*\(\s*(FORWARD|REVERSE)\b/i);
     if (drive) {
       return {
         name: drive[1],
@@ -166,7 +166,7 @@ function loopMotion(bodyLines: string[]): LoopMotion | null {
         direction: drive[2].toUpperCase() === 'REVERSE' ? 'backward' : 'forward',
       };
     }
-    const spin = line.match(/([A-Za-z_]\w*)\.spin\s*\(\s*(FORWARD|REVERSE)\b/i);
+    const spin = line.match(/([A-Za-z_]\w*)\.(?:spin|spin_for)\s*\(\s*(FORWARD|REVERSE)\b/i);
     if (spin) {
       return {
         name: spin[1],
@@ -183,8 +183,40 @@ function isMechanismName(name: string): boolean {
   return /arm|lift|claw|hook|intake|roller|conveyor/i.test(name);
 }
 
-/** Turn one while loop into a single step, or return null when it is not a loop worth showing. */
-function planLoop(condition: string, bodyLines: string[], sourceLine: number): PlanStep | null {
+/** One rough sensor stop step for a drive or motor that runs until the condition is met. */
+function motionStepFor(motion: LoopMotion, what: string, sourceLine: number): PlanStep {
+  const direction = motion.direction === 'backward' || motion.direction === 'reverse' ? 'backward' : 'forward';
+  if (motion.verb === 'drive' || !isMechanismName(motion.name)) {
+    // A sensor drive loop has no fixed distance, so move the marker a short, clearly rough amount.
+    const inches = direction === 'backward' ? SENSOR_BACK_ROUGH_IN : SENSOR_DRIVE_ROUGH_IN;
+    return {
+      kind: 'until',
+      direction,
+      inches,
+      label: `Drive ${direction} until ${what}, then stop (rough)`,
+      line: sourceLine,
+    };
+  }
+  const pretty = motion.name.replace(/_+/g, ' ').trim() || 'motor';
+  return {
+    kind: 'until',
+    direction: null,
+    inches: 0,
+    label: `${pretty} runs until ${what}, then stops (rough)`,
+    line: sourceLine,
+  };
+}
+
+/**
+ * Turn one while loop into a single step, or return null when it is not a loop worth showing.
+ * motionBefore is a continuous drive started just before this loop, as in generated robot code.
+ */
+function planLoop(
+  condition: string,
+  bodyLines: string[],
+  sourceLine: number,
+  motionBefore?: LoopMotion,
+): PlanStep | null {
   const cond = condition.trim();
   const bodyText = bodyLines.join('\n');
 
@@ -198,31 +230,35 @@ function planLoop(condition: string, bodyLines: string[], sourceLine: number): P
   if (!SENSOR_CONDITION.test(cond) && !CONTROLLER_CONDITION.test(cond)) return null;
 
   const what = describeCondition(cond);
-  const motion = loopMotion(bodyLines);
-  if (motion) {
-    const direction = motion.direction === 'backward' || motion.direction === 'reverse' ? 'backward' : 'forward';
-    if (motion.verb === 'drive' || !isMechanismName(motion.name)) {
-      // A sensor drive loop has no fixed distance, so move the marker a short, clearly rough amount.
-      const inches = direction === 'backward' ? SENSOR_BACK_ROUGH_IN : SENSOR_DRIVE_ROUGH_IN;
-      return {
-        kind: 'until',
-        direction,
-        inches,
-        label: `Drive ${direction} until ${what}, then stop (rough)`,
-        line: sourceLine,
-      };
-    }
-    const pretty = motion.name.replace(/_+/g, ' ').trim() || 'motor';
-    return {
-      kind: 'until',
-      direction: null,
-      inches: 0,
-      label: `${pretty} runs until ${what}, then stops (rough)`,
-      line: sourceLine,
-    };
-  }
-
+  const motion = loopMotion(bodyLines) ?? motionBefore;
+  if (motion) return motionStepFor(motion, what, sourceLine);
   return { kind: 'until', direction: null, inches: 0, label: `Wait until ${what}`, line: sourceLine };
+}
+
+/** Lines of a loop body: the lines after the while line that are indented deeper. */
+function readLoopBody(lines: string[], whileIndex: number, cleanWhile: string): { body: string[]; end: number } {
+  const indent = indentOf(cleanWhile);
+  let end = whileIndex + 1;
+  const body: string[] = [];
+  while (end < lines.length) {
+    const clean = stripCommentsAndStrings(lines[end]);
+    if (!clean.trim()) {
+      end += 1;
+      continue;
+    }
+    if (indentOf(clean) <= indent) break;
+    body.push(clean);
+    end += 1;
+  }
+  return { body, end };
+}
+
+/** Index of the next line with code on it, or -1 when only blank lines and comments are left. */
+function nextCodeLine(lines: string[], from: number): number {
+  for (let i = from; i < lines.length; i += 1) {
+    if (stripCommentsAndStrings(lines[i]).trim()) return i;
+  }
+  return -1;
 }
 
 export function parseProgramPlan(code: string): PlanStep[] {
@@ -241,19 +277,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
     // A while loop can become one labelled step: a sensor stop loop or a driver-control loop.
     const whileLine = trimmed.match(/^while\s+(.+):\s*$/);
     if (whileLine) {
-      const indent = indentOf(noComment);
-      let end = lineIndex + 1;
-      const body: string[] = [];
-      while (end < lines.length) {
-        const clean = stripCommentsAndStrings(lines[end]);
-        if (!clean.trim()) {
-          end += 1;
-          continue;
-        }
-        if (indentOf(clean) <= indent) break;
-        body.push(clean);
-        end += 1;
-      }
+      const { body, end } = readLoopBody(lines, lineIndex, noComment);
       const loopStep = planLoop(whileLine[1], body, sourceLine);
       if (loopStep) {
         steps.push(loopStep);
@@ -263,6 +287,30 @@ export function parseProgramPlan(code: string): PlanStep[] {
       // Not a loop we show. Read the loop body line by line, as before.
       lineIndex += 1;
       continue;
+    }
+
+    // Generated robot code often starts a drive, then waits in a sensor while loop. Show the pair as one step.
+    const driving = trimmed.match(/([A-Za-z_]\w*)\.(drive|spin)\s*\(\s*(FORWARD|REVERSE)\b/i);
+    if (driving) {
+      const next = nextCodeLine(lines, lineIndex + 1);
+      const nextClean = next >= 0 ? stripCommentsAndStrings(lines[next]) : '';
+      const nextWhile = nextClean.trim().match(/^while\s+(.+):\s*$/);
+      if (nextWhile) {
+        const { body, end } = readLoopBody(lines, next, nextClean);
+        const verb: LoopMotion['verb'] = driving[2].toLowerCase() === 'spin' ? 'spin' : 'drive';
+        const reverse = driving[3].toUpperCase() === 'REVERSE';
+        const motionBefore: LoopMotion = {
+          name: driving[1],
+          verb,
+          direction: reverse ? (verb === 'spin' ? 'reverse' : 'backward') : 'forward',
+        };
+        const loopStep = planLoop(nextWhile[1], body, next + 1, motionBefore);
+        if (loopStep && loopStep.kind === 'until') {
+          steps.push(loopStep);
+          lineIndex = end;
+          continue;
+        }
+      }
     }
 
     for (const piece of noComment.split(';')) {
@@ -407,7 +455,7 @@ export function buildTimeline(plan: PlanStep[], options?: HardwareOptions): SimF
         duration = 800;
       }
     } else if (step.kind === 'driver') {
-      // A driver-control loop is the end of the automatic preview. Playback stops here.
+      // A driver-control loop marks where the automatic part ends.
       duration = 900;
     } else {
       duration = Math.round(clamp(step.seconds * 1000, 350, 1600));

@@ -220,6 +220,10 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const historyRef = useRef<PlanHistory>(createPlanHistory());
   const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
   const dragStartPlanRef = useRef<PathPlan | null>(null);
+  const undoRef = useRef<() => void>(() => {});
+  const redoRef = useRef<() => void>(() => {});
+  undoRef.current = undoPlan;
+  redoRef.current = redoPlan;
 
   useEffect(() => {
     // Runs once for the loaded book. Later changes are saved by their route actions.
@@ -293,19 +297,21 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      // A dialog on top, such as Restore points or Trash, handles its own keys.
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
       const key = e.key.toLowerCase();
       if (key === 'z') {
         e.preventDefault();
-        if (e.shiftKey) redoPlan();
-        else undoPlan();
+        if (e.shiftKey) redoRef.current();
+        else undoRef.current();
       } else if (key === 'y' && !e.shiftKey) {
         e.preventDefault();
-        redoPlan();
+        redoRef.current();
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   useEffect(() => {
     const id = pendingMarkFocusRef.current;

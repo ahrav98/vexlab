@@ -4,7 +4,7 @@ import { cleanRobotPathBook } from './pathStore';
 import type { PathRouteBook } from './pathStore';
 import { cloneRobot, createRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
-import { cleanVersionMap } from './versionStore';
+import { cleanVersionMap, mergeVersionLists } from './versionStore';
 import type { RobotVersion } from './versionStore';
 import type { Robot } from './types';
 
@@ -375,12 +375,11 @@ function mergedExtras(
   robots: Robot[],
 ): { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]>; added: boolean } {
   let added = false;
-  const result: { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]>; added: boolean } = {
-    added: false,
-  };
+  let chats: Record<string, ChatMsg[]> | undefined;
+  let versions: Record<string, RobotVersion[]> | undefined;
 
   if (remote.chats !== undefined || local.chats !== undefined) {
-    result.chats = mergeChatMaps(remote.chats, local.chats, robots);
+    chats = mergeChatMaps(remote.chats, local.chats, robots);
     for (const robot of robots) {
       const remoteIds = new Set((remote.chats?.[robot.id] ?? []).map((msg) => msg.id));
       if ((local.chats?.[robot.id] ?? []).some((msg) => !remoteIds.has(msg.id))) added = true;
@@ -388,23 +387,35 @@ function mergedExtras(
   }
 
   if (remote.versions !== undefined || local.versions !== undefined) {
-    const versions: Record<string, RobotVersion[]> = {};
+    versions = {};
     for (const robot of robots) {
       const remoteList = remote.versions?.[robot.id] ?? [];
       const localList = local.versions?.[robot.id] ?? [];
       const remoteIds = new Set(remoteList.map((version) => version.id));
       if (localList.some((version) => !remoteIds.has(version.id))) added = true;
       if (remoteList.length === 0 && localList.length === 0) continue;
-      const byId = new Map<string, RobotVersion>();
-      for (const version of [...remoteList, ...localList]) if (!byId.has(version.id)) byId.set(version.id, version);
-      const clean = cleanVersionMap({ [robot.id]: [...byId.values()] }, [robot]);
-      if (clean[robot.id]) versions[robot.id] = clean[robot.id];
+      const list = mergeVersionLists(remoteList, localList);
+      if (list.length > 0) versions[robot.id] = list;
     }
-    result.versions = versions;
   }
 
-  result.added = added;
+  const result: { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]>; added: boolean } = {
+    added,
+  };
+  if (chats !== undefined) result.chats = chats;
+  if (versions !== undefined) result.versions = versions;
   return result;
+}
+
+/** Add extras to a workspace snapshot when either side has them. */
+function withExtras(
+  base: Pick<SyncWorkspace, 'robots' | 'currentId' | 'paths'>,
+  extras: { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]> },
+): SyncWorkspace {
+  const state: SyncWorkspace = { ...base };
+  if (extras.chats !== undefined) state.chats = extras.chats;
+  if (extras.versions !== undefined) state.versions = extras.versions;
+  return state;
 }
 
 /**
@@ -445,10 +456,11 @@ export function mergeLocalIntoRemote(remote: SyncWorkspace, local: SyncWorkspace
 
   const currentId = keptLocalCurrent ? local.currentId : remote.currentId;
   const extras = mergedExtras(remote, local, robots);
-  const state: SyncWorkspace = { robots, currentId, paths };
-  if (extras.chats !== undefined) state.chats = extras.chats;
-  if (extras.versions !== undefined) state.versions = extras.versions;
-  return { state, changed: changed || extras.added, dropped: [...new Set(dropped)] };
+  return {
+    state: withExtras({ robots, currentId, paths }, extras),
+    changed: changed || extras.added,
+    dropped: [...new Set(dropped)],
+  };
 }
 
 /** True when a robot has no parts, no programs, and no hardware changes. */
@@ -575,10 +587,11 @@ function mergeReturningAccount(remote: SyncWorkspace, local: SyncWorkspace, memo
   if (currentId !== remote.currentId) changed = true;
 
   const extras = mergedExtras(remote, local, kept);
-  const state: SyncWorkspace = { robots: kept, currentId, paths };
-  if (extras.chats !== undefined) state.chats = extras.chats;
-  if (extras.versions !== undefined) state.versions = extras.versions;
-  return { state, changed: changed || extras.added, dropped: [...new Set(dropped)] };
+  return {
+    state: withExtras({ robots: kept, currentId, paths }, extras),
+    changed: changed || extras.added,
+    dropped: [...new Set(dropped)],
+  };
 }
 
 /**

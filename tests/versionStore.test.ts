@@ -281,6 +281,35 @@ test('cleanVersionMap drops unknown robots and bad points, and loadVersionMap re
   assert.deepEqual(clean[robot.id].map((v) => v.id), [kept.id]);
   assert.deepEqual(cleanVersionMap('nope', [robot]), {});
 
+  // Restore points can come from a backup file or the account, so their robot snapshots get cleaned too.
+  const dirty = cleanVersionMap(
+    {
+      [robot.id]: [
+        {
+          id: 'dirty',
+          robotId: robot.id,
+          name: 'Dirty point',
+          auto: false,
+          createdAt: 5,
+          robot: {
+            id: 'wrong-id',
+            name: 'Old bot',
+            parts: [
+              { partId: 'not-a-part', x: 0, y: 0 },
+              { partId: 'v5-motor', x: 999, y: 999, port: '99' },
+            ],
+          },
+        },
+      ],
+    },
+    [robot],
+  );
+  const dirtyRobot = dirty[robot.id][0].robot;
+  assert.equal(dirtyRobot.id, robot.id);
+  assert.deepEqual(dirtyRobot.parts.map((p) => p.partId), ['v5-motor']);
+  assert.equal(dirtyRobot.parts[0].port, '');
+  assert.ok(dirtyRobot.parts[0].x >= 0 && dirtyRobot.parts[0].x < 16);
+
   // A list with more than the cap keeps the newest points, even when it is in old-first order.
   const many = Array.from({ length: MAX_VERSIONS_PER_ROBOT + 5 }, (_, i) => ({
     id: `m-${i}`,

@@ -514,7 +514,7 @@ export function useRobotCommands({
     const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`;
     const warnings: string[] = [];
     if (pathsFailed) warnings.push('Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.');
-    if (versionsFailed) warnings.push('Some restore points could not be saved because this tab is read-only, or browser storage is full or blocked.');
+    if (versionsFailed) warnings.push('Some restore points could not be saved. The tab may be read-only, browser storage may be full or blocked, or the robot may have its limit of named restore points.');
     showToast(warnings.length > 0 ? `${added} ${warnings.join(' ')}` : added);
   }
 

@@ -116,6 +116,12 @@ export function SyncDialog({ sync, onClose }: Props) {
               Off by default. When on, this device also keeps its AI chats and robot restore points in the account. If
               they are too large to upload, robots and routes still sync.
             </p>
+            {sync.extrasBlocked && (
+              <p className="sync-error" role="status">
+                Chats and restore points are too large to sync, so this device syncs robots and routes only. Turn this
+                option off and on to try again.
+              </p>
+            )}
             <div className="sync-link-row">
               <input
                 className="text-input sync-url"

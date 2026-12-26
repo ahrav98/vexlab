@@ -66,6 +66,35 @@ test('saves a Path planner route, keeps it in the URL view, and restores it afte
   await expect(page).toHaveURL(/\/$/);
 });
 
+test('Path planner undo and redo work, and an open dialog blocks the route shortcuts', async ({ page }) => {
+  await openApp(page);
+  await page.getByRole('navigation', { name: 'Views' }).getByRole('link', { name: 'Path planner' }).click();
+  const summary = page.locator('.planner-route-panel .planner-panel-head p');
+  const undo = page.getByRole('button', { name: 'Undo last route edit' });
+  const redo = page.getByRole('button', { name: 'Redo route edit' });
+  await expect(summary).toContainText('1 waypoint');
+  await expect(undo).toBeDisabled();
+
+  await page.getByRole('button', { name: '+ Add waypoint' }).click();
+  await expect(summary).toContainText('2 waypoints');
+  await expect(undo).toBeEnabled();
+  await page.keyboard.press('Control+z');
+  await expect(summary).toContainText('1 waypoint');
+  await expect(redo).toBeEnabled();
+  await page.keyboard.press('Control+Shift+z');
+  await expect(summary).toContainText('2 waypoints');
+
+  // A dialog on top, such as Trash, keeps the shortcuts from changing the route behind it.
+  await page.getByRole('button', { name: 'Trash', exact: true }).click();
+  const trash = page.getByRole('dialog', { name: 'Trash' });
+  await expect(trash).toBeVisible();
+  await page.keyboard.press('Control+z');
+  await trash.getByRole('button', { name: 'Close' }).click();
+  await expect(trash).toHaveCount(0);
+  await expect(summary).toContainText('2 waypoints');
+  await expect(undo).toBeEnabled();
+});
+
 test('makes a share link in Builder', async ({ page }) => {
   await openApp(page);
   await page.getByRole('button', { name: 'Share', exact: true }).click();
@@ -211,6 +240,12 @@ test('too-large chats and restore points do not stop robot sync', async ({ page 
   const saved = await serverState(page);
   expect(saved.state?.chats).toBeUndefined();
   expect(saved.state?.versions).toBeUndefined();
+
+  // The Sync window says that chats and restore points are not syncing on this device.
+  await page.locator('button[aria-label^="Sync settings"]').click();
+  await expect(page.locator('.sync-modal .sync-error')).toContainText(
+    'Chats and restore points are too large to sync, so this device syncs robots and routes only.',
+  );
 });
 
 test('after a too-large block, a remote update does not erase local unsynced chats', async ({ page, browser }) => {
