@@ -21,6 +21,7 @@ import {
   clampPoint,
   cleanPathPlan,
   copyPathPlan,
+  createPlanHistory,
   defaultLegOptions,
   defaultPathPlan,
   fieldForPlatform,
@@ -38,12 +39,16 @@ import {
   mirrorPathPlan,
   normHeading,
   pickMarkGesture,
+  PLAN_HISTORY_LIMIT,
+  recordPlanHistory,
+  redoPlanHistory,
   planOutsideField,
   resetRoutePlan,
   resizeFieldMark,
   shortestTurn,
   startPresetAt,
   startPresets,
+  undoPlanHistory,
 } from '../src/pathPlan.ts';
 import type { FieldMark, PathPlan } from '../src/pathPlan.ts';
 import { checkCode } from '../src/codeCheck.ts';
@@ -1350,4 +1355,58 @@ test('IQ dry run keeps frames inside the 6 ft × 8 ft field', () => {
   const rawFrames = buildRouteTimeline(rawStart, { platform: 'iq' });
   assert.equal(rawFrames[0].x, 72);
   assert.equal(rawFrames[0].y, 96);
+});
+
+test('plan history records edits, undoes, redoes, and clears Redo on a new edit', () => {
+  const history = createPlanHistory();
+  const a = defaultPathPlan();
+  const b: PathPlan = {
+    ...a,
+    waypoints: [...a.waypoints, { id: 'wp-2', x: 30, y: 60, ...defaultLegOptions() }],
+  };
+  const c: PathPlan = { ...b, marks: [markAtPoint('obstacle', 'o1', { x: 60, y: 60 })] };
+  recordPlanHistory(history, a);
+  recordPlanHistory(history, b);
+  assert.equal(history.past.length, 2);
+
+  const backToB = undoPlanHistory(history, c);
+  assert.deepEqual(backToB, b);
+  assert.equal(history.past.length, 1);
+  assert.equal(history.future.length, 1);
+  const backToA = undoPlanHistory(history, backToB!);
+  assert.deepEqual(backToA, a);
+  assert.equal(undoPlanHistory(history, backToA!), null);
+
+  const forwardB = redoPlanHistory(history, backToA!);
+  assert.deepEqual(forwardB, b);
+  const forwardC = redoPlanHistory(history, forwardB!);
+  assert.deepEqual(forwardC, c);
+  assert.equal(redoPlanHistory(history, forwardC!), null);
+
+  // A new edit after Undo clears the Redo stack.
+  undoPlanHistory(history, c);
+  assert.equal(history.future.length, 1);
+  recordPlanHistory(history, a);
+  assert.equal(history.future.length, 0);
+  assert.equal(history.past.length, 2);
+});
+
+test('plan history keeps a deep copy and caps its length', () => {
+  const history = createPlanHistory();
+  const plan = defaultPathPlan();
+  recordPlanHistory(history, plan);
+  plan.start.x = 10;
+  plan.waypoints[0].x = 11;
+  assert.equal(history.past[0].start.x, 72, 'stored start is a copy');
+  assert.notEqual(history.past[0].waypoints[0].x, 11, 'stored waypoints are copies');
+
+  for (let i = 0; i < PLAN_HISTORY_LIMIT + 10; i += 1) recordPlanHistory(history, defaultPathPlan());
+  assert.equal(history.past.length, PLAN_HISTORY_LIMIT);
+
+  const restored = undoPlanHistory(history, defaultPathPlan());
+  assert.ok(restored);
+  restored!.start.x = 20;
+  const redo = redoPlanHistory(history, restored!);
+  assert.ok(redo);
+  assert.equal(history.future.length, 0);
 });

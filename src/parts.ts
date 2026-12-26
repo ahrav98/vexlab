@@ -125,6 +125,16 @@ export function partFitsKit(part: Part, filter: KitFilter): boolean {
   return part.kit.includes('IQ');
 }
 
+/** True when a part matches every word in a search box text. Empty text matches every part. */
+export function partMatchesQuery(part: Part, query: string): boolean {
+  const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return true;
+  const text = [part.name, part.id.replace(/[-_]+/g, ' '), part.category, CATEGORY_META[part.category].label, part.kit, part.note]
+    .join(' ')
+    .toLowerCase();
+  return words.every((word) => text.includes(word));
+}
+
 /** Counts of placed parts that exist in the library, plus motors and sensors. */
 export function robotCounts(robot: Robot): { parts: number; motors: number; sensors: number } {
   let parts = 0;

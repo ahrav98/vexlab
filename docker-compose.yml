@@ -1,0 +1,19 @@
+services:
+  vex-lab:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      # Optional AI keys. Put them in a .env file next to this file, or add them here.
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      EXA_API_KEY: ${EXA_API_KEY:-}
+      VEX_SYNC_DATA_DIR: /app/.data/sync
+    volumes:
+      # Keep live sync accounts and workspaces when the container is replaced.
+      - vex-sync-data:/app/.data/sync
+    restart: unless-stopped
+
+volumes:
+  vex-sync-data:

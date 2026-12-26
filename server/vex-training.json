@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-12-25T03:12:48.145Z",
+  "updatedAt": "2026-12-26T01:56:48.775Z",
   "examples": [
     {
       "id": "code-v5-drive",
@@ -217,7 +217,6 @@
       "platform": "v5",
       "templateId": "v5-sensors",
       "request": "Which port does the Bumper Switch plug into on this robot, and how do I read it in code?",
-      "reply": "**Port Connection**\nThe Bumper Switch plugs directly into the V5 Brain 3-wire port A (which is its default 3-wire port). \n\n**Code Setup**\nIn VEXcode V5 Python, you instantiate the Bumper connected to the 3-wire port using `brain.three_wire_port.a`. Use the `.pressing()` method to check its state. Here is a complete example:\n\n```python\nfrom vex import *\n\nbrain = Brain()\nbumper = Bumper(brain.three_wire_port.a)\n\nwhile True:\n    if bumper.pressing():\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper pressed!\")\n    else:\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper released\")\n    wait(20, MSEC)\n```\n\nRemember to pass every argument by position, never by keyword.",
       "tags": [
         "bumper",
         "wire",
@@ -226,6 +225,85 @@
         "code"
       ],
       "verifiedAt": 1798168368145,
+      "reply": "**Port Connection**\nThe Bumper Switch plugs directly into the V5 Brain 3-wire port A (which is its default 3-wire port). \n\n**Code Setup**\nIn VEXcode V5 Python, you instantiate the Bumper connected to the 3-wire port using `brain.three_wire_port.a`. Use the `.pressing()` method to check its state. Here is a complete example:\n\n```python\nfrom vex import *\n\nbrain = Brain()\nbumper = Bumper(brain.three_wire_port.a)\n\nwhile True:\n    if bumper.pressing():\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper pressed!\")\n    else:\n        brain.screen.clear_screen()\n        brain.screen.set_cursor(1, 1)\n        brain.screen.print(\"Bumper released\")\n    wait(20, MSEC)\n```\n\nRemember to pass every argument by position, never by keyword.",
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "code-iq-distance",
+      "mode": "code",
+      "platform": "iq",
+      "templateId": "iq-arm",
+      "request": "Drive forward until an object is closer than 100 mm, then stop.",
+      "code": "from vex import *\n\nbrain = Brain()\ngyro = Gyro(Ports.PORT3)                     # needed for SmartDrive\ndistance = Distance(Ports.PORT4)             # distance sensor\n\n# Drive motors (right side reversed)\nleft_motor = Motor(Ports.PORT1, 1.0, False)   # left drive\nright_motor = Motor(Ports.PORT2, 1.0, True)   # right drive (reversed)\n\n# Arm motor (not used in this routine)\narm_motor = Motor(Ports.PORT6, 1.0, False)\n\n# SmartDrive (wheel diameter 200 mm, track width 173 mm, wheel base 76 mm)\ndrivetrain = SmartDrive(left_motor, right_motor, gyro,\n                        200,   # wheel diameter (mm)\n                        173,   # track width (mm)\n                        76,    # wheel base (mm) for IQ\n                        MM,    # units\n                        1)     # gear ratio\n\n# Start driving forward at 50 % speed\ndrivetrain.drive(FORWARD, 50, PERCENT)\n\n# Keep driving until an object is closer than 100 mm\nwhile distance.object_distance(MM) > 100:\n    wait(20, MSEC)   # small pause to avoid hogging the CPU\n\n# Stop the robot\ndrivetrain.stop()",
+      "tags": [
+        "distance",
+        "sensor",
+        "until",
+        "object",
+        "drive",
+        "stop",
+        "iq"
+      ],
+      "verifiedAt": 1798250171383,
+      "provider": "groq",
+      "model": "openai/gpt-oss-120b"
+    },
+    {
+      "id": "code-iq-bumper",
+      "mode": "code",
+      "platform": "iq",
+      "templateId": "iq-sensors",
+      "request": "Drive forward until the IQ Bumper Switch is pressed, then stop.",
+      "code": "from vex import *\n\nbrain = Brain()\n\n# Drive motors (right side reversed)\nleft_motor  = Motor(Ports.PORT1, 1.0, False)   # left drive\nright_motor = Motor(Ports.PORT2, 1.0, True)    # right drive (reversed)\n\n# Bumper switch on port 7\nbumper = Bumper(Ports.PORT7)\n\n# Drive forward at 50 % power\nleft_motor.spin(FORWARD, 50, PERCENT)\nright_motor.spin(FORWARD, 50, PERCENT)\n\n# Keep moving until the bumper is pressed\nwhile not bumper.pressing():\n    wait(20, MSEC)\n\n# Stop both drive motors\nleft_motor.stop()\nright_motor.stop()",
+      "tags": [
+        "bumper",
+        "sensor",
+        "until",
+        "press",
+        "drive",
+        "stop",
+        "iq"
+      ],
+      "verifiedAt": 1798250188253,
+      "provider": "groq + gemini",
+      "model": "openai/gpt-oss-120b -> gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-iq-distance-stop",
+      "mode": "vex",
+      "platform": "iq",
+      "templateId": "iq-sensors",
+      "request": "Which IQ sensor should I use to stop when my robot gets close to a wall, and what code reads it?",
+      "reply": "**Sensor Choice**\nTo detect when your robot gets close to a wall, use the **IQ Distance Sensor** plugged into port 4.\n\n**VEXcode Python**\nHere is a complete program that drives forward and stops when an object or wall is detected closer than 100 millimeters:\n\n```python\nfrom vex import *\n\nbrain = Brain()\nleft_drive = Motor(Ports.PORT1, 1.0, False)\nright_drive = Motor(Ports.PORT2, 1.0, True)\ndrivetrain = DriveTrain(left_drive, right_drive, 200, 173, 76, MM, 1)\ndistance = Distance(Ports.PORT4)\n\ndrivetrain.drive(FORWARD, 50, PERCENT)\n\nwhile True:\n    if distance.object_distance(MM) < 100:\n        drivetrain.stop()\n        break\n    wait(20, MSEC)\n```\n\n**Tips**\n- Make sure to pass every argument by position as shown above.\n- Check the official VEX IQ Robotics Competition manual for official game rules and dimension limits.",
+      "tags": [
+        "distance",
+        "sensor",
+        "wall",
+        "stop",
+        "object",
+        "iq"
+      ],
+      "verifiedAt": 1798250192242,
+      "provider": "gemini",
+      "model": "gemini-3.5-flash-lite"
+    },
+    {
+      "id": "vex-iq-controller",
+      "mode": "vex",
+      "platform": "iq",
+      "templateId": "iq-arm",
+      "request": "How do I read the left stick of a VEX IQ (2nd gen) Controller in VEXcode Python?",
+      "reply": "To read the left stick on a VEX IQ (2nd gen) Controller in VEXcode Python, use **controller.axisA.position()** for up and down, and **controller.axisB.position()** for left and right. These return a value from -100 to 100.\n\n**Code Example:**\n```python\nfrom vex import *\n\nbrain = Brain()\ncontroller = Controller()\n\n# Set up drive motors\nleft_drive = Motor(Ports.PORT1, 1.0, False)\nright_drive = Motor(Ports.PORT2, 1.0, True)\n\nwhile True:\n    # Read left stick up/down (axisA)\n    speed = controller.axisA.position()\n    left_drive.set_velocity(speed, PERCENT)\n    right_drive.set_velocity(speed, PERCENT)\n    \n    left_drive.spin(FORWARD)\n    right_drive.spin(FORWARD)\n    \n    wait(20, MSEC)\n```\n\n**Key Points:**\n- IQ (2nd gen) uses `Controller()` with no arguments.\n- The left stick has **axisA** (vertical) and **axisB** (horizontal).\n- The right stick has **axisC** (horizontal) and **axisD** (vertical).",
+      "tags": [
+        "controller",
+        "joystick",
+        "stick",
+        "axis",
+        "iq",
+        "driver"
+      ],
+      "verifiedAt": 1798250208775,
       "provider": "gemini",
       "model": "gemini-3.5-flash-lite"
     }

@@ -1,5 +1,6 @@
 import { robotCounts } from './parts';
 import { cloneRobot, newId } from './storage';
+import { tabWritesAllowed } from './tabSync';
 import type { Robot } from './types';
 
 /** Browser storage key for robot restore points. */
@@ -119,6 +120,153 @@ function writeStore(store: VersionStorage, map: VersionMap): boolean {
   }
 }
 
+/** Clean a map of restore points for the given robots. Unknown robots and bad points are dropped. */
+export function cleanVersionMap(raw: unknown, robots: { id: string }[]): Record<string, RobotVersion[]> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const ids = new Set(robots.map((robot) => robot.id));
+  const out: Record<string, RobotVersion[]> = {};
+  for (const [robotId, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!ids.has(robotId) || !Array.isArray(list)) continue;
+    const versions: RobotVersion[] = [];
+    const seen = new Set<string>();
+    for (const item of list) {
+      const version = cleanVersion(item, robotId);
+      if (!version || seen.has(version.id)) continue;
+      seen.add(version.id);
+      versions.push(version);
+    }
+    // Sort before the cap so the newest points stay, whatever order the list came in.
+    if (versions.length > 0) {
+      out[robotId] = versions.sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_VERSIONS_PER_ROBOT);
+    }
+  }
+  return out;
+}
+
+/** Combine two restore-point lists for one robot. Points are kept by id, newest first, up to the cap. */
+export function mergeVersionLists(a: RobotVersion[], b: RobotVersion[]): RobotVersion[] {
+  const byId = new Map<string, RobotVersion>();
+  for (const version of [...a, ...b]) {
+    if (!byId.has(version.id)) byId.set(version.id, version);
+  }
+  return [...byId.values()]
+    .sort((x, y) => y.createdAt - x.createdAt)
+    .slice(0, MAX_VERSIONS_PER_ROBOT)
+    .map(cloneVersion);
+}
+
+/** Restore points for a set of robots, keyed by robot id. */
+export function loadVersionMap(robotIds: string[], storage?: VersionStorage | null): Record<string, RobotVersion[]> {
+  const store = resolveStorage(storage);
+  if (!store) return {};
+  const all = readStore(store);
+  const out: Record<string, RobotVersion[]> = {};
+  for (const robotId of robotIds) {
+    const list = all[robotId];
+    if (!list || list.length === 0) continue;
+    out[robotId] = list
+      .slice()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .map(cloneVersion);
+  }
+  return out;
+}
+
+/** Replace the saved restore points with a clean copy, for example with the copy from the account. */
+export function replaceVersionMap(map: Record<string, RobotVersion[]>, storage?: VersionStorage | null): boolean {
+  if (!tabWritesAllowed()) return false;
+  const store = resolveStorage(storage);
+  if (!store) return false;
+  const clean = cleanVersionMap(map, Object.keys(map).map((id) => ({ id })));
+  if (!writeStore(store, clean)) return false;
+  notifyVersionChange();
+  return true;
+}
+
+/** Add restore points from another copy, keeping the points already saved here. Returns the merged map. */
+export function mergeVersionMap(
+  map: Record<string, RobotVersion[]>,
+  storage?: VersionStorage | null,
+): Record<string, RobotVersion[]> {
+  const store = resolveStorage(storage);
+  const incoming = cleanVersionMap(map, Object.keys(map).map((id) => ({ id })));
+  const current = store ? readStore(store) : {};
+  const merged: Record<string, RobotVersion[]> = {};
+  for (const robotId of new Set([...Object.keys(current), ...Object.keys(incoming)])) {
+    const list = mergeVersionLists(current[robotId] ?? [], incoming[robotId] ?? []);
+    if (list.length > 0) merged[robotId] = list;
+  }
+  if (store && tabWritesAllowed() && writeStore(store, merged)) notifyVersionChange();
+  return merged;
+}
+
+/**
+ * Add restore points saved in a backup file to a robot. Returns how many were saved.
+ * Points are added oldest first and saved with one write, so newer points keep their place at the top.
+ */
+export function importVersions(robotId: string, versions: RobotVersion[], storage?: VersionStorage | null): number {
+  if (!robotId || !Array.isArray(versions) || !tabWritesAllowed()) return 0;
+  const store = resolveStorage(storage);
+  if (!store) return 0;
+  const map = readStore(store);
+  let list = [...(map[robotId] ?? [])];
+  let saved = 0;
+  const ordered = versions.slice().sort((a, b) => a.createdAt - b.createdAt);
+  for (const version of ordered) {
+    if (!version || !version.robot) continue;
+    const clean = cleanVersion(
+      {
+        id: version.id,
+        robotId,
+        name: version.name,
+        auto: version.auto === true,
+        createdAt: version.createdAt,
+        robot: { ...version.robot, id: robotId },
+      },
+      robotId,
+    );
+    if (!clean) continue;
+    // A fresh id keeps imported points apart from saved points and from another backup copy.
+    clean.id = newId();
+    const next = insertVersion(list, clean);
+    if (!next) continue;
+    list = next;
+    saved += 1;
+  }
+  if (saved === 0) return 0;
+  map[robotId] = list;
+  if (!writeStore(store, map)) return 0;
+  notifyVersionChange();
+  return saved;
+}
+
+/**
+ * Put one point at the top of a robot's list and apply the cap rules.
+ * Above the limit, oldest automatic points are dropped before oldest named points.
+ * Returns null when an automatic point cannot fit without removing named points.
+ */
+function insertVersion(list: RobotVersion[], version: RobotVersion): RobotVersion[] | null {
+  let next = [version, ...list].sort((a, b) => b.createdAt - a.createdAt);
+  if (next.length > MAX_VERSIONS_PER_ROBOT) {
+    const oldestFirst = (items: RobotVersion[]) => items.slice().sort((a, b) => a.createdAt - b.createdAt);
+    // Drop automatic points first so repeated auto saves never erase named points.
+    for (const old of oldestFirst(next.filter((item) => item.auto && item.id !== version.id))) {
+      if (next.length <= MAX_VERSIONS_PER_ROBOT) break;
+      next = next.filter((item) => item.id !== old.id);
+    }
+    if (version.auto) {
+      // A full list of named points is more useful than one more automatic point.
+      if (next.length > MAX_VERSIONS_PER_ROBOT) return null;
+    } else {
+      for (const old of oldestFirst(next.filter((item) => !item.auto && item.id !== version.id))) {
+        if (next.length <= MAX_VERSIONS_PER_ROBOT) break;
+        next = next.filter((item) => item.id !== old.id);
+      }
+    }
+  }
+  return next.length > MAX_VERSIONS_PER_ROBOT ? null : next;
+}
+
 /** Restore points for one robot, newest first. */
 export function listVersions(robotId: string, storage?: VersionStorage | null): RobotVersion[] {
   if (!robotId) return [];
@@ -160,27 +308,11 @@ export function addVersion(
     createdAt,
     robot: snapshot,
   };
-  let next = [version, ...(map[robotId] ?? [])].sort((a, b) => b.createdAt - a.createdAt);
-  if (next.length > MAX_VERSIONS_PER_ROBOT) {
-    const oldestFirst = (list: RobotVersion[]) => list.slice().sort((a, b) => a.createdAt - b.createdAt);
-    // Drop automatic points first so repeated auto saves never erase named points.
-    for (const old of oldestFirst(next.filter((item) => item.auto && item.id !== version.id))) {
-      if (next.length <= MAX_VERSIONS_PER_ROBOT) break;
-      next = next.filter((item) => item.id !== old.id);
-    }
-    if (version.auto) {
-      // A full list of named points is more useful than one more automatic point.
-      if (next.length > MAX_VERSIONS_PER_ROBOT) return null;
-    } else {
-      for (const old of oldestFirst(next.filter((item) => !item.auto && item.id !== version.id))) {
-        if (next.length <= MAX_VERSIONS_PER_ROBOT) break;
-        next = next.filter((item) => item.id !== old.id);
-      }
-    }
-  }
-  if (next.length > MAX_VERSIONS_PER_ROBOT) return null;
+  const next = insertVersion(map[robotId] ?? [], version);
+  if (!next) return null;
   map[robotId] = next;
   if (!writeStore(store, map)) return null;
+  notifyVersionChange();
   return cloneVersion(version);
 }
 
@@ -211,7 +343,9 @@ export function removeVersion(
   if (next.length === list.length) return false;
   if (next.length === 0) delete map[robotId];
   else map[robotId] = next;
-  return writeStore(store, map);
+  if (!writeStore(store, map)) return false;
+  notifyVersionChange();
+  return true;
 }
 
 /** Forget every restore point for a robot, for example when it is removed for good. */
@@ -222,7 +356,7 @@ export function forgetVersions(robotId: string, storage?: VersionStorage | null)
   const map = readStore(store);
   if (!(robotId in map)) return;
   delete map[robotId];
-  writeStore(store, map);
+  if (writeStore(store, map)) notifyVersionChange();
 }
 
 /**
@@ -242,6 +376,27 @@ export function restoreFromVersion(currentRobot: Robot, version: RobotVersion, n
     ...(restored.hardware ? { hardware: { ...restored.hardware } } : {}),
     ...(restored.layoutApproximate ? { layoutApproximate: true } : {}),
   };
+}
+
+type VersionChangeListener = () => void;
+const versionChangeListeners = new Set<VersionChangeListener>();
+
+/** Hear about restore point changes in this tab, so live sync can upload them. */
+export function subscribeVersionChanges(listener: VersionChangeListener): () => void {
+  versionChangeListeners.add(listener);
+  return () => {
+    versionChangeListeners.delete(listener);
+  };
+}
+
+function notifyVersionChange(): void {
+  for (const listener of [...versionChangeListeners]) {
+    try {
+      listener();
+    } catch {
+      // One bad listener must not stop the save or the other listeners.
+    }
+  }
 }
 
 /** Short counts for a restore point row. */

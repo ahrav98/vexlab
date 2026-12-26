@@ -7,3 +7,7 @@ dist
 !.env.example
 screenshots
 *.log
+.data
+test-results
+playwright-report
+blob-report

@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { CATEGORIES, CATEGORY_META, PARTS, V5_PORT_COUNT, getPart, maxPorts, nearestFree, nextFreePort, partPlatform } from '../src/parts.ts';
+import {
+  CATEGORIES,
+  CATEGORY_META,
+  PARTS,
+  V5_PORT_COUNT,
+  getPart,
+  maxPorts,
+  nearestFree,
+  nextFreePort,
+  partFitsKit,
+  partMatchesQuery,
+  partPlatform,
+} from '../src/parts.ts';
 import { mkPart } from './helpers.ts';
 
 test('nearestFree finds a free spot more than six cells away', () => {
@@ -73,4 +85,24 @@ test('library includes controllers, radio, expander, extra sensors, axles, pins,
   assert.equal(getPart('iq-controller')!.category, 'controller');
   assert.equal(partPlatform(getPart('iq-bumper')!), 'iq');
   assert.equal(partPlatform(getPart('v5-axle')!), 'v5');
+});
+
+test('part search matches names, notes, and kit text word by word', () => {
+  const motor = getPart('v5-motor')!;
+  assert.equal(partMatchesQuery(motor, ''), true);
+  assert.equal(partMatchesQuery(motor, '   '), true);
+  assert.equal(partMatchesQuery(motor, 'motor'), true);
+  assert.equal(partMatchesQuery(motor, 'MOTOR v5'), true);
+  assert.equal(partMatchesQuery(motor, 'motor v5'), true);
+  assert.equal(partMatchesQuery(motor, 'motor iq'), false, 'every word must match');
+  assert.equal(partMatchesQuery(getPart('v5-inertial')!, 'gyro'), true, 'notes count too');
+  assert.equal(partMatchesQuery(getPart('iq-brain')!, 'brain'), true);
+  assert.equal(partMatchesQuery(getPart('bumper')!, '3-wire'), true);
+  assert.equal(partMatchesQuery(getPart('wheel')!, 'zzz'), false);
+
+  const found = PARTS.filter((p) => partFitsKit(p, 'iq') && partMatchesQuery(p, 'sensor'));
+  assert.ok(found.length > 0);
+  assert.ok(found.every((p) => p.kit.includes('IQ')));
+  assert.ok(found.some((p) => p.id === 'iq-distance'));
+  assert.ok(!found.some((p) => p.id === 'v5-distance'));
 });

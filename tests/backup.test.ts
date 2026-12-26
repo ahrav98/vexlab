@@ -28,10 +28,11 @@ import { loadTrash } from '../src/trash.ts';
 import type { PathRouteBook } from '../src/pathStore.ts';
 import { cloneRobot, createRobot, normalizeRobot, uniqueRobotName } from '../src/storage.ts';
 import type { AppState } from '../src/storage.ts';
+import { addVersion, listVersions, loadVersionMap } from '../src/versionStore.ts';
 import { useRobotCommands } from '../src/useRobotCommands.ts';
 import type { UseBuilderResult } from '../src/builder/types.ts';
 import type { Robot, SavedProgram } from '../src/types.ts';
-import { iqRobot, iqRobotParts, mkRobot, v5ArmRobot, v5DriveParts } from './helpers.ts';
+import { iqRobot, iqRobotParts, mkRobot, v5ArmRobot, v5BumperRobot, v5DriveParts } from './helpers.ts';
 
 const program: SavedProgram = {
   id: 'p1',
@@ -199,9 +200,6 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     activeId: 'r1',
     routes: [{ id: 'r1', name: 'Left auto', plan: markedPlan }],
   };
-  const backupText = buildBackup({ robots: [backupRobot], currentId: backupRobot.id }, {}, { [backupRobot.id]: book });
-  const file = { size: backupText.length, text: async () => backupText } as unknown as File;
-
   const store = new Map<string, string>();
   const g = globalThis as unknown as { localStorage?: unknown; window?: unknown };
   const hadStorage = Object.prototype.hasOwnProperty.call(g, 'localStorage');
@@ -218,6 +216,15 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     },
   };
   g.window = { scrollTo: () => {} };
+
+  assert.ok(addVersion(backupRobot.id, 'Before route change', backupRobot, false, 500));
+  const backupText = buildBackup(
+    { robots: [backupRobot], currentId: backupRobot.id },
+    {},
+    { [backupRobot.id]: book },
+    loadVersionMap([backupRobot.id]),
+  );
+  const file = { size: backupText.length, text: async () => backupText } as unknown as File;
 
   let state: AppState = { robots: [original], currentId: original.id };
   const toasts: string[] = [];
@@ -256,9 +263,13 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     assert.equal(loaded.routes[0].name, 'Left auto');
     assert.deepEqual(loaded.routes[0].plan, cleanPathPlan(markedPlan));
     assert.deepEqual(loaded.routes[0].plan.marks, markedPlan.marks);
+    const restoredPoints = listVersions(restored!.id);
+    assert.equal(restoredPoints.length, 1);
+    assert.equal(restoredPoints[0].name, 'Before route change');
+    assert.equal(restoredPoints[0].robot.id, restored!.id);
     assert.deepEqual(toasts, ['Added 1 robot from the backup.']);
 
-    // A full storage space still adds the robot, but warns that routes were not saved.
+    // A full storage space still adds the robot, but warns that routes and restore points were not saved.
     g.localStorage = {
       getItem: () => null,
       setItem: () => {
@@ -275,6 +286,47 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     if (hadWindow) g.window = originalWindow;
     else delete g.window;
   }
+});
+
+test('backups include restore points, and older backups without them still load', () => {
+  const robot = mkRobot('Versioned Bot', v5DriveParts(), []);
+  const store = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+  };
+  assert.ok(addVersion(robot.id, 'Before arm', robot, true, 1000, fakeStorage));
+  const extra = mkRobot('Not in backup', []);
+  addVersion(extra.id, 'Hidden', extra, false, 1200, fakeStorage);
+
+  const text = buildBackup({ robots: [robot], currentId: robot.id }, {}, {}, loadVersionMap([robot.id, extra.id], fakeStorage));
+  const parsed = parseBackup(text);
+  assert.equal(parsed.ok, true);
+  if (!parsed.ok) return;
+  assert.equal(BACKUP_VERSION, 2);
+  assert.deepEqual(parsed.versions[robot.id]?.map((v) => [v.name, v.auto, v.createdAt]), [['Before arm', true, 1000]]);
+  assert.equal(parsed.versions[extra.id], undefined);
+  const pending = prepareBackupRestore(parsed);
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].versions?.map((v) => v.name), ['Before arm']);
+
+  // A version 1 backup has no restore points, and bad restore points are dropped.
+  const old = parseBackup(JSON.stringify({ app: 'VEX Lab', version: 1, robots: [robot], chats: {} }));
+  assert.equal(old.ok, true);
+  if (old.ok) assert.deepEqual(old.versions, {});
+  const junk = parseBackup(
+    JSON.stringify({
+      app: 'VEX Lab',
+      version: 2,
+      robots: [robot],
+      chats: {},
+      versions: { [robot.id]: [{ id: 'bad' }], nope: [] },
+    }),
+  );
+  assert.equal(junk.ok, true);
+  if (junk.ok) assert.deepEqual(junk.versions, {});
 });
 
 test('parseBackup rejects files that are not VEX Lab backups', () => {
@@ -573,6 +625,20 @@ test('share links round-trip a robot (including unicode names) without programs'
   const defaultLink = buildShareLink(robot);
   assert.ok(defaultLink.startsWith('https://vexlab.local/#share='));
   assert.ok(encodeShareRobot(robot).length > 20);
+});
+
+test('share links keep the Bumper Switch 3-wire port', () => {
+  const robot = v5BumperRobot('c');
+  const back = parseShareHash('#share=' + encodeShareRobot(robot));
+  assert.ok(back);
+  const bumper = back!.parts.find((p) => p.partId === 'bumper');
+  assert.equal(bumper?.threeWirePort, 'c');
+
+  const plain = v5BumperRobot();
+  const plainBack = parseShareHash('#share=' + encodeShareRobot(plain));
+  assert.ok(plainBack);
+  const plainBumper = plainBack!.parts.find((p) => p.partId === 'bumper');
+  assert.equal(plainBumper?.threeWirePort, undefined, 'an unset port stays unset and uses the default port A');
 });
 
 test('parseShareHash returns null for bad input', () => {

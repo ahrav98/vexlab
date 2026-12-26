@@ -1,10 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
+import type { ChatMsg } from './clipboard';
 import { loadPathBooksForBackup, replaceAllPathBooks, subscribePathChanges } from './pathStore';
 import type { AppState } from './storage';
+import {
+  loadVersionMap,
+  mergeVersionMap,
+  replaceVersionMap,
+  subscribeVersionChanges,
+} from './versionStore';
+import type { RobotVersion } from './versionStore';
 import {
   buildSyncWorkspace,
   deviceMemoryFor,
   isPristineWorkspace,
+  mergeChatMaps,
   mergeLiveChanges,
   planSignIn,
   pushedWorkMark,
@@ -23,8 +32,12 @@ import type { PushedWorkMark, SyncStatus, SyncUser, SyncWorkspace } from './sync
 
 interface Options {
   state: AppState;
+  /** AI chats for each robot. Used only when the extra sync option is on. */
+  chats: Record<string, ChatMsg[]>;
   /** Replace the whole workspace with the version from the account. Must clear Undo history. */
   applyRemoteState: (next: AppState) => void;
+  /** Replace the AI chats with the copy from the account (only when extra sync is on). */
+  applyRemoteChats: (chats: Record<string, ChatMsg[]>) => void;
   /** True when this tab is the editor that may save. */
   isOwner: boolean;
   showToast: (text: string) => void;
@@ -42,11 +55,33 @@ export interface WorkspaceSync {
   register: (name: string, password: string) => Promise<string | null>;
   /** True when the server signed this device out. False when it could not be reached. */
   signOut: () => Promise<boolean>;
+  /** True when AI chats and restore points sync with this account on this device. */
+  extrasEnabled: boolean;
+  /** Turn the extra sync option on or off on this device. */
+  setSyncExtras: (enabled: boolean) => void;
 }
 
 const PUSH_DELAY_MS = 600;
 const RETRY_DELAY_MS = 3000;
 const CONNECT_TIMEOUT_MS = 8000;
+/** This browser syncs chats and restore points only after the user turns the option on. */
+const SYNC_EXTRAS_KEY = 'vexlab.sync.extras.v1';
+
+function readExtrasEnabled(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(SYNC_EXTRAS_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeExtrasEnabled(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(SYNC_EXTRAS_KEY, enabled ? '1' : '0');
+  } catch {
+    // Storage is blocked. The option still works for this session.
+  }
+}
 /** EventSource readyState values, so checks also work where EventSource is not defined. */
 const READY_OPEN = 1;
 const READY_CLOSED = 2;
@@ -65,11 +100,33 @@ function robotList(names: string[]): string {
  * When a remote update or a save conflict arrives while local edits are still waiting to upload,
  * the two copies are combined instead of one copy overwriting the other.
  */
-export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }: Options): WorkspaceSync {
+export function useWorkspaceSync({
+  state,
+  chats,
+  applyRemoteState,
+  applyRemoteChats,
+  isOwner,
+  showToast,
+}: Options): WorkspaceSync {
   const [status, setStatus] = useState<SyncStatus>('checking');
   const [user, setUser] = useState<SyncUser | null>(null);
   const [devices, setDevices] = useState(0);
   const [pathsVersion, setPathsVersion] = useState(0);
+  const [extrasEnabled, setExtrasEnabled] = useState(() => readExtrasEnabled());
+  const extrasEnabledRef = useRef(extrasEnabled);
+  extrasEnabledRef.current = extrasEnabled;
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const applyChatsRef = useRef(applyRemoteChats);
+  applyChatsRef.current = applyRemoteChats;
+  /** JSON of the chats that came from the account last, to skip echo uploads. */
+  const lastRemoteChatsJsonRef = useRef<string | null>(null);
+  /** True when chats and restore points were too large to upload. Robots and routes still sync. */
+  const extrasBlockedRef = useRef(false);
+  /** The latest chats and restore points seen from the account, for turning the option on. */
+  const lastRemoteExtrasRef = useRef<{ chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]> }>({});
+  /** True while a remote copy is written to local stores, so the change listener stays quiet. */
+  const applyingExtrasRef = useRef(false);
   const statusRef = useRef<SyncStatus>('checking');
   statusRef.current = status;
 
@@ -144,6 +201,22 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     sourceClientIdRef.current = null;
   }
 
+  function clearRemoteExtras() {
+    lastRemoteChatsJsonRef.current = null;
+    extrasBlockedRef.current = false;
+    lastRemoteExtrasRef.current = {};
+  }
+
+  /** Build the snapshot to upload. Chats and restore points go in only when the option is on. */
+  function workspaceFor(current: AppState): SyncWorkspace {
+    const paths = loadPathBooksForBackup(current.robots);
+    if (!extrasEnabledRef.current || extrasBlockedRef.current) return buildSyncWorkspace(current, paths);
+    return buildSyncWorkspace(current, paths, {
+      chats: chatsRef.current,
+      versions: loadVersionMap(current.robots.map((robot) => robot.id)),
+    });
+  }
+
   function markSignedOut(message?: string) {
     generationRef.current += 1;
     signedInRef.current = false;
@@ -152,6 +225,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     pushAgainRef.current = false;
     userRef.current = null;
     recentPushedRef.current.clear();
+    clearRemoteExtras();
     clearTimer(pushTimerRef);
     clearTimer(retryTimerRef);
     clearTimer(reconnectTimerRef);
@@ -160,6 +234,30 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     setDevices(0);
     setStatus('signed-out');
     if (message) toastRef.current(message);
+  }
+
+  /** Remember the chats and restore points from the account, and apply them when the option is on. */
+  function applyRemoteExtras(workspace: SyncWorkspace) {
+    lastRemoteExtrasRef.current = {
+      ...(workspace.chats !== undefined ? { chats: workspace.chats } : {}),
+      ...(workspace.versions !== undefined ? { versions: workspace.versions } : {}),
+    };
+    if (!extrasEnabledRef.current) return;
+    // Local extras could not upload. Keep them; an older account copy must not erase them.
+    if (extrasBlockedRef.current) return;
+    if (workspace.chats !== undefined) {
+      lastRemoteChatsJsonRef.current = JSON.stringify(workspace.chats);
+      chatsRef.current = workspace.chats;
+      applyChatsRef.current(workspace.chats);
+    }
+    if (workspace.versions !== undefined) {
+      applyingExtrasRef.current = true;
+      try {
+        replaceVersionMap(workspace.versions);
+      } finally {
+        applyingExtrasRef.current = false;
+      }
+    }
   }
 
   function applyRemote(workspace: SyncWorkspace, revision: number, record = true) {
@@ -175,6 +273,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
       setPathsVersion((n) => n + 1);
     }
     replaceAllPathBooks(workspace.paths);
+    applyRemoteExtras(workspace);
     const who = userRef.current;
     if (record && isOwnerRef.current && who) writeDeviceMemory(deviceMemoryFor(who.name, workspace));
   }
@@ -249,7 +348,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     const gen = generationRef.current;
     const seq = changeSeqRef.current;
     const current = stateRef.current;
-    const workspace = buildSyncWorkspace(current, loadPathBooksForBackup(current.robots));
+    const workspace = workspaceFor(current);
     let result;
     try {
       result = await syncPutState(revisionRef.current, workspace);
@@ -270,6 +369,13 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
       // This copy is now the account's copy. Later edits on this device stand out against it.
       const who = userRef.current;
       if (who) writeDeviceMemory(deviceMemoryFor(who.name, workspace));
+      if (workspace.chats !== undefined) lastRemoteChatsJsonRef.current = JSON.stringify(workspace.chats);
+      if (workspace.chats !== undefined || workspace.versions !== undefined) {
+        lastRemoteExtrasRef.current = {
+          ...(workspace.chats !== undefined ? { chats: workspace.chats } : {}),
+          ...(workspace.versions !== undefined ? { versions: workspace.versions } : {}),
+        };
+      }
       // Remember our work so a newer account copy that replaces it can tell this device.
       const marks = new Map<string, PushedWorkMark>();
       for (const robot of workspace.robots) marks.set(robot.id, pushedWorkMark(robot));
@@ -300,11 +406,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
       const remote = sanitizeSyncedWorkspace(result.state);
       if (remote) {
         const latest = stateRef.current;
-        applyRemoteOrCombine(
-          remote,
-          buildSyncWorkspace(latest, loadPathBooksForBackup(latest.robots)),
-          result.revision,
-        );
+        applyRemoteOrCombine(remote, workspaceFor(latest), result.revision);
       } else {
         pushAgainRef.current = false;
         dirtyRef.current = false;
@@ -326,6 +428,15 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
         retryTimerRef.current = null;
         void pushNow();
       }, RETRY_DELAY_MS);
+      return;
+    }
+
+    if (result.status === 413 && workspace.chats !== undefined) {
+      // Extras are optional. Keep robots and routes syncing when chats or restore points are too large.
+      extrasBlockedRef.current = true;
+      pushAgainRef.current = false;
+      toastRef.current('Chats and restore points are too large to sync. Robots and routes will still sync.');
+      schedulePush(0);
       return;
     }
 
@@ -413,11 +524,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
       if (isOwnerRef.current && dirtyRef.current) {
         // Local edits are waiting to upload. Combine them with the newer account copy.
         const current = stateRef.current;
-        applyRemoteOrCombine(
-          workspace,
-          buildSyncWorkspace(current, loadPathBooksForBackup(current.robots)),
-          revision,
-        );
+        applyRemoteOrCombine(workspace, workspaceFor(current), revision);
                 return;
       }
       // A normal live update can still replace a part or program this device just uploaded
@@ -492,11 +599,15 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     const remote = res.data.state == null ? null : sanitizeSyncedWorkspace(res.data.state);
     const current = stateRef.current;
     const localPaths = loadPathBooksForBackup(current.robots);
+    const local = workspaceFor(current);
+    // Local chats and restore points are real work too, even when the robot is still the starter.
+    const hasExtras = Object.values(local.chats ?? {}).some((list) => list.length > 0) ||
+      Object.values(local.versions ?? {}).some((list) => list.length > 0);
     const plan = planSignIn({
       userName: userRef.current?.name ?? '',
-      local: buildSyncWorkspace(current, localPaths),
+      local,
       remote,
-      pristine: isPristineWorkspace(current, localPaths),
+      pristine: isPristineWorkspace(current, localPaths) && !hasExtras,
       memory: readDeviceMemory(),
     });
 
@@ -532,6 +643,7 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     hydratedRef.current = false;
     revisionRef.current = 0;
     recentPushedRef.current.clear();
+    clearRemoteExtras();
     userRef.current = result.user;
     setUser(result.user);
     setDevices(0);
@@ -547,6 +659,37 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
 
   async function register(name: string, password: string): Promise<string | null> {
     return startSession(await syncRegister(name, password));
+  }
+
+  /** Turn the extra sync option on or off on this device. */
+  function setSyncExtras(enabled: boolean) {
+    extrasEnabledRef.current = enabled;
+    extrasBlockedRef.current = false;
+    setExtrasEnabled(enabled);
+    writeExtrasEnabled(enabled);
+    if (!signedInRef.current || !hydratedRef.current || !isOwnerRef.current) return;
+    if (!enabled) {
+      // Upload the workspace without extras at once. This also ends a retry after a too-large error.
+      schedulePush(0);
+      return;
+    }
+    // Bring in the chats and restore points the account already has, then upload the combined copy.
+    const remote = lastRemoteExtrasRef.current;
+    if (remote.chats !== undefined) {
+      const merged = mergeChatMaps(remote.chats, chatsRef.current, stateRef.current.robots);
+      chatsRef.current = merged;
+      lastRemoteChatsJsonRef.current = null;
+      applyChatsRef.current(merged);
+    }
+    if (remote.versions !== undefined) {
+      applyingExtrasRef.current = true;
+      try {
+        mergeVersionMap(remote.versions);
+      } finally {
+        applyingExtrasRef.current = false;
+      }
+    }
+    schedulePush(0);
   }
 
   async function signOut(): Promise<boolean> {
@@ -609,6 +752,25 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Upload chat changes when the extra sync option is on. Remote chats do not start an upload.
+  useEffect(() => {
+    if (!signedInRef.current || !hydratedRef.current || !isOwnerRef.current || !extrasEnabledRef.current) return;
+    if (lastRemoteChatsJsonRef.current !== null && JSON.stringify(chats) === lastRemoteChatsJsonRef.current) return;
+    schedulePush();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chats, extrasEnabled]);
+
+  // Restore point saves live in their own store, so listen for them too.
+  useEffect(() => {
+    return subscribeVersionChanges(() => {
+      if (applyingExtrasRef.current) return;
+      if (!signedInRef.current || !hydratedRef.current || !isOwnerRef.current) return;
+      if (!extrasEnabledRef.current) return;
+      schedulePush();
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // Check for an existing session on load, reopen the stream after network or sleep gaps, and clean up on unmount.
   useEffect(() => {
     const gen = generationRef.current;
@@ -655,5 +817,5 @@ export function useWorkspaceSync({ state, applyRemoteState, isOwner, showToast }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { status, user, devices, pathsVersion, signIn, register, signOut };
+  return { status, user, devices, pathsVersion, extrasEnabled, setSyncExtras, signIn, register, signOut };
 }

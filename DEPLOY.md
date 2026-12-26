@@ -26,9 +26,45 @@ VEX Lab can keep one robot workspace in step between a phone and a computer.
 Notes:
 - Accounts and the latest workspace for each account are stored in `.data/sync` on the server. Passwords are hashed. This folder is in `.gitignore`; do not commit it.
 - Live sync uses a session cookie and works on https and localhost. A phone and a computer on different networks need the deployed https link (see Render below), not localhost.
-- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it, or move the store to a database.
+- Live sync saves chats and robot restore points only on devices that turn on **Sync AI chats and restore points** in the Sync window. The option is off by default. The server keeps the last saved copy when a device does not send them. A workspace upload must be under about 1.5 MB; if the extra data is too large, the app tells the user and keeps robots and routes syncing without it.
+- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it, or move the store to a database. See **Keep live sync data** below.
 - The owner tab uploads changes after a short pause. If two devices save at the same moment, the device that saves second loads the newer copy and shows a message.
 - Live sync does not need any AI key.
+
+## Keep live sync data (persistent disk)
+
+On startup the server prints the folder it uses for live sync (`Sync data folder: ...`).
+By default this is `.data/sync` inside the app folder. That folder is lost when a hosting site
+rebuilds or replaces the container, unless the folder is on a persistent disk.
+
+### Docker (named volume)
+
+The `Dockerfile` sets `VEX_SYNC_DATA_DIR=/app/.data/sync` and marks it as a volume.
+Use a named volume so a new container keeps the accounts:
+
+```bash
+docker build -t vex-lab .
+docker run -p 3000:3000 -v vexlab-sync:/app/.data/sync vex-lab
+```
+
+Or use the included `docker-compose.yml`, which adds the named volume `vex-sync-data`:
+
+```bash
+docker compose up --build -d
+```
+
+### Render (paid persistent disk)
+
+Render's free plan has a temporary disk. To keep accounts across restarts and deploys:
+
+1. Upgrade the service to a paid instance type.
+2. In the Render dashboard, open the service and add a **Disk** with mount path `/var/data`.
+3. In **Environment**, add `VEX_SYNC_DATA_DIR` with the value `/var/data/sync`.
+4. Deploy again. The startup log shows `Sync data folder: /var/data/sync`.
+
+Without these steps on the free plan, live sync works while the service is awake. If it restarts,
+accounts and synced workspaces are gone. The app shows a warning in the log when `RENDER` is set
+and no persistent folder is chosen.
 
 ## Train VEX Coach and Code Mode
 
@@ -66,10 +102,10 @@ Notes:
 
 ```bash
 docker build -t vex-lab .
-docker run -p 3000:3000 -e GEMINI_API_KEY=your_key -e GROQ_API_KEY=your_key vex-lab
+docker run -p 3000:3000 -e GEMINI_API_KEY=your_key -e GROQ_API_KEY=your_key -v vexlab-sync:/app/.data/sync vex-lab
 ```
 
-Then open http://localhost:3000.
+Then open http://localhost:3000. The named volume keeps live sync data (see **Keep live sync data**).
 
 ## Phone app and offline use
 

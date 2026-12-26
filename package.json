@@ -11,6 +11,7 @@
     "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.local server/serve.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --import ./tests/register-ts.mjs --test tests/*.test.ts",
+    "test:smoke": "playwright test",
     "train:vex": "node --env-file-if-exists=.env --env-file-if-exists=.env.local --import ./scripts/register-ts.mjs scripts/train-vex-ai.ts"
   },
   "engines": {
@@ -22,6 +23,7 @@
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",

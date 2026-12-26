@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react';
-import { CATEGORIES, CATEGORY_META, PARTS, partFitsKit } from '../parts';
+import { CATEGORIES, CATEGORY_META, PARTS, partFitsKit, partMatchesQuery } from '../parts';
 import { PartArt } from './PartArt';
 import type { KitFilter } from '../parts';
 
@@ -17,7 +17,8 @@ const KIT_FILTERS: { id: KitFilter; label: string }[] = [
 
 export function Library({ onStartDrag, onPlace }: Props) {
   const [kit, setKit] = useState<KitFilter>('all');
-  const shown = PARTS.filter((p) => partFitsKit(p, kit));
+  const [query, setQuery] = useState('');
+  const shown = PARTS.filter((p) => partFitsKit(p, kit) && partMatchesQuery(p, query));
 
   return (
     <aside className="panel library" aria-label="Part library">
@@ -25,6 +26,18 @@ export function Library({ onStartDrag, onPlace }: Props) {
         <h2>Part library</h2>
         <p>Drag a part onto the grid. Or tap a part to place it.</p>
       </div>
+
+      <label className="lib-search">
+        <span className="visually-hidden">Search parts</span>
+        <input
+          type="search"
+          className="text-input"
+          value={query}
+          placeholder="Search parts (for example: motor, gyro, beam)"
+          aria-label="Search parts"
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </label>
 
       <div className="kit-filter" role="group" aria-label="Filter parts by kit">
         {KIT_FILTERS.map((k) => (
@@ -39,6 +52,22 @@ export function Library({ onStartDrag, onPlace }: Props) {
           </button>
         ))}
       </div>
+
+      {shown.length === 0 && (
+        <div className="lib-empty" role="status">
+          <p>No parts match “{query.trim()}”.</p>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => {
+              setQuery('');
+              setKit('all');
+            }}
+          >
+            Clear search
+          </button>
+        </div>
+      )}
 
       {CATEGORIES.map((cat) => {
         const meta = CATEGORY_META[cat];

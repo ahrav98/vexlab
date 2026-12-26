@@ -21,6 +21,7 @@ import {
   clampPoint,
   cleanPathPlan,
   copyPathPlan,
+  createPlanHistory,
   defaultLegOptions,
   defaultPathPlan,
   fieldForPlatform,
@@ -36,11 +37,14 @@ import {
   mirrorPathPlan,
   normHeading,
   pickMarkGesture,
+  recordPlanHistory,
+  redoPlanHistory,
   resetRoutePlan,
   resizeFieldMark,
   startPresets,
+  undoPlanHistory,
 } from '../pathPlan';
-import type { FieldMarkKind, FieldSize, LegOptions, PathPlan, RouteHit, StartPresetId } from '../pathPlan';
+import type { FieldMarkKind, FieldSize, LegOptions, PlanHistory, PathPlan, RouteHit, StartPresetId } from '../pathPlan';
 import {
   MAX_NAMED_ROUTES,
   ROUTE_NAME_MAX,
@@ -211,6 +215,11 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const dragRef = useRef<DragTarget | null>(null);
   const pendingMarkFocusRef = useRef<string | null>(null);
   const dryRun = useDryRun();
+  const planRef = useRef(plan);
+  planRef.current = plan;
+  const historyRef = useRef<PlanHistory>(createPlanHistory());
+  const [historyState, setHistoryState] = useState({ canUndo: false, canRedo: false });
+  const dragStartPlanRef = useRef<PathPlan | null>(null);
 
   useEffect(() => {
     // Runs once for the loaded book. Later changes are saved by their route actions.
@@ -277,6 +286,27 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [placingMark]);
 
+  // Ctrl/Cmd+Z steps back one route edit. Ctrl/Cmd+Shift+Z or Ctrl+Y steps forward.
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      if (key === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redoPlan();
+        else undoPlan();
+      } else if (key === 'y' && !e.shiftKey) {
+        e.preventDefault();
+        redoPlan();
+      }
+    }
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   useEffect(() => {
     const id = pendingMarkFocusRef.current;
     if (!id) return;
@@ -316,10 +346,56 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     return ok;
   }
 
+  function applyPlan(next: PathPlan) {
+    planRef.current = next;
+    setPlan(next);
+  }
+
+  function refreshHistory() {
+    setHistoryState({
+      canUndo: historyRef.current.past.length > 0,
+      canRedo: historyRef.current.future.length > 0,
+    });
+  }
+
+  function recordBefore(before: PathPlan) {
+    recordPlanHistory(historyRef.current, before);
+    refreshHistory();
+  }
+
+  function resetHistory() {
+    historyRef.current = createPlanHistory();
+    refreshHistory();
+  }
+
   function commit(updater: (prev: PathPlan) => PathPlan) {
     if (dryRun.bar) dryRun.close();
     setPlacingMark(null);
-    setPlan(updater);
+    const prev = planRef.current;
+    const next = updater(prev);
+    if (next === prev) return;
+    recordBefore(prev);
+    applyPlan(next);
+  }
+
+  function undoPlan() {
+    const restored = undoPlanHistory(historyRef.current, planRef.current);
+    if (!restored) return;
+    refreshHistory();
+    if (dryRun.bar) dryRun.close();
+    setPlacingMark(null);
+    setConfirmDelete(false);
+    applyPlan(restored);
+  }
+
+  function redoPlan() {
+    const restored = redoPlanHistory(historyRef.current, planRef.current);
+    if (!restored) return;
+    refreshHistory();
+    if (dryRun.bar) dryRun.close();
+    setPlacingMark(null);
+    setConfirmDelete(false);
+    applyPlan(restored);
   }
 
   function saveRoute() {
@@ -354,7 +430,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       if (dryRun.bar) dryRun.close();
       setRoutes(nextRoutes);
       setActiveId(target.id);
-      setPlan(target.plan);
+      applyPlan(target.plan);
+      resetHistory();
       setRouteName(target.name);
       setConfirmDelete(false);
       onNotify?.(`Saved “${savedName}” and switched to “${target.name}”.`);
@@ -366,7 +443,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     }
     if (dryRun.bar) dryRun.close();
     setActiveId(target.id);
-    setPlan(target.plan);
+    applyPlan(target.plan);
+    resetHistory();
     setRouteName(target.name);
     setConfirmDelete(false);
   }
@@ -392,7 +470,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (dryRun.bar) dryRun.close();
     setRoutes(nextRoutes);
     setActiveId(fresh.id);
-    setPlan(fresh.plan);
+    applyPlan(fresh.plan);
+    resetHistory();
     setRouteName(fresh.name);
     setConfirmDelete(false);
     onNotify?.(
@@ -423,7 +502,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (dryRun.bar) dryRun.close();
     setRoutes(nextRoutes);
     setActiveId(copy.id);
-    setPlan(copy.plan);
+    applyPlan(copy.plan);
+    resetHistory();
     setRouteName(copy.name);
     setConfirmDelete(false);
     onNotify?.(
@@ -453,7 +533,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (dryRun.bar) dryRun.close();
     setRoutes(remaining);
     setActiveId(next.id);
-    setPlan(next.plan);
+    applyPlan(next.plan);
+    resetHistory();
     setRouteName(next.name);
     setConfirmDelete(false);
     onNotify?.(`Deleted “${deletedName}”. Active route is “${next.name}”.`);
@@ -504,7 +585,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     if (dryRun.bar) dryRun.close();
     setRoutes(nextRoutes);
     setActiveId(imported.id);
-    setPlan(imported.plan);
+    applyPlan(imported.plan);
+    resetHistory();
     setRouteName(imported.name);
     setConfirmDelete(false);
     let message = name === parsed.name ? `Imported “${name}”.` : `Imported “${parsed.name}” as “${name}”.`;
@@ -580,6 +662,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     } else {
       dragRef.current = dragTarget;
     }
+    // One Undo step covers the whole drag. Nothing is recorded until the pointer is released.
+    dragStartPlanRef.current = planRef.current;
     svgRef.current?.setPointerCapture(e.pointerId);
   }
 
@@ -587,35 +671,38 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     const target = dragRef.current;
     if (!target) return;
     const p = pointerPoint(e.clientX, e.clientY);
+    const prev = planRef.current;
+    let next = prev;
     // Keep the dry-run bar in place until the drag ends. Removing it mid-drag would shift
     // the field under the pointer and move the drop point.
     if (target.kind === 'start') {
       const point = clampPoint(p, field);
-      setPlan((prev) => ({ ...prev, start: { ...prev.start, x: point.x, y: point.y } }));
+      next = { ...prev, start: { ...prev.start, x: point.x, y: point.y } };
     } else if (target.kind === 'waypoint') {
       const point = clampPoint(p, field);
-      setPlan((prev) => ({
+      next = {
         ...prev,
         waypoints: prev.waypoints.map((w) => (w.id === target.id ? { ...w, x: point.x, y: point.y } : w)),
-      }));
+      };
     } else if (target.kind === 'start-heading') {
-      setPlan((prev) => ({
+      next = {
         ...prev,
         start: { ...prev.start, heading: normHeading(Math.round(headingTo(prev.start, p))) },
-      }));
+      };
     } else if (target.kind === 'mark') {
-      setPlan((prev) => ({
+      next = {
         ...prev,
         marks: prev.marks.map((m) => (m.id === target.id ? clampMark({ ...m, x: p.x, y: p.y }, field) : m)),
-      }));
+      };
     } else if (target.kind === 'mark-resize') {
-      setPlan((prev) => ({
+      next = {
         ...prev,
         marks: prev.marks.map((m) => (m.id === target.id ? resizeFieldMark(m, p, field) : m)),
-      }));
+      };
     } else {
-      setPlan((prev) => turnPlanTo(prev, target.id, p, target.radius));
+      next = turnPlanTo(prev, target.id, p, target.radius);
     }
+    if (next !== prev) applyPlan(next);
   }
 
   function endDrag(e: ReactPointerEvent<SVGSVGElement>) {
@@ -623,6 +710,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     dragRef.current = null;
     if (svgRef.current?.hasPointerCapture(e.pointerId)) svgRef.current.releasePointerCapture(e.pointerId);
     if (dryRun.bar) dryRun.close();
+    const start = dragStartPlanRef.current;
+    dragStartPlanRef.current = null;
+    if (start && JSON.stringify(start) !== JSON.stringify(planRef.current)) recordBefore(start);
   }
 
   function addWaypointAt(p: { x: number; y: number }) {
@@ -919,10 +1009,30 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             save, or delete them. Drag the start point, waypoints, and turn arrows. Tap the field to add a waypoint. Set each
             leg's speed, reverse, and rolling turn in Leg options. Choose Obstacle or Game piece, then tap the field where it
             should go. Use Export route to download the current route, including unsaved changes, and its field marks. Use
-            Import route to add one from a file.
+            Import route to add one from a file. Undo and Redo (Ctrl+Z and Ctrl+Shift+Z) step through route edits.
           </p>
         </div>
         <div className="planner-actions">
+          <button
+            type="button"
+            className="btn"
+            onClick={undoPlan}
+            disabled={!historyState.canUndo}
+            title="Undo the last route edit (Ctrl+Z)"
+            aria-label="Undo last route edit"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={redoPlan}
+            disabled={!historyState.canRedo}
+            title="Redo the last undone route edit (Ctrl+Shift+Z or Ctrl+Y)"
+            aria-label="Redo route edit"
+          >
+            Redo
+          </button>
           <button type="button" className="btn accent" onClick={addWaypoint} disabled={!canAdd}>
             + Add waypoint
           </button>

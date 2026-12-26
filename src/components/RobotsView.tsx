@@ -42,7 +42,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
       <div className="robots-head">
         <div>
           <h1>My robots</h1>
-          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots, chats, and Path planner routes. Save a robot file to share one robot with its programs and routes.</p>
+          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots, chats, Path planner routes, and restore points. Save a robot file to share one robot with its programs and routes.</p>
         </div>
         <div className="robots-head-actions">
           <button type="button" className="btn" onClick={onBackup}>

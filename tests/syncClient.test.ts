@@ -3,9 +3,11 @@ import assert from 'node:assert/strict';
 import { defaultPathPlan } from '../src/pathPlan.ts';
 import type { PathRouteBook } from '../src/pathStore.ts';
 import { createRobot } from '../src/storage.ts';
+import type { ChatMsg } from '../src/clipboard.ts';
 import {
   buildSyncWorkspace,
   isPristineWorkspace,
+  mergeChatMaps,
   mergeLocalIntoRemote,
   sanitizeSyncedWorkspace,
 } from '../src/sync.ts';
@@ -486,6 +488,166 @@ test('pushed work marks flag a newer account copy that replaced uploaded parts o
   const noProgram = robot('Drive', 2, T0 + 300);
   noProgram.programs = [];
   assert.equal(pushedWorkReplaced(mark, noProgram), true);
+});
+
+function chat(id: string, content: string, ts: number): ChatMsg {
+  return { id, role: 'user', mode: 'vex', content, ts };
+}
+
+test('buildSyncWorkspace adds chats and restore points only when extras are on and drops unknown robots', () => {
+  const robotA = v5Drive();
+  const robotB = robot('Arm', 1, T0 + 100);
+  const state = { robots: [robotA, robotB], currentId: robotA.id };
+  const paths = { [robotA.id]: defaultBook() };
+  const plain = buildSyncWorkspace(state, paths);
+  assert.deepEqual(Object.keys(plain).sort(), ['currentId', 'paths', 'robots']);
+
+  const versions = {
+    [robotA.id]: [{ id: 'v1', robotId: robotA.id, name: 'Before arm', auto: false, createdAt: 500, robot: robotA }],
+    'missing-robot': [{ id: 'v2', robotId: 'missing-robot', name: 'Nope', auto: false, createdAt: 500, robot: robotA }],
+  };
+  const chats = { [robotA.id]: [chat('m1', 'hello', 1)], 'missing-robot': [chat('m2', 'nope', 2)], [robotB.id]: [] };
+  const built = buildSyncWorkspace(state, paths, { chats, versions });
+  assert.deepEqual(built.chats, { [robotA.id]: [chat('m1', 'hello', 1)] });
+  assert.deepEqual(Object.keys(built.versions ?? {}), [robotA.id]);
+  assert.equal(built.versions?.[robotA.id][0].name, 'Before arm');
+});
+
+test('sanitizeSyncedWorkspace and mergeLocalIntoRemote keep extras for the robots that stay', () => {
+  const accountRobot = v5Drive();
+  const localExtra = robot('My Arm Bot', 1, T0 + 100);
+  const raw = {
+    robots: [accountRobot],
+    currentId: accountRobot.id,
+    paths: {},
+    chats: { [accountRobot.id]: [chat('m1', 'from account', 1)], ghost: [chat('m2', 'bad', 2)] },
+    versions: {
+      [accountRobot.id]: [{ id: 'v1', robotId: accountRobot.id, name: 'Account point', auto: false, createdAt: 100, robot: accountRobot }],
+      ghost: [{ id: 'v2', robotId: 'ghost', name: 'Bad point', auto: false, createdAt: 100, robot: accountRobot }],
+    },
+  };
+  const remote = sanitizeSyncedWorkspace(raw);
+  assert.ok(remote);
+  assert.deepEqual(remote.chats?.[accountRobot.id].map((m) => m.id), ['m1']);
+  assert.equal(remote.chats?.ghost, undefined);
+  assert.deepEqual(Object.keys(remote.versions ?? {}), [accountRobot.id]);
+
+  const badExtras = sanitizeSyncedWorkspace({ robots: [accountRobot], currentId: accountRobot.id, chats: 'nope', versions: [] });
+  assert.ok(badExtras);
+  assert.equal(badExtras.chats, undefined);
+  assert.equal(badExtras.versions, undefined);
+
+  const local = {
+    robots: [localExtra],
+    currentId: localExtra.id,
+    paths: {},
+    chats: { [accountRobot.id]: [chat('m3', 'from local', 3)], [localExtra.id]: [chat('m4', 'extra', 4)] },
+    versions: {
+      [accountRobot.id]: [{ id: 'v3', robotId: accountRobot.id, name: 'Local point', auto: false, createdAt: 300, robot: accountRobot }],
+      [localExtra.id]: [{ id: 'v4', robotId: localExtra.id, name: 'Extra point', auto: false, createdAt: 200, robot: localExtra }],
+    },
+  };
+  const merged = mergeLocalIntoRemote(remote, local);
+  assert.equal(merged.changed, true);
+  assert.deepEqual(merged.state.chats?.[accountRobot.id].map((m) => m.id), ['m1', 'm3']);
+  assert.deepEqual(merged.state.chats?.[localExtra.id].map((m) => m.id), ['m4']);
+  assert.deepEqual(merged.state.versions?.[accountRobot.id].map((v) => v.id), ['v3', 'v1']);
+  assert.deepEqual(merged.state.versions?.[localExtra.id].map((v) => v.id), ['v4']);
+
+  // Without extras on either side, the merged copy has no extras keys.
+  const plainRemote = { robots: [accountRobot], currentId: accountRobot.id, paths: {} };
+  const plain = mergeLocalIntoRemote(plainRemote, { robots: [accountRobot], currentId: accountRobot.id, paths: {} });
+  assert.equal(plain.changed, false);
+  assert.deepEqual(Object.keys(plain.state).sort(), ['currentId', 'paths', 'robots']);
+});
+
+test('mergeChatMaps combines messages by id and keeps the last 80', () => {
+  const robotA = robot('Drive', 1, T0);
+  const many = Array.from({ length: 70 }, (_, i) => chat(`a-${i}`, `a${i}`, i + 1));
+  const local = Array.from({ length: 30 }, (_, i) => chat(`b-${i}`, `b${i}`, 100 + i));
+  const merged = mergeChatMaps({ [robotA.id]: many }, { [robotA.id]: [chat('a-0', 'dup', 0), ...local] }, [robotA]);
+  const list = merged[robotA.id];
+  assert.equal(list.length, 80);
+  assert.equal(list[0].id, 'a-20');
+  assert.equal(list[list.length - 1].id, 'b-29');
+  assert.equal(list.some((m) => m.id === 'a-0'), false);
+});
+
+test('mergeChatMaps keeps the newest messages when an older device uploads old messages', () => {
+  const robotA = robot('Drive', 1, T0);
+  const remote = Array.from({ length: 60 }, (_, i) => chat(`r-${i}`, `remote ${i}`, 1000 + i));
+  const local = Array.from({ length: 40 }, (_, i) => chat(`l-${i}`, `local ${i}`, 1 + i));
+  const list = mergeChatMaps({ [robotA.id]: remote }, { [robotA.id]: local }, [robotA])[robotA.id];
+  assert.equal(list.length, 80);
+  assert.equal(list.some((m) => m.id === 'r-0'), true);
+  assert.equal(list.some((m) => m.id === 'r-59'), true);
+  assert.equal(list.some((m) => m.id === 'l-39'), true);
+  assert.equal(list.some((m) => m.id === 'l-0'), false);
+  assert.equal(list[list.length - 1].id, 'r-59');
+});
+
+test('mergeLocalIntoRemote keeps the newest restore points when both copies have more than the cap', () => {
+  const accountRobot = v5Drive();
+  const point = (prefix: string, i: number, createdAt: number) => ({
+    id: `${prefix}-${i}`,
+    robotId: accountRobot.id,
+    name: `${prefix} ${i}`,
+    auto: false,
+    createdAt,
+    robot: accountRobot,
+  });
+  const remoteVersions = Array.from({ length: 20 }, (_, i) => point('old', i, 100 + i));
+  const localVersions = Array.from({ length: 20 }, (_, i) => point('new', i, 500 + i));
+  const remote: SyncWorkspace = {
+    robots: [accountRobot],
+    currentId: accountRobot.id,
+    paths: {},
+    versions: { [accountRobot.id]: remoteVersions },
+  };
+  const local: SyncWorkspace = {
+    robots: [{ ...accountRobot }],
+    currentId: accountRobot.id,
+    paths: {},
+    versions: { [accountRobot.id]: localVersions },
+  };
+  const merged = mergeLocalIntoRemote(remote, local);
+  assert.equal(merged.changed, true);
+  const ids = merged.state.versions?.[accountRobot.id].map((v) => v.id) ?? [];
+  assert.equal(ids.length, 20);
+  assert.equal(ids[0], 'new-19');
+  assert.equal(ids.includes('new-0'), true);
+  assert.equal(ids.includes('old-19'), false);
+});
+
+test('a returning account keeps chats and restore points from both copies', () => {
+  const base = robot('Drive', 4, T0 + 100);
+  const remoteRobot = robot('Drive', 4, T0 + 100);
+  remoteRobot.id = base.id;
+  const localRobot = robot('Drive', 5, T0 + 200);
+  localRobot.id = base.id;
+  const remote: SyncWorkspace = {
+    robots: [remoteRobot],
+    currentId: base.id,
+    paths: {},
+    chats: { [base.id]: [chat('r1', 'account', 1)] },
+    versions: {
+      [base.id]: [{ id: 'rv', robotId: base.id, name: 'Account point', auto: false, createdAt: 100, robot: remoteRobot }],
+    },
+  };
+  const local: SyncWorkspace = {
+    robots: [localRobot],
+    currentId: base.id,
+    paths: {},
+    chats: { [base.id]: [chat('l1', 'local', 2)] },
+    versions: {
+      [base.id]: [{ id: 'lv', robotId: base.id, name: 'Local point', auto: false, createdAt: 200, robot: localRobot }],
+    },
+  };
+  const memory: DeviceSyncMemory = { user: 'ana', robots: { [base.id]: T0 + 100 }, paths: {} };
+  const plan = planSignIn({ userName: 'Ana', local, remote, pristine: false, memory });
+  assert.equal(plan.action, 'apply-merged');
+  assert.deepEqual(plan.state.chats?.[base.id].map((m) => m.id), ['r1', 'l1']);
+  assert.deepEqual(plan.state.versions?.[base.id].map((v) => v.id), ['lv', 'rv']);
 });
 
 test('live merge keeps a local deletion unless the account copy of that robot changed', () => {

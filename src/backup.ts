@@ -4,20 +4,26 @@ import { ROUTE_FILE_KIND, cleanRobotPathBook } from './pathStore';
 import type { PathRouteBook } from './pathStore';
 import { cloneRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
+import { cleanVersionMap } from './versionStore';
+import type { RobotVersion } from './versionStore';
 import type { Robot, SavedProgram } from './types';
 
 export const BACKUP_APP = 'VEX Lab';
-export const BACKUP_VERSION = 1;
+/** Backup file version. Version 2 adds the restore points for each robot. */
+export const BACKUP_VERSION = 2;
 export const ROBOT_FILE_KIND = 'robot';
 export const ROBOT_FILE_VERSION = 1;
 /** Largest robot file the app accepts, in bytes. */
 export const ROBOT_FILE_MAX_BYTES = 4_000_000;
+/** Largest backup file the app loads back, in bytes. Backups can hold restore points. */
+export const BACKUP_MAX_BYTES = 20_000_000;
 
-/** Make a backup file with all robots, chats, saved routes, and field marks. */
+/** Make a backup file with all robots, chats, saved routes, field marks, and restore points. */
 export function buildBackup(
   state: AppState,
   chats: Record<string, ChatMsg[]>,
   paths: Record<string, PathRouteBook> = {},
+  versions: Record<string, RobotVersion[]> = {},
 ): string {
   const cleanPaths: Record<string, PathRouteBook> = {};
   for (const robot of state.robots) {
@@ -34,6 +40,7 @@ export function buildBackup(
       robots: state.robots,
       chats,
       paths: cleanPaths,
+      versions: cleanVersionMap(versions, state.robots),
     },
     null,
     2,
@@ -41,7 +48,13 @@ export function buildBackup(
 }
 
 export type BackupResult =
-  | { ok: true; robots: Robot[]; chats: Record<string, ChatMsg[]>; paths: Record<string, PathRouteBook> }
+  | {
+      ok: true;
+      robots: Robot[];
+      chats: Record<string, ChatMsg[]>;
+      paths: Record<string, PathRouteBook>;
+      versions: Record<string, RobotVersion[]>;
+    }
   | { ok: false; error: string };
 
 /** Read a backup file and check every robot, chat message, and saved route. */
@@ -55,7 +68,7 @@ export function parseBackup(text: string): BackupResult {
   if (!data || typeof data !== 'object') {
     return { ok: false, error: 'That file is not a VEX Lab backup.' };
   }
-  const raw = data as { version?: unknown; robots?: unknown; chats?: unknown; paths?: unknown };
+  const raw = data as { version?: unknown; robots?: unknown; chats?: unknown; paths?: unknown; versions?: unknown };
   if (typeof raw.version === 'number' && raw.version > BACKUP_VERSION) {
     return { ok: false, error: 'That backup came from a newer version of VEX Lab. Update the app and try again.' };
   }
@@ -88,7 +101,8 @@ export function parseBackup(text: string): BackupResult {
       if (cleaned) paths[robotId] = cleaned;
     }
   }
-  return { ok: true, robots, chats, paths };
+  const versions = cleanVersionMap(raw.versions, robots);
+  return { ok: true, robots, chats, paths, versions };
 }
 
 export interface PendingBackupRobot {
@@ -96,17 +110,21 @@ export interface PendingBackupRobot {
   id: string;
   chats: ChatMsg[] | null;
   pathBook: PathRouteBook | null;
+  /** Restore points that belong to this robot, from an older backup version or a newer one. */
+  versions: RobotVersion[] | null;
 }
 
 /** Prepare a parsed backup for the latest app state, with new ids for each added robot. */
 export function prepareBackupRestore(parsed: Extract<BackupResult, { ok: true }>): PendingBackupRobot[] {
   return parsed.robots.map((robot) => {
     const oldChats = parsed.chats[robot.id];
+    const oldVersions = parsed.versions[robot.id];
     return {
       robot,
       id: newId(),
       chats: oldChats && oldChats.length > 0 ? cleanChatList(oldChats) : null,
       pathBook: parsed.paths[robot.id] ?? null,
+      versions: oldVersions && oldVersions.length > 0 ? oldVersions : null,
     };
   });
 }
@@ -244,6 +262,7 @@ export function encodeShareRobot(robot: Robot, includePrograms = false): string 
         label: p.label,
         port: p.port,
         ...(p.role ? { role: p.role } : {}),
+        ...(p.threeWirePort ? { threeWirePort: p.threeWirePort } : {}),
       })),
       ...(robot.hardware ? { hardware: robot.hardware } : {}),
       ...(robot.layoutApproximate ? { layoutApproximate: true } : {}),

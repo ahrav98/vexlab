@@ -28,6 +28,7 @@ import { SyncDialog } from './components/SyncDialog';
 import { useWorkspaceSync } from './useWorkspaceSync';
 import { canSharePrograms } from './backup';
 import { dismissGuide, shouldAutoOpenGuide } from './guide';
+import { isShareHash, viewFromHash, viewUrlFor } from './viewUrl';
 import { addAutoVersion, addVersion, forgetVersions, listVersions, removeVersion, restoreFromVersion } from './versionStore';
 import type { RobotVersion } from './versionStore';
 import { clearTrash, loadTrash } from './trash';
@@ -51,17 +52,21 @@ export default function App() {
     canRedo,
   } = useRobotEditor({ allowSave: tabGuard.isOwner });
   const { toast, showToast } = useToast();
+  const [chats, setChats] = useState<Record<string, ChatMsg[]>>(() => loadChats());
   const sync = useWorkspaceSync({
     state,
+    chats,
     applyRemoteState: replaceState,
+    applyRemoteChats: setChats,
     isOwner: tabGuard.isOwner,
     showToast,
   });
   const updateNotice = useUpdateNotice();
   const [syncOpen, setSyncOpen] = useState(false);
-  const [view, setView] = useState<AppView>('builder');
+  const [view, setViewState] = useState<AppView>(() =>
+    typeof window === 'undefined' ? 'builder' : viewFromHash(window.location.hash),
+  );
   const [chatOk, setChatOk] = useState(true);
-  const [chats, setChats] = useState<Record<string, ChatMsg[]>>(() => loadChats());
   const [aiStatus, setAiStatus] = useState<AiStatus | null>(null);
   const [aiChecked, setAiChecked] = useState(false);
   const [shareUrl, setShareUrl] = useState<string | null>(null);
@@ -92,7 +97,7 @@ export default function App() {
     changeCurrent,
     forgetHistory,
     builder,
-    setView,
+    setView: showView,
     shareUrl,
     setShareUrl,
     chats,
@@ -123,8 +128,35 @@ export default function App() {
     if (shouldAutoOpenGuide(state)) setGuideOpen(true);
   }, [state]);
 
+  // Keep the open view in the URL, so refresh, Back, and shared view links work.
+  // A #share= link is left alone for the share handler, which adds the robot and moves to Builder.
+  useEffect(() => {
+    function readUrl() {
+      if (isShareHash(window.location.hash)) return;
+      const next = viewFromHash(window.location.hash);
+      setViewState((cur) => (cur === next ? cur : next));
+    }
+    window.addEventListener('popstate', readUrl);
+    window.addEventListener('hashchange', readUrl);
+    return () => {
+      window.removeEventListener('popstate', readUrl);
+      window.removeEventListener('hashchange', readUrl);
+    };
+  }, []);
+
+  /** Set the open view, add a history entry, and put the view in the URL. */
+  function showView(next: AppView) {
+    setViewState(next);
+    try {
+      const target = viewUrlFor(next, window.location.href);
+      if (target !== window.location.href) window.history.pushState({ view: next }, '', target);
+    } catch {
+      // The URL API can be blocked in some sandboxes. The app still works without URL updates.
+    }
+  }
+
   function openView(next: AppView) {
-    setView(next);
+    showView(next);
     window.scrollTo(0, 0);
     if (next !== 'builder') builder.closeDryRun();
     if (next === 'ai' || next === 'photo' || next === 'design') void refreshAi();

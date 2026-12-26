@@ -2,6 +2,17 @@ import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { AppView } from '../types';
 import type { SyncStatus } from '../sync';
+import { hashForView } from '../viewUrl';
+
+const TABS: { id: AppView; label: string }[] = [
+  { id: 'builder', label: 'Builder' },
+  { id: 'plan', label: 'Path planner' },
+  { id: 'photo', label: 'Photo scan' },
+  { id: 'design', label: 'AI design' },
+  { id: 'ai', label: 'AI' },
+  { id: 'programs', label: 'Programs' },
+  { id: 'robots', label: 'My robots' },
+];
 
 interface Props {
   robotName: string;
@@ -104,31 +115,24 @@ export function TopBar({
 
       <div className="topbar-actions">
         <nav className="tabs" ref={tabsRef} aria-label="Views">
-          <button type="button" className={view === 'builder' ? 'tab active' : 'tab'} onClick={() => onOpenView('builder')}>
-            Builder
-          </button>
-          <button type="button" className={view === 'plan' ? 'tab active' : 'tab'} onClick={() => onOpenView('plan')}>
-            Path planner
-          </button>
-          <button type="button" className={view === 'photo' ? 'tab active' : 'tab'} onClick={() => onOpenView('photo')}>
-            Photo scan
-          </button>
-          <button type="button" className={view === 'design' ? 'tab active' : 'tab'} onClick={() => onOpenView('design')}>
-            AI design
-          </button>
-          <button type="button" className={view === 'ai' ? 'tab active' : 'tab'} onClick={() => onOpenView('ai')}>
-            AI
-          </button>
-          <button
-            type="button"
-            className={view === 'programs' ? 'tab active' : 'tab'}
-            onClick={() => onOpenView('programs')}
-          >
-            Programs <span className="tab-count">{programCount}</span>
-          </button>
-          <button type="button" className={view === 'robots' ? 'tab active' : 'tab'} onClick={() => onOpenView('robots')}>
-            My robots <span className="tab-count">{robotCount}</span>
-          </button>
+          {TABS.map((tab) => (
+            <a
+              key={tab.id}
+              href={hashForView(tab.id) || '#'}
+              className={view === tab.id ? 'tab active' : 'tab'}
+              aria-current={view === tab.id ? 'page' : undefined}
+              onClick={(e) => {
+                // Modified clicks open the view link in a new tab or window.
+                if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+                e.preventDefault();
+                onOpenView(tab.id);
+              }}
+            >
+              {tab.label}
+              {tab.id === 'programs' && <span className="tab-count">{programCount}</span>}
+              {tab.id === 'robots' && <span className="tab-count">{robotCount}</span>}
+            </a>
+          ))}
         </nav>
         <button
           type="button"

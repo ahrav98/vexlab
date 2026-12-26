@@ -17,6 +17,12 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
 const DIST = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
 const VERSION_FILE = resolve(DIST, 'version.json');
+const DEFAULT_SYNC_DATA_DIR = resolve(fileURLToPath(new URL('../.data/sync', import.meta.url)));
+
+/** Folder that holds live sync accounts and workspaces. */
+function syncDataDir(): string {
+  return (process.env.VEX_SYNC_DATA_DIR || '').trim() || DEFAULT_SYNC_DATA_DIR;
+}
 
 /** Build id of the deployed app. Read fresh for each request so a redeploy is noticed. */
 function readServerBuildId(): string {
@@ -229,6 +235,13 @@ server.listen(PORT, HOST, () => {
   const keys = readAiEnv(process.env);
   const on = [keys.gemini && 'Gemini', keys.groq && 'Groq', keys.openrouter && 'OpenRouter', keys.exa && 'Exa'].filter(Boolean);
   console.log(on.length ? `AI keys found: ${on.join(', ')}` : 'No AI keys set. The builder and built-in generator still work.');
+  const syncDir = syncDataDir();
+  console.log(`Sync data folder: ${syncDir}`);
+  if (process.env.RENDER && !(process.env.VEX_SYNC_DATA_DIR || '').trim()) {
+    console.log(
+      'Note: no VEX_SYNC_DATA_DIR is set. Accounts and sync data use the service disk and can be lost on restart. Set VEX_SYNC_DATA_DIR to a persistent disk folder to keep them.',
+    );
+  }
 });
 
 function shutdown(): void {

@@ -377,6 +377,37 @@ test('state saves with a revision guard and returns the latest state on conflict
   assert.deepEqual(loaded2.json.state, second);
 });
 
+test('state keeps saved chats and restore points when a device uploads without them', async (t) => {
+  const sync = await startSync();
+  t.after(() => sync.close());
+  const reg = await register(sync.baseUrl);
+  const put = (body: unknown) => call(sync.baseUrl, '/state', { method: 'PUT', cookie: reg.cookie, body });
+  const get = () => call(sync.baseUrl, '/state', { cookie: reg.cookie });
+
+  const chats = { r1: [{ id: 'm1', role: 'user', mode: 'vex', content: 'hello', ts: 1 }] };
+  const versions = {
+    r1: [{ id: 'v1', robotId: 'r1', name: 'Point', auto: false, createdAt: 1, robot: { id: 'r1', name: 'Bot', parts: [] } }],
+  };
+  const withExtras = { ...workspace('Extras'), chats, versions };
+  assert.equal((await put({ baseRevision: 0, state: withExtras })).status, 200);
+
+  // A device that did not turn on chat and restore point sync sends neither. The saved copy stays.
+  const plain = workspace('Plain');
+  assert.equal((await put({ baseRevision: 1, state: plain })).status, 200);
+  const kept = await get();
+  assert.equal(kept.json.revision, 2);
+  assert.deepEqual(kept.json.state.robots, plain.robots);
+  assert.deepEqual(kept.json.state.chats, chats);
+  assert.deepEqual(kept.json.state.versions, versions);
+
+  // A device with the option on can clear them with empty objects.
+  const cleared = { ...workspace('Cleared'), chats: {}, versions: {} };
+  assert.equal((await put({ baseRevision: 2, state: cleared })).status, 200);
+  const empty = await get();
+  assert.deepEqual(empty.json.state.chats, {});
+  assert.deepEqual(empty.json.state.versions, {});
+});
+
 test('state rejects bad shapes, oversized workspaces, unknown routes, and wrong methods', async (t) => {
   const sync = await startSync();
   t.after(() => sync.close());
@@ -389,6 +420,8 @@ test('state rejects bad shapes, oversized workspaces, unknown routes, and wrong 
     { baseRevision: 0, state: { robots: [{ id: 'r1' }], currentId: 5 } },
     { baseRevision: 0, state: { robots: [{ id: 'r1' }], currentId: 'r1', paths: [] } },
     { baseRevision: 0, state: { robots: [{ id: 'r1' }], currentId: 'r1', paths: 'x' } },
+    { baseRevision: 0, state: { robots: [{ id: 'r1' }], currentId: 'r1', chats: [] } },
+    { baseRevision: 0, state: { robots: [{ id: 'r1' }], currentId: 'r1', versions: 'x' } },
     { baseRevision: 0, state: [] },
     { baseRevision: -1, state: workspace() },
     { baseRevision: '0', state: workspace() },

@@ -397,6 +397,53 @@ export function resetRoutePlan(plan: PathPlan, field: FieldSize = V5_FIELD): Pat
   return { ...defaultPathPlan(field), marks: plan.marks };
 }
 
+/** Longest planner Undo history, in edits. */
+export const PLAN_HISTORY_LIMIT = 40;
+
+/** Undo and Redo stacks for route edits. Each entry is a clean copy of a route plan. */
+export interface PlanHistory {
+  past: PathPlan[];
+  future: PathPlan[];
+}
+
+function copyPlanForHistory(plan: PathPlan): PathPlan {
+  return {
+    start: { ...plan.start },
+    waypoints: plan.waypoints.map((waypoint) => ({ ...waypoint })),
+    finalHeading: plan.finalHeading,
+    marks: plan.marks.map((mark) => ({ ...mark })),
+  };
+}
+
+export function createPlanHistory(): PlanHistory {
+  return { past: [], future: [] };
+}
+
+/** Record the plan as it was before an edit. A new edit clears the Redo stack. */
+export function recordPlanHistory(history: PlanHistory, plan: PathPlan): void {
+  history.past.push(copyPlanForHistory(plan));
+  if (history.past.length > PLAN_HISTORY_LIMIT) history.past.shift();
+  history.future = [];
+}
+
+/** Step back one edit. Returns the restored plan, or null when there is nothing to undo. */
+export function undoPlanHistory(history: PlanHistory, current: PathPlan): PathPlan | null {
+  const entry = history.past.pop();
+  if (!entry) return null;
+  history.future.push(copyPlanForHistory(current));
+  if (history.future.length > PLAN_HISTORY_LIMIT) history.future.shift();
+  return copyPlanForHistory(entry);
+}
+
+/** Step forward one edit. Returns the restored plan, or null when there is nothing to redo. */
+export function redoPlanHistory(history: PlanHistory, current: PathPlan): PathPlan | null {
+  const entry = history.future.pop();
+  if (!entry) return null;
+  history.past.push(copyPlanForHistory(current));
+  if (history.past.length > PLAN_HISTORY_LIMIT) history.past.shift();
+  return copyPlanForHistory(entry);
+}
+
 /** Deep-copy a route with new waypoint and mark IDs so edits to the copy stay separate. */
 export function copyPathPlan(plan: PathPlan, makeId: () => string, field: FieldSize = V5_FIELD): PathPlan {
   return cleanPathPlan(

@@ -5,13 +5,20 @@ import {
   VERSIONS_KEY,
   addAutoVersion,
   addVersion,
+  cleanVersionMap,
   forgetVersions,
+  importVersions,
   listVersions,
+  loadVersionMap,
+  mergeVersionMap,
   removeVersion,
+  replaceVersionMap,
   restoreFromVersion,
+  subscribeVersionChanges,
   versionSummary,
 } from '../src/versionStore.ts';
 import type { VersionStorage } from '../src/versionStore.ts';
+import { setTabWritesAllowed } from '../src/tabSync.ts';
 import { mkPart, mkRobot } from './helpers.ts';
 
 function memoryStorage(initial: Record<string, string> = {}): VersionStorage & { data: Map<string, string> } {
@@ -244,4 +251,117 @@ test('the version store is safe with bad JSON, blocked storage, or missing stora
   assert.equal(addVersion('robot-1', 'Nope', mkRobot('Bot', []), false, 1, null), null);
   assert.equal(addAutoVersion(mkRobot('Bot', []), 'Auto', 1, null), null);
   assert.equal(removeVersion('robot-1', 'any', null), false);
+});
+
+test('cleanVersionMap drops unknown robots and bad points, and loadVersionMap reads by robot id', () => {
+  const storage = memoryStorage();
+  const robot = mkRobot('Photo Bot', []);
+  const other = mkRobot('Other Bot', []);
+  assert.ok(addVersion(robot.id, 'One', robot, false, 100, storage));
+  assert.ok(addVersion(robot.id, 'Two', robot, false, 300, storage));
+  assert.ok(addVersion(other.id, 'Other', other, false, 200, storage));
+
+  const loaded = loadVersionMap([robot.id, 'missing'], storage);
+  assert.deepEqual(Object.keys(loaded), [robot.id]);
+  assert.deepEqual(loaded[robot.id].map((v) => v.name), ['Two', 'One']);
+  // Mutating the loaded copy must not change the store.
+  loaded[robot.id][0].name = 'Changed';
+  assert.equal(listVersions(robot.id, storage)[0].name, 'Two');
+
+  const kept = listVersions(robot.id, storage)[1];
+  const clean = cleanVersionMap(
+    {
+      [robot.id]: [null, { id: 'bad', robotId: robot.id, name: 'No robot', auto: false, createdAt: 1 }, kept, { ...kept }],
+      'unknown-robot': [kept],
+      [other.id]: 'nope',
+    },
+    [robot],
+  );
+  assert.deepEqual(Object.keys(clean), [robot.id]);
+  assert.deepEqual(clean[robot.id].map((v) => v.id), [kept.id]);
+  assert.deepEqual(cleanVersionMap('nope', [robot]), {});
+
+  // A list with more than the cap keeps the newest points, even when it is in old-first order.
+  const many = Array.from({ length: MAX_VERSIONS_PER_ROBOT + 5 }, (_, i) => ({
+    id: `m-${i}`,
+    robotId: robot.id,
+    name: `M${i}`,
+    auto: false,
+    createdAt: 10 + i,
+    robot: mkRobot('Bot', []),
+  }));
+  const capped = cleanVersionMap({ [robot.id]: many }, [robot])[robot.id];
+  assert.equal(capped.length, MAX_VERSIONS_PER_ROBOT);
+  assert.equal(capped[0].name, `M${MAX_VERSIONS_PER_ROBOT + 4}`);
+  assert.equal(capped[capped.length - 1].name, 'M5');
+});
+
+test('replaceVersionMap and mergeVersionMap sync copies and keep points by id', () => {
+  const local = memoryStorage();
+  const account = memoryStorage();
+  const robot = mkRobot('Photo Bot', []);
+  const localPoint = addVersion(robot.id, 'Local point', robot, false, 100, local)!;
+  const accountPoint = addVersion(robot.id, 'Account point', robot, false, 200, account)!;
+  const shared = { ...accountPoint, id: 'shared', createdAt: 150 };
+
+  assert.equal(replaceVersionMap({ [robot.id]: [shared, { ...shared }] }, account), true);
+  assert.deepEqual(listVersions(robot.id, account).map((v) => v.id), ['shared']);
+
+  const merged = mergeVersionMap({ [robot.id]: [accountPoint, shared] }, local);
+  assert.deepEqual(merged[robot.id].map((v) => v.id), [accountPoint.id, 'shared', localPoint.id]);
+  assert.deepEqual(listVersions(robot.id, local).map((v) => v.id), [accountPoint.id, 'shared', localPoint.id]);
+});
+
+test('importVersions adds backup points under a new robot id and keeps the newest under the cap', () => {
+  const storage = memoryStorage();
+  const robot = mkRobot('Photo Bot', []);
+  const points = Array.from({ length: MAX_VERSIONS_PER_ROBOT + 2 }, (_, i) => ({
+    id: `p-${i}`,
+    robotId: robot.id,
+    name: `Point ${i}`,
+    auto: false,
+    createdAt: 100 + i,
+    robot: { ...robot, parts: [] },
+  }));
+  assert.equal(importVersions('new-robot', points, storage), points.length);
+  const list = listVersions('new-robot', storage);
+  assert.equal(list.length, MAX_VERSIONS_PER_ROBOT);
+  assert.equal(list[0].name, `Point ${MAX_VERSIONS_PER_ROBOT + 1}`);
+  assert.equal(list[0].robotId, 'new-robot');
+  assert.equal(list[0].robot.id, 'new-robot');
+  assert.equal(list[list.length - 1].name, 'Point 2');
+  assert.equal(importVersions('new-robot', [], storage), 0);
+
+  // A read-only tab must not save restore points.
+  const savedBefore = listVersions('new-robot', storage).length;
+  setTabWritesAllowed(false);
+  try {
+    assert.equal(importVersions('new-robot', points.slice(0, 2), storage), 0);
+  } finally {
+    setTabWritesAllowed(true);
+  }
+  assert.equal(listVersions('new-robot', storage).length, savedBefore);
+});
+
+test('subscribeVersionChanges hears local changes and stops after unsubscribe', () => {
+  const storage = memoryStorage();
+  const robot = mkRobot('Photo Bot', []);
+  let calls = 0;
+  const stop = subscribeVersionChanges(() => {
+    calls += 1;
+  });
+  const first = addVersion(robot.id, 'One', robot, false, 1, storage)!;
+  assert.equal(calls, 1);
+  removeVersion(robot.id, first.id, storage);
+  assert.equal(calls, 2);
+  replaceVersionMap({ [robot.id]: [first] }, storage);
+  assert.equal(calls, 3);
+  forgetVersions(robot.id, storage);
+  assert.equal(calls, 4);
+  // Failed saves and missing points stay quiet.
+  removeVersion(robot.id, 'missing', storage);
+  assert.equal(calls, 4);
+  stop();
+  addVersion(robot.id, 'Two', robot, false, 2, storage);
+  assert.equal(calls, 4);
 });

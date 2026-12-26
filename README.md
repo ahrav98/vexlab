@@ -1,0 +1,72 @@
+# VEX Lab
+
+VEX Lab is a browser app for VEX V5 and VEX IQ robots. Build a robot from real VEX parts, check it, plan a driving route, scan a photo of your robot, ask an AI coach for help, write and dry-run programs, and keep your robots in one place.
+
+## Views
+
+- **Builder**: place parts on a grid, check ports and wiring, and try a dry run.
+- **Path planner**: draw a matching route on the field, keep several routes for each robot, and undo or redo edits.
+- **Photo scan**: make a first draft robot from a photo.
+- **AI design**: plan a robot for a task.
+- **AI**: VEX Coach, Code Mode, and Blend help with building, rules, and VEXcode Python.
+- **Programs**: keep saved programs for each robot and check them.
+- **My robots**: open, copy, or delete robots. Save or load a backup file, or share a robot with a link.
+
+Each view has its own link, for example `#view=plan`. Share links (`#share=...`) still open the shared robot in Builder.
+
+## Quick start
+
+1. Install Node 24 or newer.
+2. Run `npm install`.
+3. Run `npm run dev` and open http://localhost:3000.
+
+Open a second tab to see read-only mode. The first tab is the editor. Use **Use this tab** in the second tab to take over saving.
+
+## Checks
+
+```bash
+npm run typecheck   # strict TypeScript
+npm test            # unit and server tests
+npm run build       # typecheck and production build
+npm run test:smoke  # browser smoke test (needs a browser, see below)
+```
+
+Before `npm run test:smoke` the first time, install the browser:
+
+```bash
+npx playwright install chromium
+```
+
+On a fresh Linux machine, `npx playwright install --with-deps chromium` also installs the system libraries that Chromium needs.
+
+The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
+
+## AI keys (optional)
+
+The builder, path planner, backups, share links, dry run, and built-in code generator work without keys. To use the AI modes, put keys in `.env.local` (copy `.env.example`):
+
+- `GEMINI_API_KEY`
+- `GROQ_API_KEY`
+- `OPENROUTER_API_KEY`
+- `EXA_API_KEY`
+
+Keys stay on the server and are never sent to the browser.
+
+## Live sync
+
+Press **Sync** in the top bar to make an account. Sign in with the same account on a phone and on a computer to keep robots, parts, programs, and routes in step. In the Sync window you can also turn on **Sync AI chats and restore points** for that device. It is off by default. Each workspace upload can be about 1.5 MB. If chats or restore points make it too large, the app shows a note and keeps robots and routes syncing without them.
+
+Accounts and workspaces are saved on the server in `.data/sync`. That folder is temporary on hosts with a temporary disk, such as the Render free plan. Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
+
+## Backups and restore points
+
+**My robots** → **Save backup** writes a JSON file with all robots, chats, Path planner routes, and robot restore points. **Load backup** adds those robots back with new ids, including their restore points. Older backup files without restore points still load. A single robot file includes its programs and routes.
+
+## Trainer
+
+VEX Coach and Code Mode can use verified examples saved in `server/vex-training.json`. Run `npm run train:vex` to refresh them (it needs AI keys). See [AI-TRAINING.md](AI-TRAINING.md).
+
+## More
+
+- [DEPLOY.md](DEPLOY.md): put VEX Lab online, Docker, Render, and how to keep live sync data on a persistent disk.
+- [AI-TRAINING.md](AI-TRAINING.md): how the trainer checks and saves examples.

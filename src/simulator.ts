@@ -8,7 +8,16 @@ export type PlanStep =
   | { kind: 'turn'; direction: 'left' | 'right'; degrees: number; label: string; line?: number }
   | { kind: 'heading'; degrees: number; label: string; line?: number }
   | { kind: 'motor'; name: string; direction: 'forward' | 'reverse'; degrees: number; label: string; line?: number }
-  | { kind: 'wait'; seconds: number; label: string; line?: number };
+  | { kind: 'wait'; seconds: number; label: string; line?: number }
+  | {
+      /** A sensor loop, shown as one step. inches is a rough marker move, or 0 when the robot stays put. */
+      kind: 'until';
+      direction: 'forward' | 'backward' | null;
+      inches: number;
+      label: string;
+      line?: number;
+    }
+  | { kind: 'driver'; label: string; line?: number };
 
 /** One frame of the dry-run timeline. x and y are in grid cells. */
 export interface SimFrame {
@@ -28,6 +37,9 @@ export const SIM_START_X = COLS / 2;
 export const SIM_START_Y = ROWS - 2;
 
 const MAX_STEPS = 40;
+/** Rough marker move for a sensor drive loop, in inches. The real stop point is unknown. */
+const SENSOR_DRIVE_ROUGH_IN = 18;
+const SENSOR_BACK_ROUGH_IN = 12;
 
 function clamp(n: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, n));
@@ -43,7 +55,8 @@ function fmtDegrees(n: number): string {
 
 /**
  * Read simple motion commands out of VEXcode Python code: drive_for, turn_for, turn_to_heading,
- * spin_for, and wait. Sensor loops and joystick loops are not simulated.
+ * spin_for, and wait. A while loop that drives until a sensor triggers becomes one rough step.
+ * A joystick loop becomes a clear stop point. Other while loops are read line by line.
  */
 function stripCommentsAndStrings(line: string): string {
   let out = '';
@@ -70,16 +83,188 @@ function stripCommentsAndStrings(line: string): string {
   return out;
 }
 
+function indentOf(line: string): number {
+  let n = 0;
+  for (const ch of line) {
+    if (ch === ' ') n += 1;
+    else if (ch === '\t') n += 4;
+    else break;
+  }
+  return n;
+}
+
+const SENSOR_CONDITION =
+  /\b(distance_sensor|optical_sensor|bumper|touch|line_tracker|limit_switch|potentiometer|vision|gps|gyro|inertial|rotation|color\(\)|object_distance|is_object_detected|is_color_detected|pressing\(\)|brightness\(|heading\(|angle\(\))/i;
+const CONTROLLER_CONDITION = /\bcontroller\b|\.axis\d|\.button/i;
+
+/** A friendly name for the device in a sensor condition. */
+function sensorName(raw: string): string {
+  const clean = raw.trim();
+  if (/^button/i.test(clean)) {
+    const key = clean.replace(/^button/i, '').toUpperCase();
+    return key ? `the Controller button ${key}` : 'a Controller button';
+  }
+  if (/bumper/i.test(clean)) return 'the Bumper Switch';
+  if (/touch/i.test(clean)) return 'the Touch Sensor';
+  if (/limit/i.test(clean)) return 'the Limit Switch';
+  if (/line.?tracker/i.test(clean)) return 'the Line Tracker';
+  if (/potentiometer/i.test(clean)) return 'the Potentiometer';
+  if (/gyro|inertial/i.test(clean)) return 'the Gyro Sensor';
+  if (/rotation/i.test(clean)) return 'the Rotation Sensor';
+  if (/vision/i.test(clean)) return 'the Vision Sensor';
+  if (/gps/i.test(clean)) return 'the GPS Sensor';
+  return clean.replace(/_/g, ' ') || 'the sensor';
+}
+
+/** Plain words for the stop condition of a sensor while loop. */
+function describeCondition(condition: string): string {
+  const text = condition.trim();
+  if (CONTROLLER_CONDITION.test(text) && !SENSOR_CONDITION.test(text)) return 'the controller input changes';
+
+  const distance = text.match(/object_distance\s*\(\s*([A-Za-z]+)\s*\)\s*(>=|>|<=|<)\s*(-?[\d.]+)/i);
+  if (distance) {
+    const unitRaw = distance[1].toUpperCase();
+    const unit = unitRaw.startsWith('INCH') ? 'in.' : unitRaw.startsWith('CM') ? 'cm' : 'mm';
+    const value = round1(Math.abs(parseFloat(distance[3])));
+    const op = distance[2];
+    if (op === '>' || op === '>=') return `an object is closer than ${fmtDegrees(value)} ${unit}`;
+    return `the Distance Sensor reads farther than ${fmtDegrees(value)} ${unit}`;
+  }
+  if (/is_object_detected\s*\(/i.test(text)) {
+    return /^\s*not\b/i.test(text) ? 'the Distance Sensor sees an object' : 'the path is clear';
+  }
+
+  const color = text.match(/color\s*\(\s*\)\s*!=\s*Color\.([A-Za-z_]+)/i);
+  if (color) return `the Optical Sensor sees ${color[1].toLowerCase()}`;
+  const seen = text.match(/is_color_detected\s*\(\s*Color\.([A-Za-z_]+)/i);
+  if (seen) return `the Optical Sensor sees ${seen[1].toLowerCase()}`;
+  if (/color\s*\(\s*\)/i.test(text)) return 'the Optical Sensor color changes';
+
+  const press = text.match(/(not\s+)?([A-Za-z_]\w*)\.pressing\s*\(\s*\)/i);
+  if (press) {
+    const name = sensorName(press[2]);
+    // "while not bumper.pressing()" loops until the bumper is pressed.
+    return press[1] ? `${name} is pressed` : `${name} is released`;
+  }
+  return 'the sensor condition is met';
+}
+
+interface LoopMotion {
+  name: string;
+  verb: 'drive' | 'spin';
+  direction: 'forward' | 'backward' | 'reverse';
+}
+
+/** The first continuous drive or spin command inside a loop body. */
+function loopMotion(bodyLines: string[]): LoopMotion | null {
+  for (const line of bodyLines) {
+    const drive = line.match(/([A-Za-z_]\w*)\.drive\s*\(\s*(FORWARD|REVERSE)\b/i);
+    if (drive) {
+      return {
+        name: drive[1],
+        verb: 'drive',
+        direction: drive[2].toUpperCase() === 'REVERSE' ? 'backward' : 'forward',
+      };
+    }
+    const spin = line.match(/([A-Za-z_]\w*)\.spin\s*\(\s*(FORWARD|REVERSE)\b/i);
+    if (spin) {
+      return {
+        name: spin[1],
+        verb: 'spin',
+        direction: spin[2].toUpperCase() === 'REVERSE' ? 'reverse' : 'forward',
+      };
+    }
+  }
+  return null;
+}
+
+/** True for a motor name that drives an arm or an intake, not the robot. */
+function isMechanismName(name: string): boolean {
+  return /arm|lift|claw|hook|intake|roller|conveyor/i.test(name);
+}
+
+/** Turn one while loop into a single step, or return null when it is not a loop worth showing. */
+function planLoop(condition: string, bodyLines: string[], sourceLine: number): PlanStep | null {
+  const cond = condition.trim();
+  const bodyText = bodyLines.join('\n');
+
+  // A joystick or controller loop (driver control) is a clear stop point for the dry run.
+  if (/^(true|1)$/i.test(cond) && (CONTROLLER_CONDITION.test(bodyText) || /set_velocity\s*\(/i.test(bodyText))) {
+    return { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: sourceLine };
+  }
+
+  // Gyro calibration loops are setup, not a motion step.
+  if (/is_calibrating/i.test(cond)) return null;
+  if (!SENSOR_CONDITION.test(cond) && !CONTROLLER_CONDITION.test(cond)) return null;
+
+  const what = describeCondition(cond);
+  const motion = loopMotion(bodyLines);
+  if (motion) {
+    const direction = motion.direction === 'backward' || motion.direction === 'reverse' ? 'backward' : 'forward';
+    if (motion.verb === 'drive' || !isMechanismName(motion.name)) {
+      // A sensor drive loop has no fixed distance, so move the marker a short, clearly rough amount.
+      const inches = direction === 'backward' ? SENSOR_BACK_ROUGH_IN : SENSOR_DRIVE_ROUGH_IN;
+      return {
+        kind: 'until',
+        direction,
+        inches,
+        label: `Drive ${direction} until ${what}, then stop (rough)`,
+        line: sourceLine,
+      };
+    }
+    const pretty = motion.name.replace(/_+/g, ' ').trim() || 'motor';
+    return {
+      kind: 'until',
+      direction: null,
+      inches: 0,
+      label: `${pretty} runs until ${what}, then stops (rough)`,
+      line: sourceLine,
+    };
+  }
+
+  return { kind: 'until', direction: null, inches: 0, label: `Wait until ${what}`, line: sourceLine };
+}
+
 export function parseProgramPlan(code: string): PlanStep[] {
   const steps: PlanStep[] = [];
   if (!code) return steps;
   const lines = code.replace(/\r\n?/g, '\n').split('\n');
-  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+  let lineIndex = 0;
+  while (lineIndex < lines.length) {
     if (steps.length >= MAX_STEPS) break;
     const rawLine = lines[lineIndex];
     const sourceLine = lineIndex + 1;
     // Remove comments and string literals so text inside print(...) is never read as motion.
     const noComment = stripCommentsAndStrings(rawLine);
+    const trimmed = noComment.trim();
+
+    // A while loop can become one labelled step: a sensor stop loop or a driver-control loop.
+    const whileLine = trimmed.match(/^while\s+(.+):\s*$/);
+    if (whileLine) {
+      const indent = indentOf(noComment);
+      let end = lineIndex + 1;
+      const body: string[] = [];
+      while (end < lines.length) {
+        const clean = stripCommentsAndStrings(lines[end]);
+        if (!clean.trim()) {
+          end += 1;
+          continue;
+        }
+        if (indentOf(clean) <= indent) break;
+        body.push(clean);
+        end += 1;
+      }
+      const loopStep = planLoop(whileLine[1], body, sourceLine);
+      if (loopStep) {
+        steps.push(loopStep);
+        lineIndex = end;
+        continue;
+      }
+      // Not a loop we show. Read the loop body line by line, as before.
+      lineIndex += 1;
+      continue;
+    }
+
     for (const piece of noComment.split(';')) {
       if (steps.length >= MAX_STEPS) break;
       const line = piece.trim();
@@ -157,6 +342,7 @@ export function parseProgramPlan(code: string): PlanStep[] {
         }
       }
     }
+    lineIndex += 1;
   }
   return steps;
 }
@@ -203,6 +389,26 @@ export function buildTimeline(plan: PlanStep[], options?: HardwareOptions): SimF
     } else if (step.kind === 'motor') {
       // Arm and intake steps follow the V5 cartridge speed. Drive geometry does not apply.
       duration = scaleDuration(700, scales.motor);
+    } else if (step.kind === 'until') {
+      if (step.inches > 0 && step.direction) {
+        const cells = step.inches / SIM_INCHES_PER_CELL;
+        const rad = (heading * Math.PI) / 180;
+        const sign = step.direction === 'backward' ? -1 : 1;
+        const nx = x + Math.sin(rad) * cells * sign;
+        const ny = y - Math.cos(rad) * cells * sign;
+        const cx = clamp(nx, 0.8, COLS - 0.8);
+        const cy = clamp(ny, 0.8, ROWS - 0.8);
+        if (Math.abs(cx - nx) > 0.02 || Math.abs(cy - ny) > 0.02) label += ' (at the grid edge)';
+        x = cx;
+        y = cy;
+        duration = scaleDuration(clamp(700 + cells * 160, 700, 1800), scales.drive);
+      } else {
+        // A sensor wait or a mechanism loop keeps the robot where it is.
+        duration = 800;
+      }
+    } else if (step.kind === 'driver') {
+      // A driver-control loop is the end of the automatic preview. Playback stops here.
+      duration = 900;
     } else {
       duration = Math.round(clamp(step.seconds * 1000, 350, 1600));
     }

@@ -7,6 +7,7 @@ import type { AppliedAiFix, AppView, Robot, RobotRef, SavedProgram } from './typ
 import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import {
+  BACKUP_MAX_BYTES,
   ROBOT_FILE_MAX_BYTES,
   buildBackup,
   buildRobotFile,
@@ -27,7 +28,7 @@ import type { ChatMsg } from './clipboard';
 import { cleanFixUndo, restoreProgramsByFix } from './fixUndo';
 import { placeScannedParts } from './photoBuild';
 import type { ScannedPart } from './photoBuild';
-import { addAutoVersion } from './versionStore';
+import { addAutoVersion, importVersions, loadVersionMap } from './versionStore';
 import { addProgramTrash, addRobotTrash, loadTrash, takeProgramFromTrash, takeRobotFromTrash } from './trash';
 import { duplicateProgram, editProgramCode } from './programEdit';
 import { autoSetupDriveRobot } from './guide';
@@ -44,7 +45,8 @@ interface Options {
   changeCurrent: (fn: (r: Robot) => Robot, opts?: ChangeOptions) => void;
   forgetHistory: (robotId: string) => void;
   builder: Pick<UseBuilderResult, 'closeDryRun' | 'selectPart' | 'setView' | 'startDryRun'>;
-  setView: Dispatch<SetStateAction<AppView>>;
+  /** Show a view. The app also writes the view to the URL. */
+  setView: (view: AppView) => void;
   shareUrl: string | null;
   setShareUrl: Dispatch<SetStateAction<string | null>>;
   chats: Record<string, ChatMsg[]>;
@@ -265,7 +267,7 @@ export function useRobotCommands({
     const plan = parseProgramPlan(code);
     const frames = buildTimeline(plan, { hardware: current.hardware, platform });
     if (frames.length === 0) {
-      showToast('No fixed drive, turn, or motor steps to dry run. Sensor loops and joystick code are not simulated.');
+      showToast('No drive, turn, motor, sensor, or driver steps to dry run. Joystick moves are not simulated.');
       return false;
     }
     setShareUrl(null);
@@ -454,15 +456,26 @@ export function useRobotCommands({
 
   function saveBackup() {
     const paths = loadPathBooksForBackup(state.robots);
-    const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats, paths);
+    const versions = loadVersionMap(state.robots.map((robot) => robot.id));
+    const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats, paths, versions);
     const stamp = new Date().toISOString().slice(0, 10);
     downloadText(`vexlab-backup-${stamp}.json`, data, 'application/json');
-    showToast(`Backup saved with ${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}. Keep the file safe.`);
+    const pointCount = Object.values(versions).reduce((sum, list) => sum + list.length, 0);
+    const savedNote = `Backup saved with ${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}${
+      pointCount > 0 ? ` and ${pointCount} restore point${pointCount === 1 ? '' : 's'}` : ''
+    }. Keep the file safe.`;
+    // Restore points can make a backup large. Say so now if the app may not load it back.
+    const bytes = new TextEncoder().encode(data).length;
+    showToast(
+      bytes > BACKUP_MAX_BYTES
+        ? `${savedNote} It is over ${Math.round(BACKUP_MAX_BYTES / 1_000_000)} MB and may be too large to load back into the app.`
+        : savedNote,
+    );
   }
 
   async function restoreBackup(file: File) {
-    if (file.size > 8_000_000) {
-      showToast('That backup file is too large. Use a VEX Lab backup under 8 MB.');
+    if (file.size > BACKUP_MAX_BYTES) {
+      showToast(`That backup file is too large. Use a VEX Lab backup under ${Math.round(BACKUP_MAX_BYTES / 1_000_000)} MB.`);
       return;
     }
     let text = '';
@@ -490,13 +503,19 @@ export function useRobotCommands({
       currentId: pending[0].id,
     }));
     let pathsFailed = false;
+    let versionsFailed = false;
     for (const item of pending) {
-      if (!item.pathBook) continue;
-      if (!savePathBook(item.id, item.pathBook, pathFieldForRobot(item.robot))) pathsFailed = true;
+      if (item.pathBook && !savePathBook(item.id, item.pathBook, pathFieldForRobot(item.robot))) pathsFailed = true;
+      if (item.versions && item.versions.length > 0 && importVersions(item.id, item.versions) < item.versions.length) {
+        versionsFailed = true;
+      }
     }
     resetBuilder({ openBuilder: true });
     const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`;
-    showToast(pathsFailed ? `${added} Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.` : added);
+    const warnings: string[] = [];
+    if (pathsFailed) warnings.push('Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.');
+    if (versionsFailed) warnings.push('Some restore points could not be saved because this tab is read-only, or browser storage is full or blocked.');
+    showToast(warnings.length > 0 ? `${added} ${warnings.join(' ')}` : added);
   }
 
   /** Save one robot, with its programs and routes, to a file that opens on another device. */

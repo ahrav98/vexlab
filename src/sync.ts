@@ -1,7 +1,11 @@
+import { cleanChatList } from './clipboard';
+import type { ChatMsg } from './clipboard';
 import { cleanRobotPathBook } from './pathStore';
 import type { PathRouteBook } from './pathStore';
 import { cloneRobot, createRobot, newId, normalizeRobot, uniqueRobotName } from './storage';
 import type { AppState } from './storage';
+import { cleanVersionMap } from './versionStore';
+import type { RobotVersion } from './versionStore';
 import type { Robot } from './types';
 
 /**
@@ -18,6 +22,16 @@ export interface SyncWorkspace {
   robots: Robot[];
   currentId: string;
   paths: Record<string, PathRouteBook>;
+  /** AI chats for each robot. Sent only when the extra sync option is on. */
+  chats?: Record<string, ChatMsg[]>;
+  /** Restore points for each robot. Sent only when the extra sync option is on. */
+  versions?: Record<string, RobotVersion[]>;
+}
+
+/** Extra data for the workspace snapshot: AI chats and restore points. */
+export interface SyncExtraData {
+  chats: Record<string, ChatMsg[]>;
+  versions: Record<string, RobotVersion[]>;
 }
 
 export type SyncStatus = 'checking' | 'signed-out' | 'connecting' | 'live' | 'offline';
@@ -153,9 +167,25 @@ export async function syncPutState(baseRevision: number, state: SyncWorkspace): 
   return { ok: false, conflict: false, status: res.status, error };
 }
 
-/** Build the workspace snapshot that is saved to the account. */
-export function buildSyncWorkspace(state: AppState, paths: Record<string, PathRouteBook>): SyncWorkspace {
-  return { robots: state.robots, currentId: state.currentId, paths };
+/**
+ * Build the workspace snapshot that is saved to the account.
+ * With extras, AI chats and restore points for the robots in the workspace are added.
+ */
+export function buildSyncWorkspace(
+  state: AppState,
+  paths: Record<string, PathRouteBook>,
+  extras?: SyncExtraData,
+): SyncWorkspace {
+  const base: SyncWorkspace = { robots: state.robots, currentId: state.currentId, paths };
+  if (!extras) return base;
+  const ids = new Set(state.robots.map((robot) => robot.id));
+  const chats: Record<string, ChatMsg[]> = {};
+  for (const [robotId, list] of Object.entries(extras.chats)) {
+    if (!ids.has(robotId)) continue;
+    const clean = cleanChatList(list);
+    if (clean.length > 0) chats[robotId] = clean;
+  }
+  return { ...base, chats, versions: cleanVersionMap(extras.versions, state.robots) };
 }
 
 /** True when a route book holds more than the untouched starter route. */
@@ -208,7 +238,23 @@ export function sanitizeSyncedWorkspace(raw: unknown): SyncWorkspace | null {
       if (book) paths[robot.id] = book;
     }
   }
-  return { robots, currentId, paths };
+  const out: SyncWorkspace = { robots, currentId, paths };
+  const rawChats = data.chats;
+  if (rawChats !== undefined && rawChats !== null && typeof rawChats === 'object' && !Array.isArray(rawChats)) {
+    const chats: Record<string, ChatMsg[]> = {};
+    for (const robot of robots) {
+      const rawList = (rawChats as Record<string, unknown>)[robot.id];
+      if (rawList === undefined) continue;
+      const clean = cleanChatList(rawList);
+      if (clean.length > 0) chats[robot.id] = clean;
+    }
+    out.chats = chats;
+  }
+  const rawVersions = data.versions;
+  if (rawVersions !== undefined && rawVersions !== null && typeof rawVersions === 'object' && !Array.isArray(rawVersions)) {
+    out.versions = cleanVersionMap(rawVersions, robots);
+  }
+  return out;
 }
 
 /** What this device last saved to or loaded from an account. Keeps accounts apart on a shared device. */
@@ -294,6 +340,74 @@ function robotWorkKey(robot: Robot): string {
 }
 
 /**
+ * Combine AI chat lists for the robots that stay in the workspace. Messages are kept by id,
+ * in time order, up to the newest 80 messages. Returns a map with one list per robot that has messages.
+ */
+export function mergeChatMaps(
+  remote: Record<string, ChatMsg[]> | undefined,
+  local: Record<string, ChatMsg[]> | undefined,
+  robots: Robot[],
+): Record<string, ChatMsg[]> {
+  const chats: Record<string, ChatMsg[]> = {};
+  for (const robot of robots) {
+    const remoteList = remote?.[robot.id] ?? [];
+    const localList = local?.[robot.id] ?? [];
+    const byId = new Map<string, ChatMsg>();
+    for (const msg of [...remoteList, ...localList]) {
+      if (!byId.has(msg.id)) byId.set(msg.id, msg);
+    }
+    // Keep the newest messages by time, not by which device sent them last.
+    const combined = [...byId.values()].sort((a, b) => a.ts - b.ts);
+    const list = combined.slice(-80);
+    if (list.length > 0) chats[robot.id] = list;
+  }
+  return chats;
+}
+
+/**
+ * Combine optional AI chats and restore points for the robots that stay in the workspace.
+ * Messages and restore points are kept by id, so neither device loses its own entries.
+ * Returns undefined for a map when neither side has that data.
+ */
+function mergedExtras(
+  remote: SyncWorkspace,
+  local: SyncWorkspace,
+  robots: Robot[],
+): { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]>; added: boolean } {
+  let added = false;
+  const result: { chats?: Record<string, ChatMsg[]>; versions?: Record<string, RobotVersion[]>; added: boolean } = {
+    added: false,
+  };
+
+  if (remote.chats !== undefined || local.chats !== undefined) {
+    result.chats = mergeChatMaps(remote.chats, local.chats, robots);
+    for (const robot of robots) {
+      const remoteIds = new Set((remote.chats?.[robot.id] ?? []).map((msg) => msg.id));
+      if ((local.chats?.[robot.id] ?? []).some((msg) => !remoteIds.has(msg.id))) added = true;
+    }
+  }
+
+  if (remote.versions !== undefined || local.versions !== undefined) {
+    const versions: Record<string, RobotVersion[]> = {};
+    for (const robot of robots) {
+      const remoteList = remote.versions?.[robot.id] ?? [];
+      const localList = local.versions?.[robot.id] ?? [];
+      const remoteIds = new Set(remoteList.map((version) => version.id));
+      if (localList.some((version) => !remoteIds.has(version.id))) added = true;
+      if (remoteList.length === 0 && localList.length === 0) continue;
+      const byId = new Map<string, RobotVersion>();
+      for (const version of [...remoteList, ...localList]) if (!byId.has(version.id)) byId.set(version.id, version);
+      const clean = cleanVersionMap({ [robot.id]: [...byId.values()] }, [robot]);
+      if (clean[robot.id]) versions[robot.id] = clean[robot.id];
+    }
+    result.versions = versions;
+  }
+
+  result.added = added;
+  return result;
+}
+
+/**
  * First sign-in on a device that already has robots: keep the account's robots and add
  * the local robots that are not in the account yet. The account wins for the same robot id;
  * those replaced local copies are listed in `dropped`.
@@ -330,7 +444,11 @@ export function mergeLocalIntoRemote(remote: SyncWorkspace, local: SyncWorkspace
   }
 
   const currentId = keptLocalCurrent ? local.currentId : remote.currentId;
-  return { state: { robots, currentId, paths }, changed, dropped: [...new Set(dropped)] };
+  const extras = mergedExtras(remote, local, robots);
+  const state: SyncWorkspace = { robots, currentId, paths };
+  if (extras.chats !== undefined) state.chats = extras.chats;
+  if (extras.versions !== undefined) state.versions = extras.versions;
+  return { state, changed: changed || extras.added, dropped: [...new Set(dropped)] };
 }
 
 /** True when a robot has no parts, no programs, and no hardware changes. */
@@ -456,7 +574,11 @@ function mergeReturningAccount(remote: SyncWorkspace, local: SyncWorkspace, memo
   else if (!has(remote.currentId)) currentId = kept[0].id;
   if (currentId !== remote.currentId) changed = true;
 
-  return { state: { robots: kept, currentId, paths }, changed, dropped: [...new Set(dropped)] };
+  const extras = mergedExtras(remote, local, kept);
+  const state: SyncWorkspace = { robots: kept, currentId, paths };
+  if (extras.chats !== undefined) state.chats = extras.chats;
+  if (extras.versions !== undefined) state.versions = extras.versions;
+  return { state, changed: changed || extras.added, dropped: [...new Set(dropped)] };
 }
 
 /**

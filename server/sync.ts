@@ -55,6 +55,10 @@ interface WorkspaceState {
   robots: unknown[];
   currentId: string;
   paths?: Record<string, unknown>;
+  /** Optional AI chats (opt-in sync). A device that does not send them keeps the saved copy. */
+  chats?: Record<string, unknown>;
+  /** Optional robot restore points (opt-in sync). A device that does not send them keeps the saved copy. */
+  versions?: Record<string, unknown>;
 }
 
 interface StateRecord {
@@ -213,11 +217,19 @@ function cleanState(value: unknown): WorkspaceState | null {
     if (!isPlainObject(value.paths)) return null;
     out.paths = value.paths;
   }
+  if (value.chats !== undefined) {
+    if (!isPlainObject(value.chats)) return null;
+    out.chats = value.chats;
+  }
+  if (value.versions !== undefined) {
+    if (!isPlainObject(value.versions)) return null;
+    out.versions = value.versions;
+  }
   return out;
 }
 
 export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
-  const dataDir = options.dataDir ?? process.env.VEX_SYNC_DATA_DIR ?? DEFAULT_DATA_DIR;
+  const dataDir = options.dataDir ?? ((process.env.VEX_SYNC_DATA_DIR || '').trim() || DEFAULT_DATA_DIR);
   const now = options.now ?? (() => Date.now());
   const heartbeatMs = Math.max(10, options.heartbeatMs ?? HEARTBEAT_MS);
   const staleMs = Math.max(heartbeatMs * 2, options.staleMs ?? STALE_MS);
@@ -611,6 +623,9 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
       });
       return;
     }
+    // A device can opt out of syncing chats and restore points. Keep the saved copy when it omits them.
+    if (state.chats === undefined && current.state?.chats !== undefined) state.chats = current.state.chats;
+    if (state.versions === undefined && current.state?.versions !== undefined) state.versions = current.state.versions;
     const revision = account.revision + 1;
     const updatedAt = now();
     const record: StateRecord = { revision, state, updatedAt };

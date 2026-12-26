@@ -77,7 +77,7 @@ test('parseProgramPlan handles CRLF, missing units, and spin_for limits', () => 
   if (longDrive[0].kind === 'drive') assert.equal(longDrive[0].inches, 240);
 });
 
-test('parseProgramPlan ignores joystick loops, sensor loops, and drivetrain spin_for', () => {
+test('parseProgramPlan shows a joystick loop as a driver step and a sensor loop as one rough step', () => {
   const code = [
     'while True:',
     '    left_motor.set_velocity(controller.axis3.position(), PERCENT)',
@@ -88,8 +88,141 @@ test('parseProgramPlan ignores joystick loops, sensor loops, and drivetrain spin
     'drivetrain.spin_for(FORWARD, 90, DEGREES)',
     'left_motor.spin(FORWARD, 50, PERCENT)',
   ].join('\n');
-  assert.deepEqual(parseProgramPlan(code), []);
+  assert.deepEqual(parseProgramPlan(code), [
+    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 1 },
+    {
+      kind: 'until',
+      direction: 'forward',
+      inches: 18,
+      label: 'Drive forward until an object is closer than 200 mm, then stop (rough)',
+      line: 5,
+    },
+  ]);
   assert.deepEqual(parseProgramPlan(''), []);
+});
+
+test('parseProgramPlan reads sensor loops for bumper, optical, single motor, and waiting', () => {
+  const bumper = [
+    'while not bumper.pressing():',
+    '    drivetrain.drive(FORWARD, 40, PERCENT)',
+    '    wait(20, MSEC)',
+    'drivetrain.stop()',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(bumper), [
+    {
+      kind: 'until',
+      direction: 'forward',
+      inches: 18,
+      label: 'Drive forward until the Bumper Switch is pressed, then stop (rough)',
+      line: 1,
+    },
+  ]);
+
+  const optical = [
+    'while optical_sensor.color() != Color.RED:',
+    '    drivetrain.drive(REVERSE, 35, PERCENT)',
+    '    wait(20, MSEC)',
+    'drivetrain.stop()',
+  ].join('\n');
+  const opticalPlan = parseProgramPlan(optical);
+  assert.equal(opticalPlan.length, 1);
+  assert.equal(opticalPlan[0].kind, 'until');
+  if (opticalPlan[0].kind === 'until') {
+    assert.equal(opticalPlan[0].direction, 'backward');
+    assert.equal(opticalPlan[0].inches, 12);
+    assert.equal(opticalPlan[0].label, 'Drive backward until the Optical Sensor sees red, then stop (rough)');
+  }
+
+  const single = [
+    'while distance_sensor.object_distance(MM) > 150:',
+    '    motor_1.spin(FORWARD, 40, PERCENT)',
+    '    wait(20, MSEC)',
+    'motor_1.stop()',
+  ].join('\n');
+  const singlePlan = parseProgramPlan(single);
+  assert.equal(singlePlan.length, 1);
+  assert.equal(singlePlan[0].kind, 'until');
+  if (singlePlan[0].kind === 'until') {
+    assert.equal(singlePlan[0].direction, 'forward');
+    assert.equal(singlePlan[0].label, 'Drive forward until an object is closer than 150 mm, then stop (rough)');
+  }
+
+  const armLoop = [
+    'while not bumper.pressing():',
+    '    arm_motor.spin(FORWARD, 30, PERCENT)',
+    '    wait(20, MSEC)',
+    'arm_motor.stop()',
+  ].join('\n');
+  const armPlan = parseProgramPlan(armLoop);
+  assert.equal(armPlan.length, 1);
+  if (armPlan[0].kind === 'until') {
+    assert.equal(armPlan[0].direction, null);
+    assert.equal(armPlan[0].inches, 0);
+    assert.match(armPlan[0].label, /^arm motor runs until the Bumper Switch is pressed/);
+  }
+
+  const waitLoop = [
+    'left_motor.spin(FORWARD, 50, PERCENT)',
+    'while not bumper.pressing():',
+    '    wait(20, MSEC)',
+    'left_motor.stop()',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(waitLoop), [
+    { kind: 'until', direction: null, inches: 0, label: 'Wait until the Bumper Switch is pressed', line: 2 },
+  ]);
+});
+
+test('parseProgramPlan skips gyro calibration, keeps fixed steps inside other loops, and reads match driver loops', () => {
+  const code = [
+    'gyro.calibrate()',
+    'while gyro.is_calibrating():',
+    '    wait(10, MSEC)',
+    'while True:',
+    '    drivetrain.drive_for(FORWARD, 12, INCHES)',
+    '    wait(0.5, SECONDS)',
+    'def driver_control():',
+    '    while True:',
+    '        left_motor.set_velocity(controller.axis3.position(), PERCENT)',
+    '        wait(20, MSEC)',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(code), [
+    { kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.', line: 5 },
+    { kind: 'wait', seconds: 0.5, label: 'Wait 0.5 s', line: 6 },
+    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 8 },
+  ]);
+
+  const nested = [
+    'def autonomous():',
+    '    while True:',
+    '        if controller.buttonA.pressing():',
+    '            arm_motor.spin(FORWARD, 30, PERCENT)',
+    '        wait(20, MSEC)',
+  ].join('\n');
+  assert.deepEqual(parseProgramPlan(nested), [
+    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 2 },
+  ]);
+});
+
+test('buildTimeline moves the marker a rough amount for a sensor drive and stops at a driver step', () => {
+  const plan: PlanStep[] = [
+    { kind: 'until', direction: 'forward', inches: 18, label: 'Drive until the bumper is pressed (rough)' },
+    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)' },
+  ];
+  const frames = buildTimeline(plan);
+  assert.equal(frames.length, 3);
+  assert.equal(frames[1].y, 7);
+  assert.equal(frames[1].x, 8);
+  assert.ok(frames[1].duration > 0 && Number.isFinite(frames[1].duration));
+  assert.equal(frames[2].x, frames[1].x);
+  assert.equal(frames[2].y, frames[1].y);
+  assert.equal(frames[2].label, 'Driver control loop (joystick moves are not simulated)');
+  assert.ok(frames[2].duration > 0);
+
+  const wait: PlanStep[] = [{ kind: 'until', direction: null, inches: 0, label: 'Wait until the bumper is pressed' }];
+  const waitFrames = buildTimeline(wait);
+  assert.equal(waitFrames.length, 2);
+  assert.equal(waitFrames[1].x, SIM_START_X);
+  assert.equal(waitFrames[1].y, SIM_START_Y);
 });
 
 test('parseProgramPlan stops after 40 steps', () => {

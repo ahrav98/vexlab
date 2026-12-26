@@ -9,7 +9,7 @@ interface Props {
   onClose: () => void;
 }
 
-const EMPTY_MESSAGE = 'No fixed drive, turn, or motor steps to dry run. Sensor loops and joystick code are not simulated.';
+const EMPTY_MESSAGE = 'No drive, turn, motor, sensor, or driver steps to dry run. Sensor loops show a rough marker move; joystick moves are not simulated.';
 
 /**
  * Step-linked dry run for a saved program. It plays the same rough timeline as the Builder

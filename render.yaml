@@ -19,3 +19,6 @@ services:
         sync: false
       - key: EXA_API_KEY
         sync: false
+      # Live sync data (.data/sync) uses a temporary disk on the free plan and is lost on restart.
+      # To keep accounts and workspaces, add a persistent disk mounted at /var/data,
+      # then add VEX_SYNC_DATA_DIR with the value /var/data/sync in the Render dashboard.

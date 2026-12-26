@@ -104,6 +104,18 @@ export function SyncDialog({ sync, onClose }: Props) {
             <p>
               Your robots, parts, programs, and routes save to this account. Changes show on your other open devices.
             </p>
+            <label className="sync-check">
+              <input
+                type="checkbox"
+                checked={sync.extrasEnabled}
+                onChange={(e) => sync.setSyncExtras(e.currentTarget.checked)}
+              />
+              <span>Sync AI chats and restore points</span>
+            </label>
+            <p className="sync-tip">
+              Off by default. When on, this device also keeps its AI chats and robot restore points in the account. If
+              they are too large to upload, robots and routes still sync.
+            </p>
             <div className="sync-link-row">
               <input
                 className="text-input sync-url"
