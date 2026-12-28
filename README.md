@@ -2,6 +2,8 @@
 
 VEX Lab is a browser app for VEX V5 and VEX IQ robots. Build a robot from real VEX parts, check it, plan a driving route, scan a photo of your robot, ask an AI coach for help, write and dry-run programs, and keep your robots in one place.
 
+The live site is at https://vex-lab.onrender.com. Render builds and publishes it again by itself on each push to `main`.
+
 ## Views
 
 - **Builder**: place parts on a grid, check ports and wiring, and try a dry run. A program dry run steps through the code; a driver dry run lets you drive with the on-screen controls and simulated sensors. With a part selected, arrow keys move it, R turns it, and Delete removes it. Screen readers hear each change.
