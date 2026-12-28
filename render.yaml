@@ -1,8 +1,11 @@
 services:
   - type: web
-    name: vex-lab
+    name: vexlab
     runtime: node
     plan: free
+    # Deploy again by itself on each push to the linked branch (usually main).
+    # Change to checksPass to deploy only after the GitHub Actions checks pass.
+    autoDeployTrigger: commit
     buildCommand: npm ci && npm run build
     startCommand: npm start
     healthCheckPath: /api/ai/status
