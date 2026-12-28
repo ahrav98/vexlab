@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChatMsg } from './clipboard';
 import { loadPathBooksForBackup, replaceAllPathBooks, subscribePathChanges } from './pathStore';
+import { createRobot } from './storage';
 import type { AppState } from './storage';
 import {
   loadVersionMap,
@@ -10,6 +11,7 @@ import {
 } from './versionStore';
 import type { RobotVersion } from './versionStore';
 import {
+  SYNC_MAX_STATE_BYTES,
   buildSyncWorkspace,
   deviceMemoryFor,
   isPristineWorkspace,
@@ -20,15 +22,38 @@ import {
   pushedWorkReplaced,
   readDeviceMemory,
   sanitizeSyncedWorkspace,
+  syncChangePassword,
+  syncCreateInvite,
+  syncDeleteAccount,
   syncGetState,
+  syncGetTeam,
+  syncJoinTeam,
+  syncLeaveTeam,
   syncLogin,
   syncLogout,
+  syncLogoutOthers,
   syncMe,
   syncPutState,
   syncRegister,
+  syncRemoveMember,
+  syncRevokeInvite,
+  syncSetMemberRole,
+  syncWorkspaceBytes,
+  trimChatMap,
+  workspaceAccessFor,
   writeDeviceMemory,
 } from './sync';
-import type { PushedWorkMark, SyncStatus, SyncUser, SyncWorkspace } from './sync';
+import type {
+  InviteResult,
+  PushedWorkMark,
+  SyncStatus,
+  SyncUser,
+  SyncWorkspace,
+  SyncWorkspaceAccess,
+  TeamInfo,
+  TeamRole,
+  TeamInvite,
+} from './sync';
 
 interface Options {
   state: AppState;
@@ -61,7 +86,43 @@ export interface WorkspaceSync {
   extrasBlocked: boolean;
   /** Turn the extra sync option on or off on this device. */
   setSyncExtras: (enabled: boolean) => void;
+  /** Workspace this account is using: its own, or a team workspace it joined. */
+  workspace: SyncWorkspaceAccess | null;
+  /** False when the account is a viewer in a team workspace. Changes then stay on this device. */
+  canEdit: boolean;
+  /** When this device last saved to or loaded from the account (ms since epoch), or null. */
+  lastSyncedAt: number | null;
+  /** Size of the last workspace snapshot built for sync, in bytes. */
+  uploadBytes: number;
+  /** Largest workspace upload the server accepts, in bytes. */
+  maxBytes: number;
+  /** Try again to sync chats and restore points after a too-large block. */
+  retryExtras: () => void;
+  /** Drop the oldest chats and keep the newest messages for each robot. Returns how many messages were removed. */
+  trimOldChats: (keepPerRobot?: number) => number;
+  /** Returns null on success, or a message to show in the form. */
+  changePassword: (currentPassword: string, newPassword: string) => Promise<string | null>;
+  /** Sign out every other device on this account. Returns null on success, or an error message. */
+  signOutOtherDevices: () => Promise<string | null>;
+  /** Delete the account on the server and sign out here. Returns null on success, or an error message. */
+  deleteAccount: (password: string) => Promise<string | null>;
+  /** Team workspace details for the Sync window. */
+  team: TeamInfo | null;
+  teamLoading: boolean;
+  /** Load the team workspace details again. Returns null on success, or an error message. */
+  refreshTeam: () => Promise<string | null>;
+  createInvite: (role: TeamRole) => Promise<InviteResult>;
+  revokeInvite: (code: string) => Promise<string | null>;
+  setMemberRole: (name: string, role: TeamRole) => Promise<string | null>;
+  removeMember: (name: string) => Promise<string | null>;
+  /** Join a team workspace with an invite code. Returns null on success, or an error message. */
+  joinTeam: (code: string) => Promise<string | null>;
+  /** Leave the team workspace and go back to your own workspace. */
+  leaveTeam: () => Promise<string | null>;
 }
+
+/** Device-record name prefix for a team workspace. Keeps team memory apart from the account's own record. */
+const TEAM_MEMORY_PREFIX = 'team:';
 
 const PUSH_DELAY_MS = 600;
 const RETRY_DELAY_MS = 3000;
@@ -125,6 +186,14 @@ export function useWorkspaceSync({
   const [pathsVersion, setPathsVersion] = useState(0);
   const [extrasEnabled, setExtrasEnabled] = useState(() => readExtrasEnabled());
   const [extrasBlocked, setExtrasBlocked] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [uploadBytes, setUploadBytes] = useState(0);
+  const [team, setTeam] = useState<TeamInfo | null>(null);
+  const [teamLoading, setTeamLoading] = useState(false);
+  /** True when the signed-in account may change the workspace (false for team viewers). */
+  const canEditRef = useRef(true);
+  /** Identity of the workspace last loaded: "ownername|role". Empty until the first load. */
+  const workspaceKeyRef = useRef('');
   const extrasEnabledRef = useRef(extrasEnabled);
   extrasEnabledRef.current = extrasEnabled;
   const chatsRef = useRef(chats);
@@ -151,7 +220,27 @@ export function useWorkspaceSync({
   const toastRef = useRef(showToast);
   toastRef.current = showToast;
   const userRef = useRef<SyncUser | null>(user);
-  userRef.current = user;
+
+  /** Set the signed-in user and update whether this account may change the workspace. */
+  function applySessionUser(next: SyncUser | null): void {
+    userRef.current = next;
+    canEditRef.current = workspaceAccessFor(next)?.role !== 'viewer';
+    setUser(next);
+  }
+
+  /** Key that names the workspace and role of a user. */
+  function accessKey(access: SyncWorkspaceAccess | null): string {
+    return access ? `${access.ownerName.toLowerCase()}|${access.role}` : '';
+  }
+
+  /** Name used in this browser's sync record. Team workspaces keep their own record. */
+  function memoryNameFor(): string {
+    const access = workspaceAccessFor(userRef.current);
+    if (!access) return '';
+    const name = userRef.current?.name ?? '';
+    if (access.role === 'owner') return name;
+    return `${TEAM_MEMORY_PREFIX}${access.ownerName.toLowerCase()}`;
+  }
 
   const signedInRef = useRef(false);
   const hydratedRef = useRef(false);
@@ -226,14 +315,26 @@ export function useWorkspaceSync({
     lastRemoteExtrasRef.current = {};
   }
 
+  /** Remember the size of the workspace snapshot built for sync, for the Sync window. */
+  function rememberBytes(workspace: SyncWorkspace): void {
+    const bytes = syncWorkspaceBytes(workspace);
+    setUploadBytes((prev) => (prev === bytes ? prev : bytes));
+  }
+
   /** Build the snapshot to upload. Chats and restore points go in only when the option is on. */
   function workspaceFor(current: AppState): SyncWorkspace {
     const paths = loadPathBooksForBackup(current.robots);
-    if (!extrasEnabledRef.current || extrasBlockedRef.current) return buildSyncWorkspace(current, paths);
-    return buildSyncWorkspace(current, paths, {
+    if (!extrasEnabledRef.current || extrasBlockedRef.current) {
+      const plain = buildSyncWorkspace(current, paths);
+      rememberBytes(plain);
+      return plain;
+    }
+    const withExtras = buildSyncWorkspace(current, paths, {
       chats: chatsRef.current,
       versions: loadVersionMap(current.robots.map((robot) => robot.id)),
     });
+    rememberBytes(withExtras);
+    return withExtras;
   }
 
   function markSignedOut(message?: string) {
@@ -242,14 +343,18 @@ export function useWorkspaceSync({
     hydratedRef.current = false;
     dirtyRef.current = false;
     pushAgainRef.current = false;
-    userRef.current = null;
     recentPushedRef.current.clear();
     clearRemoteExtras();
     clearTimer(pushTimerRef);
     clearTimer(retryTimerRef);
     clearTimer(reconnectTimerRef);
     closeSource();
-    setUser(null);
+    applySessionUser(null);
+    workspaceKeyRef.current = '';
+    setLastSyncedAt(null);
+    setUploadBytes(0);
+    setTeam(null);
+    setTeamLoading(false);
     setDevices(0);
     setStatus('signed-out');
     if (message) toastRef.current(message);
@@ -281,7 +386,7 @@ export function useWorkspaceSync({
     }
   }
 
-  function applyRemote(workspace: SyncWorkspace, revision: number, record = true) {
+  function applyRemote(workspace: SyncWorkspace, revision: number, record = true, syncedAt: number | null = null) {
     const next: AppState = { robots: workspace.robots, currentId: workspace.currentId };
     lastRemoteStateRef.current = next;
     // A push can start before React renders the new state, so point the snapshot at it now.
@@ -295,8 +400,9 @@ export function useWorkspaceSync({
     }
     replaceAllPathBooks(workspace.paths);
     applyRemoteExtras(workspace);
-    const who = userRef.current;
-    if (record && isOwnerRef.current && who) writeDeviceMemory(deviceMemoryFor(who.name, workspace));
+    const memoryName = memoryNameFor();
+    if (record && isOwnerRef.current && memoryName) writeDeviceMemory(deviceMemoryFor(memoryName, workspace));
+    if (typeof syncedAt === 'number' && Number.isFinite(syncedAt)) setLastSyncedAt(syncedAt);
   }
 
   /** Names of robots whose last uploaded parts or programs are missing in a newer account copy. */
@@ -315,7 +421,7 @@ export function useWorkspaceSync({
   }
 
   function schedulePush(delay = PUSH_DELAY_MS) {
-    if (!signedInRef.current || !isOwnerRef.current || !hydratedRef.current) return;
+    if (!signedInRef.current || !isOwnerRef.current || !hydratedRef.current || !canEditRef.current) return;
     dirtyRef.current = true;
     changeSeqRef.current += 1;
     clearTimer(pushTimerRef);
@@ -329,12 +435,12 @@ export function useWorkspaceSync({
    * Take a newer account copy. When local edits are still waiting to upload, combine both
    * copies with the last synced record. If that keeps local work, upload the combined copy.
    */
-  function applyRemoteOrCombine(remote: SyncWorkspace, local: SyncWorkspace, revision: number) {
+  function applyRemoteOrCombine(remote: SyncWorkspace, local: SyncWorkspace, revision: number, updatedAt: number | null = null) {
     const merged = mergeLiveChanges(remote, local, readDeviceMemory());
     pushAgainRef.current = false;
     if (merged.changed) {
       // Keep the combined copy locally, then upload it. The sync record is written after the upload works.
-      applyRemote(merged.state, revision, false);
+      applyRemote(merged.state, revision, false, updatedAt);
       if (merged.dropped.length) {
         toastRef.current(
           `Another device saved newer changes to ${robotList(merged.dropped)}. Your other local edits were kept and will upload now.`,
@@ -346,7 +452,7 @@ export function useWorkspaceSync({
     clearTimer(pushTimerRef);
     clearTimer(retryTimerRef);
     dirtyRef.current = false;
-    applyRemote(remote, revision);
+    applyRemote(remote, revision, true, updatedAt);
     const replaced = isOwnerRef.current ? takeReplacedByRemote(remote) : [];
     const lost = [...merged.dropped];
     for (const name of replaced) if (!lost.includes(name)) lost.push(name);
@@ -356,7 +462,7 @@ export function useWorkspaceSync({
   }
 
   async function pushNow(): Promise<void> {
-    if (!signedInRef.current || !isOwnerRef.current || !hydratedRef.current) return;
+    if (!signedInRef.current || !isOwnerRef.current || !hydratedRef.current || !canEditRef.current) return;
     // A remote merge can settle local edits before a retry fires. Nothing is left to upload then.
     if (!dirtyRef.current) return;
     if (pushingRef.current) {
@@ -389,9 +495,10 @@ export function useWorkspaceSync({
 
     if (result.ok) {
       revisionRef.current = result.revision;
+      setLastSyncedAt(typeof result.updatedAt === 'number' && Number.isFinite(result.updatedAt) ? result.updatedAt : Date.now());
       // This copy is now the account's copy. Later edits on this device stand out against it.
-      const who = userRef.current;
-      if (who) writeDeviceMemory(deviceMemoryFor(who.name, workspace));
+      const memoryName = memoryNameFor();
+      if (memoryName) writeDeviceMemory(deviceMemoryFor(memoryName, workspace));
       if (workspace.chats !== undefined) lastRemoteChatsJsonRef.current = JSON.stringify(workspace.chats);
       if (workspace.chats !== undefined || workspace.versions !== undefined) {
         lastRemoteExtrasRef.current = {
@@ -429,7 +536,7 @@ export function useWorkspaceSync({
       const remote = sanitizeSyncedWorkspace(result.state);
       if (remote) {
         const latest = stateRef.current;
-        applyRemoteOrCombine(remote, workspaceFor(latest), result.revision);
+        applyRemoteOrCombine(remote, workspaceFor(latest), result.revision, result.updatedAt);
       } else {
         pushAgainRef.current = false;
         dirtyRef.current = false;
@@ -440,6 +547,14 @@ export function useWorkspaceSync({
 
     if (result.status === 401) {
       markSignedOut('You were signed out. Sign in again to sync.');
+      return;
+    }
+
+    if (result.status === 403) {
+      // The server says this account may not change the workspace, for example a team viewer.
+      dirtyRef.current = false;
+      pushAgainRef.current = false;
+      toastRef.current(result.error || 'You do not have access to change this workspace.');
       return;
     }
 
@@ -488,6 +603,20 @@ export function useWorkspaceSync({
         }
         if (!me.user) {
           markSignedOut('You were signed out. Sign in again to sync.');
+          return;
+        }
+        const beforeKey = workspaceKeyRef.current;
+        applySessionUser(me.user);
+        const afterKey = accessKey(workspaceAccessFor(me.user));
+        if (beforeKey !== '' && beforeKey !== afterKey) {
+          // The team role or workspace changed on the server. Load the right copy and open a fresh stream.
+          clearTimer(pushTimerRef);
+          clearTimer(retryTimerRef);
+          dirtyRef.current = false;
+          pushAgainRef.current = false;
+          void hydrate(true).then((notice) => {
+            if (notice && gen === generationRef.current) toastRef.current(notice);
+          });
           return;
         }
         // The server answers again. Start a fresh stream, because the old one may be half-open.
@@ -544,16 +673,18 @@ export function useWorkspaceSync({
       if (pushingRef.current && revision === revisionRef.current + 1) return;
       const workspace = sanitizeSyncedWorkspace(data.state);
       if (!workspace) return;
-      if (isOwnerRef.current && dirtyRef.current) {
+      const updatedAt =
+        typeof data?.updatedAt === 'number' && Number.isFinite(data.updatedAt) ? data.updatedAt : null;
+      if (isOwnerRef.current && dirtyRef.current && canEditRef.current) {
         // Local edits are waiting to upload. Combine them with the newer account copy.
         const current = stateRef.current;
-        applyRemoteOrCombine(workspace, workspaceFor(current), revision);
+        applyRemoteOrCombine(workspace, workspaceFor(current), revision, updatedAt);
         return;
       }
       // A normal live update can still replace a part or program this device just uploaded
       // (two devices saved the same robot at almost the same time). Tell the user.
       const replaced = isOwnerRef.current ? takeReplacedByRemote(workspace) : [];
-      applyRemote(workspace, revision);
+      applyRemote(workspace, revision, true, updatedAt);
       if (replaced.length) {
         toastRef.current(
           `Another device saved a newer copy of ${robotList(replaced)}. Your last change there was replaced.`,
@@ -598,8 +729,25 @@ export function useWorkspaceSync({
     };
   }
 
+  /** Put a workspace copy from the server on this device. Used for team workspaces and fresh loads. */
+  function applyServerCopy(
+    remote: SyncWorkspace | null,
+    revision: number,
+    updatedAt: number | null,
+    record: boolean,
+  ): void {
+    let target: SyncWorkspace;
+    if (remote) target = remote;
+    else {
+      const starter = createRobot('My First Robot');
+      target = { robots: [starter], currentId: starter.id, paths: {} };
+    }
+    applyRemote(target, revision, record, updatedAt);
+    rememberBytes(target);
+  }
+
   /** Load the account copy and open the live stream. Returns an extra message for the user, if any. */
-  async function hydrate(): Promise<string | null> {
+  async function hydrate(forceApply = false): Promise<string | null> {
     const gen = generationRef.current;
     hydratedRef.current = false;
     setStatus('connecting');
@@ -614,7 +762,7 @@ export function useWorkspaceSync({
       // Try again when the network or server comes back.
       retryTimerRef.current = window.setTimeout(() => {
         retryTimerRef.current = null;
-        if (gen === generationRef.current && signedInRef.current) void hydrate();
+        if (gen === generationRef.current && signedInRef.current) void hydrate(forceApply);
       }, RETRY_DELAY_MS);
       return null;
     }
@@ -623,27 +771,54 @@ export function useWorkspaceSync({
     const current = stateRef.current;
     const localPaths = loadPathBooksForBackup(current.robots);
     const local = workspaceFor(current);
+    const access = workspaceAccessFor(userRef.current);
+    const key = accessKey(access);
+    const member = Boolean(access && access.role !== 'owner');
+    const identityChanged = workspaceKeyRef.current !== '' && workspaceKeyRef.current !== key;
+    const updatedAt =
+      typeof res.data.updatedAt === 'number' && Number.isFinite(res.data.updatedAt) ? res.data.updatedAt : null;
+
+    revisionRef.current = res.data.revision;
+    hydratedRef.current = true;
+    workspaceKeyRef.current = key;
+
+    if (member || forceApply || identityChanged) {
+      // Team members show the workspace owner's copy. They do not merge their own robots into it.
+      // A workspace change (join, leave, or a role change) also loads the server copy as it is.
+      applyServerCopy(remote, res.data.revision, updatedAt, true);
+      openEvents(gen);
+      if (member && access?.role === 'viewer') {
+        return `You are viewing ${access.ownerName}'s workspace as a viewer. Changes do not save.`;
+      }
+      return null;
+    }
+
+    // This device last synced a team workspace. Show the account's own copy instead of merging.
+    const memory = readDeviceMemory();
+    if (memory && memory.user.startsWith(TEAM_MEMORY_PREFIX)) {
+      applyServerCopy(remote, res.data.revision, updatedAt, true);
+      openEvents(gen);
+      return null;
+    }
+
     const plan = planSignIn({
       userName: userRef.current?.name ?? '',
       local,
       remote,
       // Local chats and restore points are real work too, even when the robot is still the starter.
       pristine: isPristineWorkspace(current, localPaths) && !workspaceHasExtras(local),
-      memory: readDeviceMemory(),
+      memory,
     });
-
-    revisionRef.current = res.data.revision;
-    hydratedRef.current = true;
 
     if (plan.action === 'upload-local') {
       // A new account takes this device's workspace.
       if (isOwnerRef.current) schedulePush(0);
     } else if (plan.action === 'apply-remote') {
       // A new device, or another account, takes the account's workspace.
-      applyRemote(plan.state, res.data.revision);
+      applyRemote(plan.state, res.data.revision, true, updatedAt);
     } else {
       // Keep the merged copy here, then upload it. The sync record is written after the upload works.
-      applyRemote(plan.state, res.data.revision, false);
+      applyRemote(plan.state, res.data.revision, false, updatedAt);
       schedulePush(0);
     }
     openEvents(gen);
@@ -665,8 +840,12 @@ export function useWorkspaceSync({
     revisionRef.current = 0;
     recentPushedRef.current.clear();
     clearRemoteExtras();
-    userRef.current = result.user;
-    setUser(result.user);
+    applySessionUser(result.user);
+    workspaceKeyRef.current = '';
+    setLastSyncedAt(null);
+    setUploadBytes(0);
+    setTeam(null);
+    setTeamLoading(false);
     setDevices(0);
     setStatus('connecting');
     const notice = await hydrate();
@@ -715,8 +894,7 @@ export function useWorkspaceSync({
 
   async function signOut(): Promise<boolean> {
     if (!signedInRef.current) {
-      userRef.current = null;
-      setUser(null);
+      applySessionUser(null);
       setStatus('signed-out');
       return true;
     }
@@ -736,8 +914,7 @@ export function useWorkspaceSync({
       if (gen !== generationRef.current) return;
       if (me.ok && me.user) {
         signedInRef.current = true;
-        userRef.current = me.user;
-        setUser(me.user);
+        applySessionUser(me.user);
         void hydrate().then((notice) => {
           if (gen === generationRef.current && notice) toastRef.current(notice);
         });
@@ -838,5 +1015,196 @@ export function useWorkspaceSync({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return { status, user, devices, pathsVersion, extrasEnabled, extrasBlocked, setSyncExtras, signIn, register, signOut };
+  /** Try to sync chats and restore points again after a too-large block. */
+  function retryExtras(): void {
+    if (!signedInRef.current || !hydratedRef.current || !isOwnerRef.current || !canEditRef.current) return;
+    extrasEnabledRef.current = true;
+    setExtrasEnabled(true);
+    writeExtrasEnabled(true);
+    markExtrasBlocked(false);
+    schedulePush(0);
+    toastRef.current('Trying to sync chats and restore points again.');
+  }
+
+  /** Drop the oldest chat messages so chats and restore points fit under the size limit. */
+  function trimOldChats(keepPerRobot = 10): number {
+    const result = trimChatMap(chatsRef.current, keepPerRobot);
+    if (result.removed === 0) return 0;
+    chatsRef.current = result.chats;
+    lastRemoteChatsJsonRef.current = null;
+    applyChatsRef.current(result.chats);
+    if (
+      signedInRef.current &&
+      hydratedRef.current &&
+      isOwnerRef.current &&
+      extrasEnabledRef.current &&
+      canEditRef.current
+    ) {
+      markExtrasBlocked(false);
+      schedulePush(0);
+    }
+    return result.removed;
+  }
+
+  async function changePassword(currentPassword: string, newPassword: string): Promise<string | null> {
+    if (!signedInRef.current) return 'Sign in first.';
+    if (!currentPassword) return 'Type your current password.';
+    if (newPassword.length < 8 || newPassword.length > 128) return 'Use a new password with 8 to 128 characters.';
+    const res = await syncChangePassword(currentPassword, newPassword);
+    if (!res.ok) return res.error;
+    toastRef.current(
+      res.signedOutOthers > 0 ? 'Password changed. Other devices were signed out.' : 'Password changed.',
+    );
+    return null;
+  }
+
+  async function signOutOtherDevices(): Promise<string | null> {
+    if (!signedInRef.current) return 'Sign in first.';
+    const res = await syncLogoutOthers();
+    if (!res.ok) return res.error;
+    toastRef.current(
+      res.signedOut > 0
+        ? `Signed out ${res.signedOut} other ${res.signedOut === 1 ? 'device' : 'devices'}.`
+        : 'No other devices were signed in.',
+    );
+    return null;
+  }
+
+  async function deleteAccount(password: string): Promise<string | null> {
+    if (!signedInRef.current) return 'Sign in first.';
+    if (!password) return 'Type your password.';
+    const res = await syncDeleteAccount(password);
+    if (!res.ok) return res.error ?? 'The account could not be deleted.';
+    markSignedOut('Your account was deleted. Your robots stay on this device.');
+    return null;
+  }
+
+  async function refreshTeam(): Promise<string | null> {
+    if (!signedInRef.current) {
+      setTeam(null);
+      return null;
+    }
+    setTeamLoading(true);
+    try {
+      const res = await syncGetTeam();
+      if (!signedInRef.current) return null;
+      if (!res.ok) return res.error;
+      setTeam(res.team);
+      return null;
+    } finally {
+      if (signedInRef.current) setTeamLoading(false);
+    }
+  }
+
+  async function createInvite(role: TeamRole): Promise<InviteResult> {
+    const res = await syncCreateInvite(role);
+    if (res.ok) {
+      const loaded = await syncGetTeam();
+      if (loaded.ok && signedInRef.current) setTeam(loaded.team);
+    }
+    return res;
+  }
+
+  async function revokeInvite(code: string): Promise<string | null> {
+    const res = await syncRevokeInvite(code);
+    if (!res.ok) return res.error ?? 'The invite code could not be revoked.';
+    await refreshTeam();
+    return null;
+  }
+
+  async function setMemberRole(name: string, role: TeamRole): Promise<string | null> {
+    const res = await syncSetMemberRole(name, role);
+    if (!res.ok) return res.error ?? 'The role could not be changed.';
+    await refreshTeam();
+    return null;
+  }
+
+  async function removeMember(name: string): Promise<string | null> {
+    const res = await syncRemoveMember(name);
+    if (!res.ok) return res.error ?? 'The member could not be removed.';
+    await refreshTeam();
+    return null;
+  }
+
+  /** Load the right workspace copy after join, leave, or a role change. */
+  async function reloadWorkspace(): Promise<string | null> {
+    const gen = generationRef.current;
+    clearTimer(pushTimerRef);
+    clearTimer(retryTimerRef);
+    clearTimer(reconnectTimerRef);
+    closeSource();
+    dirtyRef.current = false;
+    pushAgainRef.current = false;
+    hydratedRef.current = false;
+    setTeam(null);
+    setTeamLoading(false);
+    const notice = await hydrate(true);
+    if (gen !== generationRef.current) return null;
+    return notice;
+  }
+
+  async function joinTeam(code: string): Promise<string | null> {
+    if (!signedInRef.current || !userRef.current) return 'Sign in first.';
+    const clean = typeof code === 'string' ? code.trim() : '';
+    if (!clean) return 'Type an invite code first.';
+    const res = await syncJoinTeam(clean);
+    if (!res.ok) return res.error;
+    if (!userRef.current) return null;
+    applySessionUser({ ...userRef.current, workspace: res.workspace });
+    const notice = await reloadWorkspace();
+    if (!signedInRef.current) return null;
+    toastRef.current(
+      notice ??
+        (res.workspace.role === 'viewer'
+          ? `Joined ${res.workspace.ownerName}'s workspace as a viewer. Changes do not save.`
+          : `Joined ${res.workspace.ownerName}'s workspace as an editor.`),
+    );
+    return null;
+  }
+
+  async function leaveTeam(): Promise<string | null> {
+    if (!signedInRef.current || !userRef.current) return 'Sign in first.';
+    const res = await syncLeaveTeam();
+    if (!res.ok) return res.error ?? 'The workspace could not be left.';
+    if (!userRef.current) return null;
+    applySessionUser({ ...userRef.current, workspace: { ownerName: userRef.current.name, role: 'owner' } });
+    const notice = await reloadWorkspace();
+    if (!signedInRef.current) return null;
+    toastRef.current(notice ?? 'Left the team workspace. Your own workspace is back.');
+    return null;
+  }
+
+  const workspace = workspaceAccessFor(user);
+
+  return {
+    status,
+    user,
+    devices,
+    pathsVersion,
+    extrasEnabled,
+    extrasBlocked,
+    setSyncExtras,
+    signIn,
+    register,
+    signOut,
+    workspace,
+    canEdit: workspace ? workspace.role !== 'viewer' : true,
+    lastSyncedAt,
+    uploadBytes,
+    maxBytes: SYNC_MAX_STATE_BYTES,
+    retryExtras,
+    trimOldChats,
+    changePassword,
+    signOutOtherDevices,
+    deleteAccount,
+    team,
+    teamLoading,
+    refreshTeam,
+    createInvite,
+    revokeInvite,
+    setMemberRole,
+    removeMember,
+    joinTeam,
+    leaveTeam,
+  };
 }

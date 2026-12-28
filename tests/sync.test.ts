@@ -6,7 +6,10 @@ import type { AddressInfo } from 'node:net';
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { createSyncHandler } from '../server/sync.ts';
+
+const OWNER_ALICE = { name: 'Alice', workspace: { ownerName: 'Alice', role: 'owner' } };
 
 interface SyncServer {
   baseUrl: string;
@@ -240,7 +243,7 @@ test('register creates an account, sets a safe cookie, and rejects bad or duplic
 
   const ok = await call(sync.baseUrl, '/register', { body: { name: '  Alice  ', password: 'secretpass123' } });
   assert.equal(ok.status, 200);
-  assert.deepEqual(ok.json, { ok: true, user: { name: 'Alice' } });
+  assert.deepEqual(ok.json, { ok: true, user: OWNER_ALICE });
   assert.match(ok.cookie, /^vex_sync=[A-Za-z0-9_-]{40,}$/);
   const cookieHeader = ok.res.headers.get('set-cookie') || '';
   assert.match(cookieHeader, /HttpOnly/);
@@ -254,7 +257,7 @@ test('register creates an account, sets a safe cookie, and rejects bad or duplic
 
   const me = await call(sync.baseUrl, '/me', { cookie: ok.cookie });
   assert.equal(me.status, 200);
-  assert.deepEqual(me.json, { user: { name: 'Alice' } });
+  assert.deepEqual(me.json, { user: OWNER_ALICE });
   const anon = await call(sync.baseUrl, '/me');
   assert.deepEqual(anon.json, { user: null });
 
@@ -288,10 +291,10 @@ test('login checks the password, logout ends the session, and cross-site posts a
 
   const login = await call(sync.baseUrl, '/login', { body: { name: 'alice', password: 'secretpass123' } });
   assert.equal(login.status, 200);
-  assert.deepEqual(login.json, { ok: true, user: { name: 'Alice' } });
+  assert.deepEqual(login.json, { ok: true, user: OWNER_ALICE });
   assert.match(login.cookie, /^vex_sync=/);
   const me = await call(sync.baseUrl, '/me', { cookie: login.cookie });
-  assert.deepEqual(me.json, { user: { name: 'Alice' } });
+  assert.deepEqual(me.json, { user: OWNER_ALICE });
 
   const out = await call(sync.baseUrl, '/logout', { method: 'POST', cookie: login.cookie });
   assert.equal(out.status, 200);
@@ -345,7 +348,9 @@ test('state saves with a revision guard and returns the latest state on conflict
     body: { baseRevision: 0, state: first },
   });
   assert.equal(save1.status, 200);
-  assert.deepEqual(save1.json, { ok: true, revision: 1 });
+  assert.equal(save1.json.ok, true);
+  assert.equal(save1.json.revision, 1);
+  assert.equal(typeof save1.json.updatedAt, 'number');
 
   const loaded = await call(sync.baseUrl, '/state', { cookie: reg.cookie });
   assert.equal(loaded.json.revision, 1);
@@ -371,7 +376,9 @@ test('state saves with a revision guard and returns the latest state on conflict
     body: { baseRevision: 1, state: second },
   });
   assert.equal(save2.status, 200);
-  assert.deepEqual(save2.json, { ok: true, revision: 2 });
+  assert.equal(save2.json.ok, true);
+  assert.equal(save2.json.revision, 2);
+  assert.equal(typeof save2.json.updatedAt, 'number');
   const loaded2 = await call(sync.baseUrl, '/state', { cookie: reg.cookie });
   assert.equal(loaded2.json.revision, 2);
   assert.deepEqual(loaded2.json.state, second);
@@ -648,7 +655,7 @@ test('accounts, sessions, and saved state survive a server restart', async (t) =
   const second = await startSync({ dataDir });
   t.after(() => second.handler.close());
   const me = await call(second.baseUrl, '/me', { cookie });
-  assert.deepEqual(me.json, { user: { name: 'Alice' } });
+  assert.deepEqual(me.json, { user: OWNER_ALICE });
   const state = await call(second.baseUrl, '/state', { cookie });
   assert.equal(state.json.revision, 1);
   assert.deepEqual(state.json.state, saved);
@@ -658,7 +665,7 @@ test('accounts, sessions, and saved state survive a server restart', async (t) =
   await new Promise<void>((resolve) => second.server.close(() => resolve()));
 });
 
-test('saved files never hold the plain password or the raw session token', async (t) => {
+test('saved data never holds the plain password or the raw session token', async (t) => {
   const sync = await startSync();
   t.after(() => sync.close());
   const password = 'my-Super-secret-123';
@@ -674,21 +681,29 @@ test('saved files never hold the plain password or the raw session token', async
   assert.equal(put.status, 200);
 
   const files = readdirSync(sync.dataDir);
-  assert.ok(files.includes('accounts.json'));
-  const stateFiles = files.filter((name) => name.startsWith('state-'));
-  assert.equal(stateFiles.length, 1);
+  assert.ok(files.includes('sync.sqlite'));
+  assert.ok(!files.includes('accounts.json'));
   for (const file of files) {
     const text = readFileSync(join(sync.dataDir, file), 'utf8');
     assert.ok(!text.includes(password), `${file} must not hold the password`);
     assert.ok(!text.includes(token), `${file} must not hold the raw session token`);
   }
-  const accountsText = readFileSync(join(sync.dataDir, 'accounts.json'), 'utf8');
-  assert.ok(!accountsText.includes('UNIQUE_ROBOT_MARKER'));
-  const accounts = JSON.parse(accountsText);
-  assert.match(accounts.accounts[0].passHash, /^[0-9a-f]{128}$/);
-  assert.match(accounts.sessions[0].tokenHash, /^[0-9a-f]{64}$/);
-  const stateText = readFileSync(join(sync.dataDir, stateFiles[0]), 'utf8');
-  assert.ok(stateText.includes('UNIQUE_ROBOT_MARKER'));
+  const database = new DatabaseSync(join(sync.dataDir, 'sync.sqlite'));
+  try {
+    const accounts = database.prepare('SELECT * FROM accounts').all() as { salt: string; pass_hash: string }[];
+    assert.equal(accounts.length, 1);
+    assert.match(accounts[0].salt, /^[0-9a-f]{32}$/);
+    assert.match(accounts[0].pass_hash, /^[0-9a-f]{128}$/);
+    assert.ok(!JSON.stringify(accounts[0]).includes('UNIQUE_ROBOT_MARKER'));
+    const sessions = database.prepare('SELECT * FROM sessions').all() as { token_hash: string }[];
+    assert.equal(sessions.length, 1);
+    assert.match(sessions[0].token_hash, /^[0-9a-f]{64}$/);
+    const rows = database.prepare('SELECT state_json FROM states').all() as { state_json: string }[];
+    assert.equal(rows.length, 1);
+    assert.ok(rows[0].state_json.includes('UNIQUE_ROBOT_MARKER'));
+  } finally {
+    database.close();
+  }
 });
 
 test('sessions expire after 30 days and the account still works', async (t) => {
@@ -697,7 +712,7 @@ test('sessions expire after 30 days and the account still works', async (t) => {
   t.after(() => sync.close());
   const reg = await register(sync.baseUrl);
   const meBefore = await call(sync.baseUrl, '/me', { cookie: reg.cookie });
-  assert.deepEqual(meBefore.json, { user: { name: 'Alice' } });
+  assert.deepEqual(meBefore.json, { user: OWNER_ALICE });
 
   clock += 31 * 24 * 60 * 60 * 1000;
   const meAfter = await call(sync.baseUrl, '/me', { cookie: reg.cookie });
@@ -708,5 +723,5 @@ test('sessions expire after 30 days and the account still works', async (t) => {
   const login = await call(sync.baseUrl, '/login', { body: { name: 'Alice', password: 'secretpass123' } });
   assert.equal(login.status, 200);
   const meAgain = await call(sync.baseUrl, '/me', { cookie: login.cookie });
-  assert.deepEqual(meAgain.json, { user: { name: 'Alice' } });
+  assert.deepEqual(meAgain.json, { user: OWNER_ALICE });
 });

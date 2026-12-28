@@ -13,8 +13,50 @@ import type { Robot } from './types';
  * The server routes live at /api/sync/* and use an HttpOnly session cookie.
  */
 
+/** Role of an account in the workspace it is signed in to. */
+export type SyncWorkspaceRole = 'owner' | 'editor' | 'viewer';
+
+/** Which workspace an account uses, and what it may do there. */
+export interface SyncWorkspaceAccess {
+  ownerName: string;
+  /** True workspace owner name. Members see the owner's name here. */
+  role: SyncWorkspaceRole;
+}
+
 export interface SyncUser {
   name: string;
+  /** Workspace the account is using. Missing means the account's own workspace. */
+  workspace?: SyncWorkspaceAccess;
+}
+
+/** Largest workspace upload the sync server accepts, in bytes. */
+export const SYNC_MAX_STATE_BYTES = 1_500_000;
+
+/** Read the workspace access from a server reply. Returns undefined when it is missing or bad. */
+export function parseWorkspaceAccess(raw: unknown): SyncWorkspaceAccess | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const data = raw as Record<string, unknown>;
+  const ownerName = typeof data.ownerName === 'string' ? data.ownerName.trim() : '';
+  const role = data.role;
+  if (!ownerName || ownerName.length > 80) return undefined;
+  if (role !== 'owner' && role !== 'editor' && role !== 'viewer') return undefined;
+  return { ownerName, role };
+}
+
+/** Workspace access for a signed-in user. Older servers send no workspace, so that means the own workspace. */
+export function workspaceAccessFor(user: SyncUser | null | undefined): SyncWorkspaceAccess | null {
+  if (!user) return null;
+  return user.workspace ?? { ownerName: user.name, role: 'owner' };
+}
+
+/** Parse one user from a server reply. Returns null when it has no name. */
+export function parseSyncUser(raw: unknown): SyncUser | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const data = raw as Record<string, unknown>;
+  const name = data.name;
+  if (typeof name !== 'string' || !name.trim()) return null;
+  const workspace = parseWorkspaceAccess(data.workspace);
+  return { name: name.trim(), ...(workspace ? { workspace } : {}) };
 }
 
 /** The part of the app that is shared between a phone and a computer. */
@@ -67,11 +109,17 @@ async function sendJson(
 export type AuthResult = { ok: true; user: SyncUser } | { ok: false; error: string };
 
 function authResult(status: number, data: any): AuthResult {
-  if (status >= 200 && status < 300 && data?.user && typeof data.user.name === 'string') {
-    return { ok: true, user: { name: data.user.name } };
+  if (status >= 200 && status < 300) {
+    const user = parseSyncUser(data?.user);
+    if (user) return { ok: true, user };
   }
   const error = typeof data?.error === 'string' && data.error ? data.error : OFFLINE_ERROR;
   return { ok: false, error };
+}
+
+/** Message for a failed sync request, or the offline text when the reply carries none. */
+function errorText(data: any, fallback = OFFLINE_ERROR): string {
+  return typeof data?.error === 'string' && data.error ? data.error : fallback;
 }
 
 export async function syncRegister(name: string, password: string): Promise<AuthResult> {
@@ -105,9 +153,10 @@ export async function syncMe(): Promise<MeResult> {
   try {
     const res = await fetch('/api/sync/me', { credentials: 'same-origin', cache: 'no-store' });
     const data = await readJson(res);
-    if (!res.ok) return { ok: false, error: typeof data?.error === 'string' ? data.error : OFFLINE_ERROR };
-    const name = data?.user?.name;
-    return { ok: true, user: typeof name === 'string' && name ? { name } : null };
+    if (!res.ok) return { ok: false, error: errorText(data) };
+    if (data?.user === null || data?.user === undefined) return { ok: true, user: null };
+    const user = parseSyncUser(data.user);
+    return user ? { ok: true, user } : { ok: false, error: 'The sync server sent a reply the app could not read.' };
   } catch {
     return { ok: false, error: OFFLINE_ERROR };
   }
@@ -144,7 +193,7 @@ export async function syncGetState(): Promise<GetStateResult> {
 }
 
 export type PutStateResult =
-  | { ok: true; revision: number }
+  | { ok: true; revision: number; updatedAt: number | null }
   | { ok: false; conflict: true; revision: number; state: unknown; updatedAt: number | null }
   | { ok: false; conflict: false; status: number; error: string };
 
@@ -152,7 +201,8 @@ export async function syncPutState(baseRevision: number, state: SyncWorkspace): 
   const res = await sendJson('PUT', '/state', { baseRevision, state });
   if (res.status >= 200 && res.status < 300 && res.data?.ok === true) {
     const revision = typeof res.data.revision === 'number' ? res.data.revision : baseRevision + 1;
-    return { ok: true, revision };
+    const updatedAt = typeof res.data.updatedAt === 'number' && Number.isFinite(res.data.updatedAt) ? res.data.updatedAt : null;
+    return { ok: true, revision, updatedAt };
   }
   if (res.status === 409) {
     return {
@@ -165,6 +215,217 @@ export async function syncPutState(baseRevision: number, state: SyncWorkspace): 
   }
   const error = typeof res.data?.error === 'string' && res.data.error ? res.data.error : OFFLINE_ERROR;
   return { ok: false, conflict: false, status: res.status, error };
+}
+
+/* ---------- Sync size, old chats, and team workspace ---------- */
+
+/** Bytes of a workspace snapshot when sent as JSON, close to what the server receives. */
+export function syncWorkspaceBytes(workspace: SyncWorkspace): number {
+  try {
+    return new TextEncoder().encode(JSON.stringify(workspace)).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** Short text for a byte count: "0 KB", "412 KB", "1.5 MB". */
+export function formatSyncBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 KB';
+  if (bytes < 1_000_000) return `${Math.max(1, Math.round(bytes / 1000))} KB`;
+  const mb = bytes / 1_000_000;
+  const text = mb >= 10 ? String(Math.round(mb)) : mb.toFixed(2).replace(/\.?0+$/, '');
+  return `${text} MB`;
+}
+
+/**
+ * Keep only the newest messages for each robot. Lists stay in their saved order.
+ * Returns the same map when nothing was removed.
+ */
+export function trimChatMap(
+  chats: Record<string, ChatMsg[]>,
+  keepPerRobot = 10,
+): { chats: Record<string, ChatMsg[]>; removed: number } {
+  const rounded = Math.floor(Number(keepPerRobot));
+  const keep = Number.isFinite(rounded) ? Math.max(1, Math.min(80, rounded)) : 10;
+  let removed = 0;
+  let changed = false;
+  const out: Record<string, ChatMsg[]> = {};
+  for (const [robotId, list] of Object.entries(chats ?? {})) {
+    if (!Array.isArray(list)) {
+      changed = true;
+      continue;
+    }
+    if (list.length > keep) {
+      removed += list.length - keep;
+      changed = true;
+      out[robotId] = list.slice(-keep);
+    } else if (list.length > 0) {
+      out[robotId] = list;
+    } else {
+      changed = true;
+    }
+  }
+  return { chats: changed ? out : chats, removed };
+}
+
+export type TeamRole = 'editor' | 'viewer';
+
+export interface TeamMember {
+  name: string;
+  role: TeamRole;
+  joinedAt: number;
+}
+
+export interface TeamInvite {
+  code: string;
+  role: TeamRole;
+  createdAt: number;
+}
+
+/** Team workspace details for the Sync window. */
+export interface TeamInfo {
+  ownerName: string;
+  role: SyncWorkspaceRole;
+  members: TeamMember[];
+  invites: TeamInvite[];
+}
+
+function parseTeamRole(value: unknown): TeamRole | null {
+  return value === 'editor' || value === 'viewer' ? value : null;
+}
+
+function finiteTime(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+}
+
+/** Check one team workspace reply and return a safe copy, or null when it is not usable. */
+export function parseTeamInfo(raw: unknown): TeamInfo | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const data = raw as Record<string, unknown>;
+  const ownerName = typeof data.ownerName === 'string' ? data.ownerName.trim() : '';
+  const role = data.role;
+  if (!ownerName) return null;
+  if (role !== 'owner' && role !== 'editor' && role !== 'viewer') return null;
+  const members: TeamMember[] = [];
+  if (Array.isArray(data.members)) {
+    for (const item of data.members) {
+      if (!item || typeof item !== 'object') continue;
+      const m = item as Record<string, unknown>;
+      const name = typeof m.name === 'string' ? m.name.trim() : '';
+      const memberRole = parseTeamRole(m.role);
+      if (!name || !memberRole) continue;
+      members.push({ name, role: memberRole, joinedAt: finiteTime(m.joinedAt) });
+    }
+  }
+  const invites: TeamInvite[] = [];
+  if (Array.isArray(data.invites)) {
+    for (const item of data.invites) {
+      if (!item || typeof item !== 'object') continue;
+      const inv = item as Record<string, unknown>;
+      const code = typeof inv.code === 'string' ? inv.code.trim() : '';
+      const inviteRole = parseTeamRole(inv.role);
+      if (!code || !inviteRole) continue;
+      invites.push({ code, role: inviteRole, createdAt: finiteTime(inv.createdAt) });
+    }
+  }
+  return { ownerName, role, members, invites };
+}
+
+const BAD_REPLY = 'The sync server sent a reply the app could not read.';
+
+export type TeamResult = { ok: true; team: TeamInfo } | { ok: false; status: number; error: string };
+
+export async function syncGetTeam(): Promise<TeamResult> {
+  try {
+    const res = await fetch('/api/sync/team', { credentials: 'same-origin', cache: 'no-store' });
+    const data = await readJson(res);
+    if (!res.ok) return { ok: false, status: res.status, error: errorText(data) };
+    const team = parseTeamInfo(data?.workspace);
+    if (!team) return { ok: false, status: res.status, error: BAD_REPLY };
+    return { ok: true, team };
+  } catch {
+    return { ok: false, status: 0, error: OFFLINE_ERROR };
+  }
+}
+
+export type InviteResult = { ok: true; invite: TeamInvite } | { ok: false; error: string };
+
+export async function syncCreateInvite(role: TeamRole): Promise<InviteResult> {
+  const res = await sendJson('POST', '/invites', { role });
+  if (res.status >= 200 && res.status < 300 && res.data?.ok === true) {
+    const raw = res.data?.invite;
+    const code = typeof raw?.code === 'string' ? raw.code.trim() : '';
+    const inviteRole = parseTeamRole(raw?.role);
+    if (code && inviteRole) {
+      return { ok: true, invite: { code, role: inviteRole, createdAt: finiteTime(raw?.createdAt) } };
+    }
+  }
+  return { ok: false, error: errorText(res.data) };
+}
+
+/** Result of a sync action that needs no data back. */
+export interface SimpleResult {
+  ok: boolean;
+  error?: string;
+}
+
+async function postOk(path: string, body?: unknown): Promise<SimpleResult> {
+  const res = await sendJson('POST', path, body);
+  if (res.status >= 200 && res.status < 300 && res.data?.ok === true) return { ok: true };
+  return { ok: false, error: errorText(res.data) };
+}
+
+export async function syncRevokeInvite(code: string): Promise<SimpleResult> {
+  return postOk('/invites/revoke', { code });
+}
+
+export async function syncSetMemberRole(name: string, role: TeamRole): Promise<SimpleResult> {
+  return postOk('/members/role', { name, role });
+}
+
+export async function syncRemoveMember(name: string): Promise<SimpleResult> {
+  return postOk('/members/remove', { name });
+}
+
+export type JoinResult = { ok: true; workspace: SyncWorkspaceAccess } | { ok: false; error: string };
+
+export async function syncJoinTeam(code: string): Promise<JoinResult> {
+  const res = await sendJson('POST', '/join', { code: typeof code === 'string' ? code.trim() : '' });
+  if (res.status >= 200 && res.status < 300 && res.data?.ok === true) {
+    const workspace = parseWorkspaceAccess(res.data?.workspace);
+    if (workspace) return { ok: true, workspace };
+  }
+  return { ok: false, error: errorText(res.data) };
+}
+
+export async function syncLeaveTeam(): Promise<SimpleResult> {
+  return postOk('/team/leave');
+}
+
+export type PasswordResult = { ok: true; signedOutOthers: number } | { ok: false; error: string };
+
+export async function syncChangePassword(currentPassword: string, newPassword: string): Promise<PasswordResult> {
+  const res = await sendJson('POST', '/password', { currentPassword, newPassword });
+  if (res.status >= 200 && res.status < 300 && res.data?.ok === true) {
+    const n = Number(res.data?.signedOutOthers);
+    return { ok: true, signedOutOthers: Number.isFinite(n) && n > 0 ? Math.round(n) : 0 };
+  }
+  return { ok: false, error: errorText(res.data) };
+}
+
+export type LogoutOthersResult = { ok: true; signedOut: number } | { ok: false; error: string };
+
+export async function syncLogoutOthers(): Promise<LogoutOthersResult> {
+  const res = await sendJson('POST', '/logout-others');
+  if (res.status >= 200 && res.status < 300 && res.data?.ok === true) {
+    const n = Number(res.data?.signedOut);
+    return { ok: true, signedOut: Number.isFinite(n) && n > 0 ? Math.round(n) : 0 };
+  }
+  return { ok: false, error: errorText(res.data) };
+}
+
+export async function syncDeleteAccount(password: string): Promise<SimpleResult> {
+  return postOk('/delete-account', { password });
 }
 
 /**
