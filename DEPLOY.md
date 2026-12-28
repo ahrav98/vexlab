@@ -1,7 +1,7 @@
 # Put VEX Lab online
 
 VEX Lab has two parts: the app files in `dist/` and a small AI server in `server/`.
-The production server (`server/serve.ts`) serves both. You do not need a database.
+The production server (`server/serve.ts`) serves both. Live sync uses a SQLite database through Node's built-in `node:sqlite` module (Node 24), so you do not need a separate database server.
 
 ## Run it on your computer
 
@@ -24,10 +24,12 @@ VEX Lab can keep one robot workspace in step between a phone and a computer.
 4. Keep the Builder open on the phone. Parts, programs, and routes from the computer show up live.
 
 Notes:
-- Accounts and the latest workspace for each account are stored in `.data/sync` on the server. Passwords are hashed. This folder is in `.gitignore`; do not commit it.
+- Accounts, the latest workspace for each account, and team data are stored in a SQLite database at `.data/sync/sync.sqlite` on the server (or in `VEX_SYNC_DATA_DIR`). Passwords are hashed. Older JSON files in that folder are moved into the database on first start. The folder is in `.gitignore`; do not commit it.
+- In the Sync window, an account owner can make invite codes so a team or class can join the workspace as a viewer (view only) or an editor (can change). The owner can change roles, remove members, and revoke codes. A member can leave the team workspace at any time. Viewers' changes do not upload to the team workspace.
+- The Sync window also has **Change password** (signs out other devices), **Sign out other devices**, and **Delete account** (removes the account and its saved workspace on the server; robots on the device stay).
 - Live sync uses a session cookie and works on https and localhost. A phone and a computer on different networks need the deployed https link (see Render below), not localhost.
 - Live sync saves chats and robot restore points only on devices that turn on **Sync AI chats and restore points** in the Sync window. The option is off by default. The server keeps the last saved copy when a device does not send them. A workspace upload must be under about 1.5 MB; if the extra data is too large, the app tells the user and keeps robots and routes syncing without it.
-- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it, or move the store to a database. See **Keep live sync data** below.
+- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it. See **Keep live sync data** below.
 - The owner tab uploads changes after a short pause. If two devices save at the same moment, the device that saves second loads the newer copy and shows a message.
 - Live sync does not need any AI key.
 
@@ -83,7 +85,7 @@ Run `npm run train:vex` on your computer. Add `-- --help` to see options. The tr
 
 ## Host it on Render (free plan)
 
-1. Push this project to GitHub, GitLab, or another Git host.
+1. Push this project to GitHub, GitLab, or another Git host. The included `.github/workflows/ci.yml` runs the type check, tests, build, and browser tests on each push and pull request.
 2. Make an account at https://render.com and connect your Git account.
 3. Press **New** → **Blueprint** and pick this repository. Render reads `render.yaml`.
 4. In the service's **Environment** tab, add the keys you have:
@@ -119,7 +121,7 @@ Then open http://localhost:3000. The named volume keeps live sync data (see **Ke
 
 - `server/serve.ts` - production server (static files + `/api/ai/*` + `/api/sync/*`).
 - `server/ai.ts` - AI routes and provider calls.
-- `server/sync.ts` - account and live sync routes; data is saved in `.data/sync/` (not committed).
+- `server/sync.ts` - account, live sync, and team workspace routes; data is saved in `.data/sync/sync.sqlite` (not committed).
 - `server/trainer.ts`, `server/training.ts`, `server/vex-training.json` - trainer agent for VEX Coach and Code Mode, plus its verified examples. Run `npm run train:vex` to refresh them (`AI-TRAINING.md`).
 - `public/manifest.webmanifest`, `public/sw.js`, `public/icons/` - phone install and offline cache.
 - `render.yaml`, `Dockerfile` - hosting setup.

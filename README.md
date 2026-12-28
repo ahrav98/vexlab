@@ -4,12 +4,12 @@ VEX Lab is a browser app for VEX V5 and VEX IQ robots. Build a robot from real V
 
 ## Views
 
-- **Builder**: place parts on a grid, check ports and wiring, and try a dry run.
-- **Path planner**: draw a matching route on the field, keep several routes for each robot, and undo or redo edits.
+- **Builder**: place parts on a grid, check ports and wiring, and try a dry run. A program dry run steps through the code; a driver dry run lets you drive with the on-screen controls and simulated sensors. With a part selected, arrow keys move it, R turns it, and Delete removes it. Screen readers hear each change.
+- **Path planner**: draw a matching route on the field, keep several routes for each robot, and undo or redo edits. A deleted route moves to **Deleted routes** and can be restored for 7 days.
 - **Photo scan**: make a first draft robot from a photo.
 - **AI design**: plan a robot for a task.
 - **AI**: VEX Coach, Code Mode, and Blend help with building, rules, and VEXcode Python.
-- **Programs**: keep saved programs for each robot and check them.
+- **Programs**: keep saved programs for each robot and check them. Paste code or load a `.py` file from VEXcode to add a new program.
 - **My robots**: open, copy, or delete robots. Save or load a backup file, or share a robot with a link.
 
 Each view has its own link, for example `#view=plan`. Share links (`#share=...`) still open the shared robot in Builder.
@@ -21,6 +21,8 @@ Each view has its own link, for example `#view=plan`. Share links (`#share=...`)
 3. Run `npm run dev` and open http://localhost:3000.
 
 Open a second tab to see read-only mode. The first tab is the editor. Use **Use this tab** in the second tab to take over saving.
+
+On the first visit, the guide offers four missions: First robot, Sensor stop, IQ robot, and Match program.
 
 ## Checks
 
@@ -41,6 +43,8 @@ On a fresh Linux machine, `npx playwright install --with-deps chromium` also ins
 
 The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
 
+The GitHub Actions workflow in `.github/workflows/ci.yml` runs the type check, tests, production build, and browser tests on each push and pull request.
+
 ## AI keys (optional)
 
 The builder, path planner, backups, share links, dry run, and built-in code generator work without keys. To use the AI modes, put keys in `.env.local` (copy `.env.example`):
@@ -56,7 +60,15 @@ Keys stay on the server and are never sent to the browser.
 
 Press **Sync** in the top bar to make an account. Sign in with the same account on a phone and on a computer to keep robots, parts, programs, and routes in step. In the Sync window you can also turn on **Sync AI chats and restore points** for that device. It is off by default. Each workspace upload can be about 1.5 MB. If chats or restore points make it too large, the app shows a note and keeps robots and routes syncing without them.
 
-Accounts and workspaces are saved on the server in `.data/sync`. That folder is temporary on hosts with a temporary disk, such as the Render free plan. Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
+Accounts, workspaces, and team data are saved in a SQLite database at `.data/sync/sync.sqlite` (or `VEX_SYNC_DATA_DIR`). The server uses the built-in `node:sqlite` module, so there is no separate database to install. Older JSON files in the sync folder are moved into the database on first start. That folder is temporary on hosts with a temporary disk, such as the Render free plan. Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
+
+### Team workspace
+
+In the Sync window, an account owner can make invite codes for a team or class. A new member joins with a code from their own account and loads the owner's workspace. **Viewers** can look but their changes do not save to the team workspace. **Editors** save changes that show live on the other devices in the team. The owner can change a member's role, remove a member, or revoke an invite code. A member can leave the team workspace and get their own workspace back.
+
+### Account controls
+
+In the Sync window you can change your password (other devices are signed out), sign out other devices, or delete your account. Deleting an account removes the workspace saved on the server; robots on this device stay.
 
 ## Backups and restore points
 
