@@ -1,6 +1,9 @@
-import { getPart, maxPorts } from './parts';
+import { getPart, maxPorts, partPlatform } from './parts';
+import { robotPlatform } from './codegen';
 import { portNumber, resolveMotorRoles } from './robotCheck';
-import type { Part, PlacedPart, Robot } from './types';
+import { parseProgramPlan } from './simulator';
+import type { MotorAssignment } from './robotCheck';
+import type { Part, Platform, PlacedPart, Robot } from './types';
 
 export type GuideStepId = 'brain' | 'drive' | 'ports' | 'code' | 'dryrun';
 
@@ -263,4 +266,368 @@ export function shouldAutoOpenGuide(state: { robots: Robot[] }, storage?: GuideS
   if ((robot.programs?.length ?? 0) !== 0) return false;
   if (robot.hardware && Object.keys(robot.hardware).length > 0) return false;
   return true;
+}
+
+// ----- Guided missions -----
+
+export type MissionId = 'first' | 'sensor' | 'iq' | 'match';
+
+export interface MissionStep {
+  id: string;
+  title: string;
+  summary: string;
+}
+
+export interface GuideMission {
+  id: MissionId;
+  /** Short name shown in the mission picker. */
+  title: string;
+  /** One-line goal for the mission. */
+  goal: string;
+  steps: readonly MissionStep[];
+  /** Mission to suggest when this mission is complete. */
+  next?: MissionId;
+}
+
+export const GUIDE_DEFAULT_MISSION: MissionId = 'first';
+
+/** Guided missions for the guide panel. First robot keeps the original five steps. */
+export const GUIDE_MISSIONS: readonly GuideMission[] = [
+  {
+    id: 'first',
+    title: 'First robot',
+    goal: 'Build a drive robot, get code, and dry run it.',
+    steps: GUIDE_STEPS,
+    next: 'sensor',
+  },
+  {
+    id: 'sensor',
+    title: 'Sensor stop',
+    goal: 'Add a sensor and make a program that drives until it triggers.',
+    steps: [
+      {
+        id: 'sensor-add',
+        title: 'Add a sensor that can stop the robot',
+        summary:
+          'The Distance Sensor, Optical Sensor, and Bumper Switch can stop a robot in code. Add one to the grid.',
+      },
+      {
+        id: 'sensor-drive',
+        title: 'Add a Brain, two motors, and two wheels',
+        summary: 'The robot needs a Brain, two drive motors, and two wheels before it can drive to the sensor.',
+      },
+      {
+        id: 'sensor-ports',
+        title: 'Set Brain ports, drive roles, and the sensor port',
+        summary:
+          'Give each drive motor its own Brain port and a Left or Right drive role. The sensor also needs a free Brain port. The V5 Bumper Switch uses 3-wire port A.',
+      },
+      {
+        id: 'sensor-code',
+        title: 'Save a program that drives until the sensor triggers',
+        summary:
+          'Open AI, choose Code Mode, and ask for a sensor stop. Example: “Drive forward until the distance sensor sees an object closer than 100 mm, then stop.” Then press Save on the code.',
+      },
+      {
+        id: 'sensor-dryrun',
+        title: 'Dry run the program and watch it stop',
+        summary:
+          'The dry run shows a rough move for the sensor loop and stops the marker at the sensor step. Check that the step list has your sensor stop.',
+      },
+    ],
+    next: 'match',
+  },
+  {
+    id: 'iq',
+    title: 'IQ robot',
+    goal: 'Build a VEX IQ robot and test your first IQ program.',
+    steps: [
+      {
+        id: 'iq-brain',
+        title: 'Add an IQ Robot Brain',
+        summary: 'VEX IQ robots use the IQ Robot Brain. It has a built-in battery and 12 smart ports.',
+      },
+      {
+        id: 'iq-motors',
+        title: 'Add two IQ motors and two wheels',
+        summary: 'Use IQ Smart Motors for the drive base, plus two wheels from the part library.',
+      },
+      {
+        id: 'iq-ports',
+        title: 'Set IQ ports and drive roles',
+        summary:
+          'Give each IQ motor its own smart port (Ports 1 to 12) and set one to Left drive and the other to Right drive.',
+      },
+      {
+        id: 'iq-code',
+        title: 'Ask for IQ code in AI',
+        summary:
+          'Open AI, choose Code Mode, and ask for a simple move. VEX Lab writes VEXcode IQ (2nd gen) Python for this robot. Press Save on the code.',
+      },
+      {
+        id: 'iq-dryrun',
+        title: 'Dry run the IQ program',
+        summary: 'A dry run shows each step on the grid and uses the IQ motor speed and gear settings.',
+      },
+    ],
+    next: 'sensor',
+  },
+  {
+    id: 'match',
+    title: 'Match program',
+    goal: 'Set up a V5 robot and a match program with auto and driver control.',
+    steps: [
+      {
+        id: 'match-robot',
+        title: 'Build a V5 match robot',
+        summary:
+          'Match programs use the V5 Competition template. Start from the V5 test drive template, or add a V5 Brain, two V5 Smart Motors, and two wheels.',
+      },
+      {
+        id: 'match-ports',
+        title: 'Set Brain ports and drive roles',
+        summary:
+          'Each drive motor needs its own Brain port and a Left or Right drive role. The V5 test drive template already sets Ports 1 and 2.',
+      },
+      {
+        id: 'match-code',
+        title: 'Save a match program',
+        summary:
+          'Open AI and turn on Match program. Ask for a simple routine, such as “Drive forward 2 tiles, then stop.” A match program has autonomous() and driver_control(). Press Save on the code.',
+      },
+      {
+        id: 'match-dryrun',
+        title: 'Dry run the match program',
+        summary: 'The dry run plays the autonomous steps, then shows where the driver-control loop starts.',
+      },
+    ],
+    next: 'sensor',
+  },
+];
+
+const MISSION_IDS: readonly MissionId[] = ['first', 'sensor', 'iq', 'match'];
+
+/** True when the text is a known guided mission id. */
+export function isMissionId(value: unknown): value is MissionId {
+  return typeof value === 'string' && (MISSION_IDS as readonly string[]).includes(value);
+}
+
+/** Mission details for an id. Unknown ids fall back to the first-robot mission. */
+export function getGuideMission(id: MissionId): GuideMission {
+  return GUIDE_MISSIONS.find((mission) => mission.id === id) ?? GUIDE_MISSIONS[0];
+}
+
+/** Sensors that can stop the robot in code. */
+export const GUIDE_STOP_SENSOR_IDS: readonly string[] = [
+  'bumper',
+  'iq-bumper',
+  'v5-distance',
+  'iq-distance',
+  'v5-optical',
+  'iq-optical',
+];
+
+export interface GuideStopSensor {
+  partId: string;
+  label: string;
+}
+
+/** Sensor buttons for the sensor-stop mission, chosen for the kit. */
+export function guideStopSensors(kit: 'v5' | 'iq'): GuideStopSensor[] {
+  return kit === 'iq'
+    ? [
+        { partId: 'iq-distance', label: 'IQ Distance Sensor' },
+        { partId: 'iq-optical', label: 'IQ Optical Sensor' },
+        { partId: 'iq-bumper', label: 'IQ Bumper Switch' },
+      ]
+    : [
+        { partId: 'v5-distance', label: 'V5 Distance Sensor' },
+        { partId: 'v5-optical', label: 'V5 Optical Sensor' },
+        { partId: 'bumper', label: 'Bumper Switch' },
+      ];
+}
+
+/** True when a saved program has a drive-until step, such as driving until a sensor triggers. */
+export function programHasSensorStop(code: string): boolean {
+  return parseProgramPlan(code).some((step) => step.kind === 'until' && step.direction !== null);
+}
+
+/** True when a program has both an autonomous move and a driver-control loop. */
+export function programHasMatchShape(code: string): boolean {
+  const steps = parseProgramPlan(code);
+  const hasAuto = steps.some((step) => step.kind !== 'driver' && step.kind !== 'wait');
+  const hasDriver = steps.some((step) => step.kind === 'driver');
+  return hasAuto && hasDriver;
+}
+
+/** Counts used by the mission steps and the guide panel. */
+export interface GuideFacts {
+  kit: 'v5' | 'iq';
+  platform: Platform;
+  hasBrain: boolean;
+  hasV5Brain: boolean;
+  hasIqBrain: boolean;
+  motors: number;
+  iqMotors: number;
+  v5Motors: number;
+  wheels: number;
+  /** Sensors on the grid that can stop the robot in code. */
+  stopSensors: number;
+  /** Stop sensors that are ready to use: a valid smart port, or the V5 Bumper Switch on 3-wire port A. */
+  sensorPorts: number;
+  programs: number;
+  iqPrograms: number;
+  sensorPrograms: number;
+  matchPrograms: number;
+}
+
+function entriesOf(robot: Robot): { placed: PlacedPart; part: Part }[] {
+  const out: { placed: PlacedPart; part: Part }[] = [];
+  for (const placed of robot.parts) {
+    const part = getPart(placed.partId);
+    if (part) out.push({ placed, part });
+  }
+  return out;
+}
+
+/** True when a stop sensor is ready for code: a valid smart port, or a 3-wire Bumper Switch (port A by default). */
+function stopSensorConnected(placed: PlacedPart, part: Part): boolean {
+  if (!part.port) return true;
+  const n = portNumber(placed.port);
+  return n > 0 && n <= maxPorts(part);
+}
+
+/** Read the part and program counts the guided missions use. */
+export function guideFacts(robot: Robot): GuideFacts {
+  const entries = entriesOf(robot);
+  const motors = entries.filter((entry) => entry.part.category === 'motor');
+  const stop = entries.filter((entry) => GUIDE_STOP_SENSOR_IDS.includes(entry.placed.partId));
+  const programs = robot.programs ?? [];
+  return {
+    kit: guideKit(robot),
+    platform: robotPlatform(robot),
+    hasBrain: entries.some((entry) => entry.part.category === 'control'),
+    hasV5Brain: entries.some((entry) => entry.placed.partId === 'v5-brain'),
+    hasIqBrain: entries.some((entry) => entry.placed.partId === 'iq-brain'),
+    motors: motors.length,
+    iqMotors: motors.filter((entry) => entry.placed.partId === 'iq-motor').length,
+    v5Motors: motors.filter((entry) => partPlatform(entry.part) === 'v5').length,
+    wheels: entries.filter((entry) => GUIDE_WHEEL_IDS.includes(entry.placed.partId)).length,
+    stopSensors: stop.length,
+    sensorPorts: stop.filter((entry) => stopSensorConnected(entry.placed, entry.part)).length,
+    programs: programs.length,
+    iqPrograms: programs.filter((program) => program.platform === 'iq').length,
+    sensorPrograms: programs.filter((program) => programHasSensorStop(program.code)).length,
+    matchPrograms: programs.filter((program) => programHasMatchShape(program.code)).length,
+  };
+}
+
+interface DrivePair {
+  left: MotorAssignment | undefined;
+  right: MotorAssignment | undefined;
+  ready: boolean;
+}
+
+/** Explicit Left and Right drive roles on two different motors with different valid ports. */
+function explicitDrivePair(robot: Robot, keep: (assignment: MotorAssignment) => boolean = () => true): DrivePair {
+  const assignments = resolveMotorRoles(robot).filter(keep);
+  const left = assignments.find((assignment) => assignment.role === 'left' && !assignment.auto);
+  const right = assignments.find((assignment) => assignment.role === 'right' && !assignment.auto);
+  if (!left || !right || left.placed.id === right.placed.id) return { left, right, ready: false };
+  const leftPort = portNumber(left.placed.port);
+  const rightPort = portNumber(right.placed.port);
+  const portsOk =
+    leftPort > 0 &&
+    rightPort > 0 &&
+    leftPort !== rightPort &&
+    leftPort <= maxPorts(left.part) &&
+    rightPort <= maxPorts(right.part);
+  return { left, right, ready: portsOk };
+}
+
+export interface MissionProgress extends GuideProgress {
+  mission: MissionId;
+}
+
+/** Check how far a robot is through one guided mission. */
+export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideOptions = {}): MissionProgress {
+  const id = isMissionId(missionId) ? missionId : GUIDE_DEFAULT_MISSION;
+  const mission = getGuideMission(id);
+  let done: boolean[];
+  if (id === 'first') {
+    done = guideProgress(robot, opts).done;
+  } else {
+    const facts = guideFacts(robot);
+    const dryRun = Boolean(opts.dryRunDone);
+    if (id === 'sensor') {
+      const drive = explicitDrivePair(robot);
+      done = [
+        facts.stopSensors > 0,
+        facts.hasBrain && facts.motors >= 2 && facts.wheels >= 2,
+        drive.ready && facts.sensorPorts > 0,
+        facts.sensorPrograms > 0,
+        dryRun,
+      ];
+    } else if (id === 'iq') {
+      const iqDrive = explicitDrivePair(robot, (assignment) => assignment.placed.partId === 'iq-motor');
+      done = [
+        facts.hasIqBrain,
+        facts.iqMotors >= 2 && facts.wheels >= 2,
+        iqDrive.ready,
+        facts.iqPrograms > 0 || Boolean(opts.hasChat),
+        dryRun,
+      ];
+    } else {
+      const v5Drive = explicitDrivePair(robot, (assignment) => partPlatform(assignment.part) === 'v5');
+      const isV5 = facts.platform === 'v5';
+      done = [
+        isV5 && facts.hasV5Brain && facts.v5Motors >= 2 && facts.wheels >= 2,
+        isV5 && v5Drive.ready,
+        facts.matchPrograms > 0,
+        dryRun,
+      ];
+    }
+  }
+  // Always return one done flag per step, even if a definition and a check drift apart.
+  const total = mission.steps.length;
+  const full = Array.from({ length: total }, (_, index) => Boolean(done[index]));
+  const completed = full.filter(Boolean).length;
+  const incomplete = full.findIndex((value) => !value);
+  const current = incomplete === -1 ? total : incomplete;
+  return {
+    mission: id,
+    done: full,
+    completed,
+    total,
+    current,
+    next: incomplete === -1 ? null : incomplete,
+    allDone: completed === total,
+  };
+}
+
+/** Storage key for the last guided mission the user picked. */
+export const GUIDE_MISSION_KEY = 'vexlab.guide.mission.v1';
+
+/** Read the last picked mission. Unknown or blocked storage falls back to the first mission. */
+export function loadGuideMission(storage?: GuideStorage | null): MissionId {
+  const store = resolveStorage(storage);
+  if (!store) return GUIDE_DEFAULT_MISSION;
+  try {
+    const value = store.getItem(GUIDE_MISSION_KEY);
+    return isMissionId(value) ? value : GUIDE_DEFAULT_MISSION;
+  } catch {
+    return GUIDE_DEFAULT_MISSION;
+  }
+}
+
+/** Remember the picked mission. Returns false when storage is blocked. */
+export function saveGuideMission(missionId: MissionId, storage?: GuideStorage | null): boolean {
+  const store = resolveStorage(storage);
+  if (!store || !isMissionId(missionId)) return false;
+  try {
+    store.setItem(GUIDE_MISSION_KEY, missionId);
+    return true;
+  } catch {
+    return false;
+  }
 }

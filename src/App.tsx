@@ -248,6 +248,8 @@ export default function App() {
   const storageOk = saveOk && chatOk;
   const robotChats = chats[robot.id] ?? [];
   const programCount = robot.programs?.length ?? 0;
+  // A team viewer can look at the shared workspace, but changes do not save to it.
+  const teamViewer = Boolean(sync.workspace && sync.workspace.role === 'viewer');
 
   return (
     <div className="app">
@@ -255,7 +257,12 @@ export default function App() {
         robotName={robot.name}
         savedLabel={savedLabel}
         storageOk={storageOk}
-        readOnly={Boolean(tabGuard.banner)}
+        readOnly={Boolean(tabGuard.banner) || teamViewer}
+        readOnlyTitle={
+          teamViewer && sync.workspace
+            ? `View only: you are viewing ${sync.workspace.ownerName}'s team workspace. Changes here do not save to it.`
+            : undefined
+        }
         view={view}
         programCount={programCount}
         robotCount={state.robots.length}
@@ -286,6 +293,15 @@ export default function App() {
               Use this tab
             </button>
           )}
+        </div>
+      )}
+
+      {teamViewer && sync.workspace && (
+        <div className="tab-guard-banner team-viewer-banner" role="status">
+          <span>
+            View only: you are viewing {sync.workspace.ownerName}&rsquo;s team workspace. Changes you make here do not
+            save to the team workspace.
+          </span>
         </div>
       )}
 
@@ -356,6 +372,7 @@ export default function App() {
           onGoAi={() => openView('ai')}
           onSaveCode={commands.saveEditedProgram}
           onDuplicate={commands.duplicateSavedProgram}
+          onImportProgram={commands.importProgram}
           onApplyProgramFix={commands.applyProgramFix}
           onUndoProgramFix={commands.undoProgramFix}
         />
@@ -430,6 +447,7 @@ export default function App() {
           builder.placeFromLibrary(partId);
         }}
         onAutoSetupDrive={commands.autoSetupDrive}
+        onUseTemplate={commands.applyTemplate}
         onSelectPart={(id) => {
           openView('builder');
           builder.selectPart(id);

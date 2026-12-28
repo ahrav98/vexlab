@@ -1,0 +1,148 @@
+.planner-route-trash {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 9px;
+  border-top: 1px solid var(--line);
+}
+
+.planner-trash-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.planner-trash-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.planner-trash-toggle:hover {
+  color: var(--text);
+  border-color: var(--line-2);
+  background: rgba(30, 107, 255, 0.08);
+}
+
+.planner-trash-toggle:focus-visible {
+  outline: 2px solid var(--blue-2);
+  outline-offset: 2px;
+}
+
+.planner-trash-caret {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.planner-trash-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(148, 166, 194, 0.16);
+  color: var(--text);
+  font-size: 10.5px;
+  letter-spacing: 0;
+}
+
+.planner-trash-empty-btn {
+  margin-left: auto;
+  min-height: 32px;
+  padding: 5px 10px;
+  font-size: 12px;
+}
+
+.planner-trash-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.planner-trash-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px dashed var(--line-2);
+  border-radius: 9px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.planner-trash-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.planner-trash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 9px;
+  border: 1px solid var(--line-2);
+  background: rgba(13, 18, 28, 0.72);
+}
+
+.planner-trash-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.planner-trash-name {
+  font-size: 12.5px;
+  font-weight: 750;
+  color: #dbe9ff;
+  overflow-wrap: anywhere;
+}
+
+.planner-trash-meta {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.35;
+}
+
+.planner-trash-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.planner-trash-actions .btn {
+  min-height: 34px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 640px) {
+  .planner-trash-item {
+    align-items: flex-start;
+  }
+
+  .planner-trash-actions {
+    width: 100%;
+  }
+
+  .planner-trash-actions .btn {
+    flex: 1 1 auto;
+  }
+}

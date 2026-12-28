@@ -57,11 +57,22 @@ import {
   uniqueRouteName,
 } from '../pathStore';
 import type { NamedPathRoute, PathRouteBook } from '../pathStore';
+import {
+  ROUTE_TRASH_RETENTION_DAYS,
+  addRouteTrashEntry,
+  clearRouteTrash,
+  loadRouteTrash,
+  planRouteRestore,
+  removeRouteFromTrash,
+  routeTrashDaysLeft,
+} from '../routeTrash';
+import type { RouteTrashEntry } from '../routeTrash';
 import { robotPlatform } from '../codegen';
 import { hardwareNote, resolveHardware } from '../hardware';
 import { useDryRun } from '../builder/useDryRun';
 import { DryRunBar } from './DryRunBar';
 import { CodeBlock } from './CodeBlock';
+import './routeTrash.css';
 
 interface Props {
   robot: Robot;
@@ -130,6 +141,16 @@ const ROUTE_STORAGE_ERROR =
 
 function cleanRouteName(value: string, fallback: string): string {
   return value.trim().slice(0, ROUTE_NAME_MAX) || fallback;
+}
+
+/** Short date and time for a deleted route. */
+function deletedWhen(ts: number): string {
+  const date = new Date(ts);
+  return (
+    date.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
+    ' ' +
+    date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  );
 }
 
 function routeWithDraft(
@@ -207,6 +228,9 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const [plan, setPlan] = useState<PathPlan>(firstRoute.plan);
   const [routeName, setRouteName] = useState(firstRoute.name);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deletedRoutes, setDeletedRoutes] = useState<RouteTrashEntry[]>(() => loadRouteTrash(robot.id));
+  const [deletedOpen, setDeletedOpen] = useState(false);
+  const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
   const [placingMark, setPlacingMark] = useState<FieldMarkKind | null>(null);
   const [storageError, setStorageError] = useState<string | null>(null);
   const [fieldScale, setFieldScale] = useState(4);
@@ -526,6 +550,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     }
     const index = routes.findIndex((route) => route.id === activeId);
     const deletedName = activeDisplayName;
+    const deletedPlan = cleanPathPlan(plan, field);
     const remaining = routes.filter((route) => route.id !== activeId);
     const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)];
     if (!next) {
@@ -536,6 +561,13 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       onNotify?.(`Could not delete “${deletedName}”. This tab is read-only, or browser storage is blocked or full.`);
       return;
     }
+    // Keep a copy in Deleted routes, so a route deleted before a match can come back.
+    const trashed = addRouteTrashEntry(
+      { robotId: robot.id, name: deletedName, plan: deletedPlan, field, routeId: activeId },
+      Date.now(),
+    );
+    setDeletedRoutes(loadRouteTrash(robot.id));
+    setConfirmPurgeId(null);
     if (dryRun.bar) dryRun.close();
     setRoutes(remaining);
     setActiveId(next.id);
@@ -543,7 +575,77 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     resetHistory();
     setRouteName(next.name);
     setConfirmDelete(false);
-    onNotify?.(`Deleted “${deletedName}”. Active route is “${next.name}”.`);
+    onNotify?.(
+      trashed
+        ? `Deleted “${deletedName}”. You can restore it from Deleted routes for ${ROUTE_TRASH_RETENTION_DAYS} days. Active route is “${next.name}”.`
+        : `Deleted “${deletedName}”. Active route is “${next.name}”.`,
+    );
+  }
+
+  function toggleDeletedRoutes() {
+    setDeletedOpen((open) => !open);
+    setConfirmPurgeId(null);
+  }
+
+  function restoreDeletedRoute(entryId: string) {
+    if (routes.length >= MAX_NAMED_ROUTES) {
+      onNotify?.(`This robot has the most routes (${MAX_NAMED_ROUTES}). Delete a route before restoring one.`);
+      return;
+    }
+    const entry = deletedRoutes.find((item) => item.id === entryId);
+    if (!entry) {
+      setDeletedRoutes(loadRouteTrash(robot.id));
+      onNotify?.('That deleted route is no longer in Deleted routes.');
+      return;
+    }
+    // Keep unsaved edits on the open route before switching to the restored one.
+    const savedDraft = dirty ? cleanRouteName(routeName, activeRoute.name) : null;
+    const baseRoutes = savedDraft ? routeWithDraft(routes, activeId, savedDraft, plan, field) : routes;
+    const result = planRouteRestore(baseRoutes, entry, () => newId(), field);
+    if (!result.ok) {
+      onNotify?.(result.reason);
+      return;
+    }
+    if (!persistBook(result.routes, result.route.id)) {
+      onNotify?.(
+        savedDraft
+          ? `Could not save “${savedDraft}” before restoring. This tab is read-only, or browser storage is blocked or full.`
+          : `Could not restore “${entry.name}”. This tab is read-only, or browser storage is blocked or full.`,
+      );
+      return;
+    }
+    removeRouteFromTrash(robot.id, entryId);
+    setDeletedRoutes(loadRouteTrash(robot.id));
+    setConfirmPurgeId(null);
+    if (dryRun.bar) dryRun.close();
+    setRoutes(result.routes);
+    setActiveId(result.route.id);
+    applyPlan(result.route.plan);
+    resetHistory();
+    setRouteName(result.route.name);
+    setConfirmDelete(false);
+    const restored = result.renamed
+      ? `Restored “${entry.name}” as “${result.route.name}”.`
+      : `Restored “${result.route.name}”.`;
+    onNotify?.(savedDraft ? `${restored} Saved “${savedDraft}” first.` : restored);
+  }
+
+  function purgeDeletedRoute(entryId: string) {
+    const removed = removeRouteFromTrash(robot.id, entryId);
+    setDeletedRoutes(loadRouteTrash(robot.id));
+    setConfirmPurgeId(null);
+    onNotify?.(removed ? 'Deleted route removed for good.' : 'That deleted route was already gone.');
+  }
+
+  function emptyDeletedRoutes() {
+    const removed = clearRouteTrash(robot.id);
+    setDeletedRoutes(loadRouteTrash(robot.id));
+    setConfirmPurgeId(null);
+    onNotify?.(
+      removed > 0
+        ? `Removed ${removed} deleted route${removed === 1 ? '' : 's'} for good.`
+        : 'No deleted routes to remove.',
+    );
   }
 
   function exportRoute() {
@@ -1210,8 +1312,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
             }}
           >
             <p>
-              Delete “{activeDisplayName}”?{dirty ? ' Unsaved changes on this route will be lost.' : ''} This cannot be
-              undone.
+              Delete “{activeDisplayName}”? You can restore it from Deleted routes for {ROUTE_TRASH_RETENTION_DAYS} days.
+              {dirty ? ' Unsaved changes are kept in the deleted copy.' : ''}
             </p>
             <div className="planner-route-confirm-actions">
               <button type="button" className="btn danger solid" onClick={deleteActiveRoute}>
@@ -1246,6 +1348,93 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
               </button>
             );
           })}
+        </div>
+
+        <div className="planner-route-trash">
+          <div className="planner-trash-head">
+            <button
+              type="button"
+              className="planner-trash-toggle"
+              aria-expanded={deletedOpen}
+              aria-controls="planner-route-trash-list"
+              onClick={toggleDeletedRoutes}
+            >
+              <span className="planner-trash-caret" aria-hidden="true">
+                {deletedOpen ? '▾' : '▸'}
+              </span>
+              Deleted routes
+              <span className="planner-trash-count">{deletedRoutes.length}</span>
+            </button>
+            {deletedOpen && deletedRoutes.length > 0 && (
+              <button type="button" className="btn planner-trash-empty-btn" onClick={emptyDeletedRoutes}>
+                Empty deleted routes
+              </button>
+            )}
+          </div>
+          {deletedOpen && (
+            <div id="planner-route-trash-list" className="planner-trash-body">
+              {deletedRoutes.length === 0 ? (
+                <p className="planner-trash-note">
+                  No deleted routes. When you delete a route, it stays here for {ROUTE_TRASH_RETENTION_DAYS} days so you
+                  can restore it.
+                </p>
+              ) : (
+                <ul className="planner-trash-list" aria-label="Deleted routes">
+                  {deletedRoutes.map((entry) => {
+                    const count = entry.plan.waypoints.length;
+                    const days = routeTrashDaysLeft(entry);
+                    const stays = days <= 0 ? 'last day' : `${days} day${days === 1 ? '' : 's'} left`;
+                    const confirming = confirmPurgeId === entry.id;
+                    return (
+                      <li key={entry.id} className="planner-trash-item">
+                        <div className="planner-trash-info">
+                          <strong className="planner-trash-name">{entry.name}</strong>
+                          <span className="planner-trash-meta">
+                            Deleted {deletedWhen(entry.deletedAt)} · {count} waypoint{count === 1 ? '' : 's'} · {stays}
+                          </span>
+                        </div>
+                        <div className="planner-trash-actions">
+                          {confirming ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn danger solid"
+                                onClick={() => purgeDeletedRoute(entry.id)}
+                              >
+                                Yes, delete forever
+                              </button>
+                              <button type="button" className="btn" onClick={() => setConfirmPurgeId(null)} autoFocus>
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                className="btn accent"
+                                onClick={() => restoreDeletedRoute(entry.id)}
+                                title={`Restore “${entry.name}” as a route for this robot`}
+                              >
+                                Restore
+                              </button>
+                              <button
+                                type="button"
+                                className="btn danger"
+                                onClick={() => setConfirmPurgeId(entry.id)}
+                                title={`Delete “${entry.name}” for good`}
+                              >
+                                Delete forever
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
         </div>
       </section>
 

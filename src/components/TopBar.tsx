@@ -18,8 +18,10 @@ interface Props {
   robotName: string;
   savedLabel: string;
   storageOk: boolean;
-  /** Another tab is the editor; this tab does not save. */
+  /** Another tab is the editor, or a team viewer is signed in; this tab does not save. */
   readOnly?: boolean;
+  /** Tooltip that explains why saving is off. */
+  readOnlyTitle?: string;
   view: AppView;
   programCount: number;
   robotCount: number;
@@ -45,6 +47,7 @@ export function TopBar({
   savedLabel,
   storageOk,
   readOnly = false,
+  readOnlyTitle,
   view,
   programCount,
   robotCount,
@@ -102,7 +105,7 @@ export function TopBar({
           role="status"
           title={
             readOnly
-              ? 'Another tab is the editor. Select Use this tab to edit and save here.'
+              ? readOnlyTitle ?? 'Another tab is the editor. Select Use this tab to edit and save here.'
               : storageOk
                 ? 'Your work is saved in this browser'
                 : 'Browser storage is full or blocked. Save a backup file in My robots.'

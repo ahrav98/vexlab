@@ -1,9 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ChangeEvent } from 'react';
 import type { AppliedAiFix, Robot } from '../types';
 import { platformName } from '../codegen';
 import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
 import { PROGRAM_MAX_CHARS } from '../programEdit';
+import {
+  PROGRAM_NAME_MAX,
+  cleanImportedCode,
+  cleanImportedName,
+  describeImportCheck,
+  importedCodeProblem,
+  readProgramFile,
+  uniqueProgramName,
+} from '../programImport';
 import { loadSelectedProgram, saveSelectedProgram } from '../storage';
 import { CodeBlock } from './CodeBlock';
 import { ProgramDryRun } from './ProgramDryRun';
@@ -22,6 +32,8 @@ interface Props {
   onSaveCode?: (programId: string, code: string) => boolean | void;
   /** Make a copy of a saved program. Return the new program id to select it. */
   onDuplicate?: (programId: string) => string | void;
+  /** Save pasted or loaded code as a new program. Return the new program id, or null when it was not saved. */
+  onImportProgram?: (name: string, code: string) => string | null;
 }
 
 function when(ts: number): string {
@@ -39,6 +51,7 @@ export function ProgramsView({
   onUndoProgramFix,
   onSaveCode,
   onDuplicate,
+  onImportProgram,
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(() => loadSelectedProgram(robot.id));
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -47,6 +60,12 @@ export function ProgramsView({
   const [draft, setDraft] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [dryRunOpen, setDryRunOpen] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
+  const [importName, setImportName] = useState('');
+  const [importCode, setImportCode] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
+  const importFileRef = useRef<HTMLInputElement | null>(null);
   const programs = robot.programs ?? [];
   const active = programs.find((p) => p.id === selectedId) ?? programs[0] ?? null;
   const check = active && !editing ? checkCode(robot, active.code) : null;
@@ -54,9 +73,33 @@ export function ProgramsView({
   const draftCheck = editing ? checkCode(robot, draft) : null;
   const draftProblemCount = draftCheck && draftCheck.applicable ? draftCheck.warnings.length : 0;
   const draftHasError = Boolean(draftCheck?.warnings.some((w) => w.level === 'error'));
+  // Live code check for the import / paste panel.
+  const importClean = importOpen ? cleanImportedCode(importCode) : '';
+  const importProblem = importClean ? importedCodeProblem(importClean) : null;
+  const importCheck = importOpen && importClean && !importProblem ? checkCode(robot, importClean) : null;
+  const importWarnings = importCheck && importCheck.applicable ? importCheck.warnings : [];
+  const importHasError = Boolean(importCheck?.warnings.some((w) => w.level === 'error'));
+  const importCheckText = importOpen ? describeImportCheck(importCheck, importClean) : '';
+  const importCheckClass = !importClean
+    ? 'program-edit-check'
+    : importProblem
+      ? 'program-edit-check bad'
+      : importCheck?.applicable
+        ? importWarnings.length === 0
+          ? 'program-edit-check'
+          : importHasError
+            ? 'program-edit-check bad'
+            : 'program-edit-check warn'
+        : 'program-edit-check';
 
   useEffect(() => {
     setSelectedId(loadSelectedProgram(robot.id));
+    // A different robot starts with the import panel closed and empty.
+    setImportOpen(false);
+    setImportName('');
+    setImportCode('');
+    setImportError(null);
+    setImportNotice(null);
   }, [robot.id]);
 
   // Switching programs or changing the saved code closes the editor and holds fresh code.
@@ -89,12 +132,88 @@ export function ProgramsView({
 
   function startEdit() {
     if (!active || !onSaveCode) return;
+    closeImport();
     setDraft(active.code);
     setEditError(null);
     setEditing(true);
     setDryRunOpen(false);
     setConfirmId(null);
     setConfirmDownload(false);
+  }
+
+  function openImport() {
+    setEditing(false);
+    setDraft(active?.code ?? '');
+    setEditError(null);
+    setImportError(null);
+    setImportNotice(null);
+    setDryRunOpen(false);
+    setConfirmId(null);
+    setConfirmDownload(false);
+    setImportOpen(true);
+  }
+
+  function closeImport() {
+    setImportOpen(false);
+    setImportName('');
+    setImportCode('');
+    setImportError(null);
+    setImportNotice(null);
+  }
+
+  async function onImportFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setImportError(null);
+    setImportNotice(null);
+    const result = await readProgramFile(file);
+    if (!result.ok) {
+      setImportError(result.error);
+      return;
+    }
+    setImportCode(result.code);
+    // Use the file name only when the name box is empty, so a typed name is never lost.
+    setImportName((current) => (current.trim() ? current : result.name));
+    setImportNotice(`Loaded "${file.name}". Check the code, then save it to Programs.`);
+  }
+
+  function saveImport() {
+    if (!onImportProgram) return;
+    const code = cleanImportedCode(importCode);
+    const problem = importedCodeProblem(code);
+    if (problem) {
+      setImportError(problem);
+      return;
+    }
+    const name = uniqueProgramName(cleanImportedName(importName), programs.map((p) => p.name));
+    const id = onImportProgram(name, code);
+    if (typeof id !== 'string' || !id) {
+      setImportError('The program could not be saved. It may already be in Programs, or Programs may be full (30).');
+      return;
+    }
+    setImportError(null);
+    setImportNotice(null);
+    setImportOpen(false);
+    setImportName('');
+    setImportCode('');
+    setSelectedId(id);
+    saveSelectedProgram(robot.id, id);
+    setConfirmId(null);
+    setConfirmDownload(false);
+    setEditing(false);
+    setDryRunOpen(false);
+  }
+
+  function dryRunImport() {
+    const code = cleanImportedCode(importCode);
+    const problem = importedCodeProblem(code);
+    if (problem) {
+      setImportError(problem);
+      return;
+    }
+    setImportError(null);
+    onPreview(code);
   }
 
   function cancelEdit() {
@@ -136,28 +255,175 @@ export function ProgramsView({
         <div>
           <h1>Programs</h1>
           <p>
-            Saved code for <strong>{robot.name || 'Untitled Robot'}</strong>. Edit or duplicate a program, download a .py
-            file for VEXcode, or dry run it on the Builder grid.
+            Saved code for <strong>{robot.name || 'Untitled Robot'}</strong>. Paste or import VEXcode Python, edit or
+            duplicate a program, download a .py file for VEXcode, or dry run it on the Builder grid.
           </p>
         </div>
         <div className="programs-head-actions">
           <WiringSheetButton robot={robot} />
+          {(importOpen || programs.length > 0) && (
+            <button
+              type="button"
+              className={importOpen ? 'btn accent' : 'btn'}
+              aria-expanded={importOpen}
+              aria-controls={importOpen ? 'program-import-panel' : undefined}
+              onClick={() => (importOpen ? closeImport() : openImport())}
+            >
+              {importOpen ? 'Close import' : 'Import or paste code'}
+            </button>
+          )}
           <button type="button" className="btn" onClick={onGoAi}>
             Make code in AI
           </button>
         </div>
       </div>
 
+      {importOpen && (
+        <section id="program-import-panel" className="panel program-import-panel" aria-label="Import or paste code">
+          <div className="program-import-head">
+            <div>
+              <h2>Import or paste code</h2>
+              <p className="program-import-tip">
+                Paste VEXcode Python or load a .py file. Check it against this robot, dry run it, then save it to
+                Programs.
+              </p>
+            </div>
+            <div className="program-import-file">
+              <button type="button" className="btn" onClick={() => importFileRef.current?.click()}>
+                Load .py file
+              </button>
+              <input
+                ref={importFileRef}
+                className="visually-hidden"
+                type="file"
+                accept=".py,.txt,text/x-python,text/plain"
+                aria-label="Load .py file"
+                onChange={(e) => void onImportFile(e)}
+              />
+            </div>
+          </div>
+
+          {importNotice && (
+            <p className="program-import-notice" role="status">
+              {importNotice}
+            </p>
+          )}
+
+          <label className="field program-import-name">
+            <span className="field-label">Program name</span>
+            <input
+              className="text-input"
+              value={importName}
+              maxLength={PROGRAM_NAME_MAX}
+              placeholder="Imported program"
+              onChange={(e) => {
+                setImportName(e.target.value);
+                if (importError) setImportError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeImport();
+                }
+              }}
+            />
+          </label>
+
+          <label className="field-label" htmlFor="program-import-code">
+            VEXcode Python
+          </label>
+          <textarea
+            id="program-import-code"
+            className="program-editor-textarea program-import-textarea"
+            value={importCode}
+            rows={14}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoCorrect="off"
+            wrap="off"
+            placeholder={'from vex import *\n\nbrain = Brain()\n'}
+            aria-describedby="program-import-check"
+            onChange={(e) => {
+              setImportCode(e.target.value);
+              if (importError) setImportError(null);
+            }}
+            onKeyDown={(e) => {
+              // Ctrl+Enter or Cmd+Enter saves pasted code from the keyboard.
+              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                e.preventDefault();
+                saveImport();
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault();
+                closeImport();
+              }
+            }}
+          />
+          <p id="program-import-check" className={importCheckClass}>
+            {importCheckText}
+          </p>
+          {importWarnings.length > 0 && (
+            <ul className="program-import-warnings" aria-label="Code check problems">
+              {importWarnings.slice(0, 8).map((w, i) => (
+                <li key={`${w.line}-${i}`} className={`program-import-warning ${w.level}`}>
+                  <span className="program-import-warning-line">Line {w.line}</span>
+                  <span>{w.message}</span>
+                </li>
+              ))}
+              {importWarnings.length > 8 && (
+                <li className="program-import-warning more">
+                  and {importWarnings.length - 8} more. Save the program to see all problems.
+                </li>
+              )}
+            </ul>
+          )}
+          {importError && (
+            <p className="program-import-error" role="alert">
+              {importError}
+            </p>
+          )}
+          <div className="program-import-actions">
+            <button
+              type="button"
+              className="btn primary"
+              onClick={saveImport}
+              disabled={!onImportProgram}
+              title={onImportProgram ? 'Save this code as a new program' : 'Saving is not available here'}
+            >
+              Save to Programs
+            </button>
+            <button type="button" className="btn" onClick={dryRunImport} disabled={!importClean}>
+              Dry run on grid
+            </button>
+            <button type="button" className="btn" onClick={closeImport}>
+              Cancel
+            </button>
+          </div>
+          <p className="program-edit-hint">
+            Ctrl+Enter saves and Esc closes the import panel. Code check compares this code with the parts and ports on
+            this robot. You can save it and fix problems later.
+          </p>
+        </section>
+      )}
+
       {programs.length === 0 || !active ? (
         <section className="panel programs-empty">
           <h2>No saved programs yet</h2>
           <p>
             Ask for code in Code Mode or Blend. Then press <strong>Save</strong> on the code block to keep it here. You can
-            rename, edit, or duplicate it, download it as a .py file, and dry run it.
+            also paste code or load a .py file you already have. Rename, edit, or duplicate a program, download it as a
+            .py file, and dry run it.
           </p>
-          <button type="button" className="btn primary" onClick={onGoAi}>
-            Go to AI
-          </button>
+          <div className="programs-empty-actions">
+            <button type="button" className="btn primary" onClick={onGoAi}>
+              Go to AI
+            </button>
+            {!importOpen && (
+              <button type="button" className="btn" onClick={openImport}>
+                Import or paste code
+              </button>
+            )}
+          </div>
         </section>
       ) : (
         <div className="programs-layout">

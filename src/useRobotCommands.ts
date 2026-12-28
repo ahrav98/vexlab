@@ -30,7 +30,7 @@ import { placeScannedParts } from './photoBuild';
 import type { ScannedPart } from './photoBuild';
 import { addAutoVersion, importVersions, loadVersionMap } from './versionStore';
 import { addProgramTrash, addRobotTrash, loadTrash, takeProgramFromTrash, takeRobotFromTrash } from './trash';
-import { duplicateProgram, editProgramCode } from './programEdit';
+import { PROGRAM_MAX_CHARS, duplicateProgram, editProgramCode } from './programEdit';
 import { autoSetupDriveRobot } from './guide';
 import { tabWritesAllowed } from './tabSync';
 import { designToPlacedParts } from './design';
@@ -143,6 +143,49 @@ export function useRobotCommands({
     changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
     showToast(`Saved to Programs as "${program.name}".`);
     return true;
+  }
+
+  /** Save pasted or imported code as a new program under the given name. Returns the new program id. */
+  function importProgram(name: string, code: string): string | null {
+    const cur = robotRef.current;
+    const programs = cur.programs ?? [];
+    const clean = code.trim();
+    if (!clean) {
+      showToast('Paste or load some code first.');
+      return null;
+    }
+    if (code.length > PROGRAM_MAX_CHARS) {
+      showToast('That program is too long. Keep it under 30,000 characters.');
+      return null;
+    }
+    if (programs.some((p) => p.code.trim() === clean)) {
+      showToast('This code is already in Programs.');
+      return null;
+    }
+    if (programs.length >= 30) {
+      showToast('Programs is full (30). Delete one in Programs first.');
+      return null;
+    }
+    const base = (name || '').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Imported program';
+    const names = new Set(programs.map((p) => p.name.trim().toLowerCase()));
+    let finalName = base;
+    let n = 2;
+    while (names.has(finalName.toLowerCase())) {
+      const suffix = ` (${n})`;
+      finalName = `${base.slice(0, 60 - suffix.length).trimEnd()}${suffix}`;
+      n += 1;
+    }
+    const program: SavedProgram = {
+      id: newId(),
+      name: finalName,
+      code,
+      platform: robotPlatform(cur),
+      request: '',
+      createdAt: Date.now(),
+    };
+    changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
+    showToast(`Saved to Programs as "${program.name}".`);
+    return program.id;
   }
 
   function renameProgram(programId: string, name: string) {
@@ -625,6 +668,7 @@ export function useRobotCommands({
   return {
     applyTemplate,
     saveProgram,
+    importProgram,
     saveEditedProgram,
     duplicateSavedProgram,
     renameProgram,
