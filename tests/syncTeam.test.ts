@@ -529,6 +529,25 @@ test('team workspace: invites, roles, viewer limits, member edits, and leaving',
   assert.equal(conflict.status, 409);
   assert.deepEqual(conflict.json, { ok: false, error: 'Leave your current team workspace first.' });
 
+  // An owner with members or open invite codes cannot join another workspace either.
+  const ownerJoin = await call(sync.baseUrl, '/join', {
+    method: 'POST',
+    cookie: owner.cookie,
+    body: { code: invite2.json.invite.code },
+  });
+  assert.equal(ownerJoin.status, 409);
+  assert.deepEqual(ownerJoin.json, {
+    ok: false,
+    error: 'Remove team members and revoke invite codes before joining another workspace.',
+  });
+  const ownerWithInviteJoin = await call(sync.baseUrl, '/join', {
+    method: 'POST',
+    cookie: owner2.cookie,
+    body: { code: editorCode },
+  });
+  assert.equal(ownerWithInviteJoin.status, 409);
+  assert.equal(ownerWithInviteJoin.json.error, 'Remove team members and revoke invite codes before joining another workspace.');
+
   // A viewer joins and can only read.
   const joinedViewer = await call(sync.baseUrl, '/join', {
     method: 'POST',

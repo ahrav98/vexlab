@@ -205,3 +205,86 @@ test('the printable design sheet opens in a new tab with parts and ports', async
   await sheet.close();
   await expect(designSheetButton).toBeVisible();
 });
+
+test('keyboard part moves wait while a dialog is open', async ({ page }) => {
+  await openApp(page);
+  await addFirstLibraryPart(page, 'motor');
+  const placed = page.locator('.placed').first();
+  const before = await placed.getAttribute('aria-label');
+  expect(before).toContain('column 1, row 1');
+  await placed.focus();
+  await page.keyboard.press('Enter');
+
+  // Open the Sync window and press keys with focus inside the dialog. The part must stay put.
+  await page.locator('button.sync-btn').click();
+  const dialog = page.getByRole('dialog', { name: 'Sync your phone and computer' });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Sign in', exact: true }).first().click();
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.placed')).toHaveCount(1);
+  await expect(placed).toHaveAttribute('aria-label', before as string);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // After the dialog closes, the arrow key moves the selected part again.
+  await page.keyboard.press('ArrowRight');
+  await expect(placed).toHaveAttribute('aria-label', /column 2, row 1/);
+});
+
+test('a dry run started from the guide takes the arrow keys, not the selected part', async ({ page }) => {
+  await openApp(page);
+  await addFirstLibraryPart(page, 'motor');
+
+  // Save a driver-control program so the guide can start a Builder dry run.
+  await openView(page, 'Programs');
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  const panel = page.locator('[aria-label="Import or paste code"]');
+  await expect(panel).toBeVisible();
+  await panel.getByPlaceholder('Imported program').fill('Dry run demo');
+  await panel.locator('textarea').fill(
+    [
+      'from vex import *',
+      '',
+      'brain = Brain()',
+      'left_motor = Motor(Ports.PORT1)',
+      'right_motor = Motor(Ports.PORT2)',
+      'controller = Controller()',
+      '',
+      'def driver_control():',
+      '    while True:',
+      '        left_motor.set_velocity(controller.axis3.position(), PERCENT)',
+      '        right_motor.set_velocity(controller.axis2.position(), PERCENT)',
+      '        left_motor.spin(FORWARD)',
+      '        right_motor.spin(FORWARD)',
+      '        wait(20, MSEC)',
+      '',
+      'def autonomous():',
+      '    pass',
+      '',
+      'competition = Competition(driver_control, autonomous)',
+    ].join('\n'),
+  );
+  await panel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as');
+
+  // Back in Builder, select the placed motor, then start the dry run from the guide.
+  await openView(page, 'Builder');
+  const placed = page.locator('.placed').first();
+  const before = await placed.getAttribute('aria-label');
+  await placed.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.topbar').getByRole('button', { name: 'Guide' }).click();
+  const guide = page.locator('.guide-panel');
+  await expect(guide).toBeVisible();
+  await guide.getByRole('button', { name: /Dry run the code/ }).click();
+  await guide.getByRole('button', { name: 'Dry run a saved program' }).click();
+  await expect(page.locator('.dryrun-bar')).toBeVisible();
+  await expect(guide).toHaveCount(0);
+
+  // The arrow keys and Delete must not move or remove the selected part during the dry run.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('Delete');
+  await expect(page.locator('.placed')).toHaveCount(1);
+  await expect(placed).toHaveAttribute('aria-label', before as string);
+});

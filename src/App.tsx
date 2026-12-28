@@ -87,7 +87,7 @@ export default function App() {
     canUndo,
     canRedo,
     showToast,
-    shortcutsEnabled: view === 'builder' && !shareUrl,
+    shortcutsEnabled: view === 'builder' && !shareUrl && !syncOpen && !versionsOpen && !trashOpen,
   });
 
   const commands = useRobotCommands({

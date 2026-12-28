@@ -436,10 +436,16 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
     const rawAccounts = Array.isArray(parsed.accounts) ? parsed.accounts : [];
     const rawSessions = Array.isArray(parsed.sessions) ? parsed.sessions : [];
     const accounts: { record: AccountRecord; revision: number; updatedAt: number | null }[] = [];
+    const seenIds = new Set<string>();
+    const seenKeys = new Set<string>();
     for (const raw of rawAccounts) {
       if (!isPlainObject(raw)) continue;
       if (typeof raw.id !== 'string' || typeof raw.name !== 'string' || typeof raw.nameKey !== 'string') continue;
       if (typeof raw.salt !== 'string' || typeof raw.passHash !== 'string') continue;
+      // Skip duplicate legacy rows so one bad record cannot block the whole migration.
+      if (seenIds.has(raw.id) || seenKeys.has(raw.nameKey)) continue;
+      seenIds.add(raw.id);
+      seenKeys.add(raw.nameKey);
       accounts.push({
         record: {
           id: raw.id,
@@ -468,45 +474,42 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
         expiresAt: raw.expiresAt,
       });
     }
-    try {
-      transaction(() => {
-        for (const item of accounts) {
-          const a = item.record;
+    // If this throws, loadStore closes the database and the next request tries again. The old files stay in place.
+    transaction(() => {
+      for (const item of accounts) {
+        const a = item.record;
+        runSql(
+          'INSERT OR IGNORE INTO accounts (id, name, name_key, salt, pass_hash, created_at) VALUES (?,?,?,?,?,?)',
+          a.id,
+          a.name,
+          a.nameKey,
+          a.salt,
+          a.passHash,
+          a.createdAt,
+        );
+        const legacyState = readLegacyStateFile(a.id);
+        const revision = Math.max(item.revision, legacyState?.revision ?? 0);
+        const updatedAt = legacyState?.updatedAt ?? item.updatedAt;
+        if (revision > 0 || legacyState?.state) {
           runSql(
-            'INSERT OR IGNORE INTO accounts (id, name, name_key, salt, pass_hash, created_at) VALUES (?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO states (account_id, revision, state_json, updated_at) VALUES (?,?,?,?)',
             a.id,
-            a.name,
-            a.nameKey,
-            a.salt,
-            a.passHash,
-            a.createdAt,
-          );
-          const legacyState = readLegacyStateFile(a.id);
-          const revision = Math.max(item.revision, legacyState?.revision ?? 0);
-          const updatedAt = legacyState?.updatedAt ?? item.updatedAt;
-          if (revision > 0 || legacyState?.state) {
-            runSql(
-              'INSERT OR REPLACE INTO states (account_id, revision, state_json, updated_at) VALUES (?,?,?,?)',
-              a.id,
-              revision,
-              legacyState?.state ? JSON.stringify(legacyState.state) : null,
-              updatedAt,
-            );
-          }
-        }
-        for (const s of sessions) {
-          runSql(
-            'INSERT OR IGNORE INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?,?,?,?)',
-            s.tokenHash,
-            s.accountId,
-            s.createdAt,
-            s.expiresAt,
+            revision,
+            legacyState?.state ? JSON.stringify(legacyState.state) : null,
+            updatedAt,
           );
         }
-      });
-    } catch {
-      // The transaction rolled back. The old files stay in place for the next try.
-    }
+      }
+      for (const s of sessions) {
+        runSql(
+          'INSERT OR IGNORE INTO sessions (token_hash, account_id, created_at, expires_at) VALUES (?,?,?,?)',
+          s.tokenHash,
+          s.accountId,
+          s.createdAt,
+          s.expiresAt,
+        );
+      }
+    });
   }
 
   function pruneSessions(): void {
@@ -1227,6 +1230,12 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
       throw new SyncError(409, 'Leave your current team workspace first.');
     }
     if (owner.id === account.id) throw new SyncError(400, 'You already own this workspace.');
+    // An owner with members or open invite codes must close their own team first, or they lose control of it.
+    const ownMember = oneRow<{ member_id: string }>('SELECT member_id FROM memberships WHERE owner_id = ? LIMIT 1', account.id);
+    const ownInvite = oneRow<{ code: string }>('SELECT code FROM invites WHERE owner_id = ? LIMIT 1', account.id);
+    if (ownMember || ownInvite) {
+      throw new SyncError(409, 'Remove team members and revoke invite codes before joining another workspace.');
+    }
     const role = memberRole(invite.role);
     runSql('INSERT INTO memberships (member_id, owner_id, role, joined_at) VALUES (?,?,?,?)', account.id, owner.id, role, now());
     joinFailures.delete(ip);

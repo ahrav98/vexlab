@@ -46,6 +46,8 @@ export function useBuilderShortcuts({
             target.isContentEditable),
       );
       if (typing || !enabled) return;
+      // A dialog covers the builder: keys belong to the dialog, not to the robot behind it.
+      if (target?.closest('.guide-panel') || document.querySelector('.modal-backdrop')) return;
       const mod = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       if (mod && !e.altKey && key === 'z') {
@@ -96,5 +98,5 @@ export function useBuilderShortcuts({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [enabled, selectedId]);
+  }, [enabled, selectedId, dryRunActive]);
 }
