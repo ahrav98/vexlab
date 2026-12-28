@@ -20,6 +20,7 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
   const {
     selectedId,
     selectPart,
+    announcement,
     gridRef,
     view,
     setView,
@@ -33,6 +34,10 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
     toggleDryRunPlay,
     restartDryRun,
     closeDryRun,
+    driveMove,
+    pressDriverAction,
+    triggerDriverSensor,
+    endDriverLoop,
     startNewDrag,
     placeFromLibrary,
     startMoveDrag,
@@ -48,6 +53,9 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
     <main className="workspace">
       <Library onStartDrag={startNewDrag} onPlace={placeFromLibrary} />
       <section className="panel canvas-panel" aria-label="Robot builder">
+        <span className="visually-hidden" role="status" aria-live="polite" aria-atomic="true">
+          {announcement}
+        </span>
         <div className="canvas-top">
           <span className="canvas-title">
             Build area <span className="muted">· 16 × 12 grid</span>
@@ -107,6 +115,11 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
             playing={dryRunBar.playing}
             atEnd={dryRunBar.atEnd}
             note={dryRunBar.note}
+            driver={dryRunBar.driver}
+            onDrive={driveMove}
+            onDriverAction={pressDriverAction}
+            onDriverSensor={triggerDriverSensor}
+            onEndDriver={endDriverLoop}
             onTogglePlay={toggleDryRunPlay}
             onRestart={restartDryRun}
             onClose={closeDryRun}

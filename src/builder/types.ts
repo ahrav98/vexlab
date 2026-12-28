@@ -1,6 +1,6 @@
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { ChangeOptions } from '../history';
-import type { SimFrame } from '../simulator';
+import type { DriverAction, DriverInput, DriverStop, SimFrame } from '../simulator';
 import type { PlacedPart, RobotHardware, Rotation } from '../types';
 
 export type BuilderView = '2d' | '3d';
@@ -41,6 +41,19 @@ export interface DryRunBarInfo {
   atEnd: boolean;
   /** Hardware and preview scale note shown in the bar. */
   note?: string;
+  /** Controls for an interactive driver-control loop, when one is on screen. */
+  driver?: DryRunDriverInfo | null;
+}
+
+/** What the dry-run bar needs to show live driver controls and their state. */
+export interface DryRunDriverInfo {
+  /** What just happened, for example "Drove forward" or "Bumper Switch pressed — driver loop stopped." */
+  status: string;
+  ended: boolean;
+  hasDrive: boolean;
+  mapping: string[];
+  actions: DriverAction[];
+  stops: DriverStop[];
 }
 
 export interface SimMarker {
@@ -54,6 +67,8 @@ export interface SimMarker {
 export interface BuilderApi {
   selectedId: string | null;
   selectPart: (id: string | null) => void;
+  /** Spoken text for the last keyboard action, for a live region. */
+  announcement: string;
   gridRef: RefObject<HTMLDivElement | null>;
   view: BuilderView;
   setView: (view: BuilderView) => void;
@@ -67,6 +82,14 @@ export interface BuilderApi {
   toggleDryRunPlay: () => void;
   restartDryRun: () => void;
   closeDryRun: () => void;
+  /** Move the marker one step during an interactive driver-control dry run. */
+  driveMove: (input: DriverInput) => void;
+  /** Press one of the code's controller button actions. */
+  pressDriverAction: (actionId: string) => void;
+  /** Simulate one of the sensor conditions that ends the driver loop. */
+  triggerDriverSensor: (stopId: string) => void;
+  /** End the driver loop without a sensor. */
+  endDriverLoop: () => void;
   startNewDrag: (partId: string, e: ReactPointerEvent<HTMLElement>) => void;
   placeFromLibrary: (partId: string) => void;
   startMoveDrag: (instanceId: string, e: ReactPointerEvent<HTMLElement>) => void;

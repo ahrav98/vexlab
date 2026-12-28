@@ -2,6 +2,7 @@ import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 import type { Robot } from '../types';
 import type { SimMarker } from '../builder/types';
 import { CATEGORY_META, CELL, COLS, ROWS, dims, getPart } from '../parts';
+import { partAriaLabel } from '../builder/keyboardMove';
 import { PartArt } from './PartArt';
 
 interface Props {
@@ -69,8 +70,9 @@ export function BuilderGrid({
               key={p.id}
               role="button"
               tabIndex={0}
-              aria-label={`${p.label}${p.port ? `, port ${p.port}` : ''}`}
+              aria-label={partAriaLabel(p)}
               aria-pressed={selected}
+              aria-keyshortcuts="ArrowLeft ArrowRight ArrowUp ArrowDown R Delete"
               className={selected ? 'placed selected' : 'placed'}
               style={{
                 left: p.x * CELL + 2,

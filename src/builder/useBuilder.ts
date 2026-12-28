@@ -34,6 +34,8 @@ export function useBuilder({
 }: Options): UseBuilderResult {
   const [view, setView] = useState<BuilderView>('2d');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  /** Spoken text for the last keyboard action. Shown in a live region for screen readers. */
+  const [announcement, setAnnouncement] = useState('');
   const dryRun = useDryRun();
 
   function selectPart(id: string | null) {
@@ -145,11 +147,14 @@ export function useBuilder({
     rotatePlaced,
     movePlaced,
     showToast,
+    announce: setAnnouncement,
+    dryRunActive: Boolean(dryRun.bar),
   });
 
   return {
     selectedId,
     selectPart,
+    announcement,
     gridRef: drag.gridRef,
     view,
     setView,
@@ -163,6 +168,10 @@ export function useBuilder({
     toggleDryRunPlay: dryRun.togglePlay,
     restartDryRun: dryRun.restart,
     closeDryRun: dryRun.close,
+    driveMove: dryRun.driveMove,
+    pressDriverAction: dryRun.pressDriverAction,
+    triggerDriverSensor: dryRun.triggerDriverSensor,
+    endDriverLoop: dryRun.endDriverLoop,
     startNewDrag: drag.startNewDrag,
     placeFromLibrary: drag.placeFromLibrary,
     startMoveDrag: drag.startMoveDrag,

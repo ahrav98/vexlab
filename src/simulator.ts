@@ -17,7 +17,44 @@ export type PlanStep =
       label: string;
       line?: number;
     }
-  | { kind: 'driver'; label: string; line?: number };
+  | { kind: 'driver'; label: string; line?: number; driver?: DriverLoop };
+
+/** One controller button action in a driver-control loop. */
+export interface DriverAction {
+  id: string;
+  /** Controller button name without the "button" prefix, for example "R1" or "A". */
+  button: string;
+  /** Motor that runs while the button is held. */
+  motor: string;
+  direction: 'forward' | 'reverse';
+  /** Short words for what the motor does, for example "Arm up". */
+  motorLabel: string;
+  /** On-screen button label, for example "Arm up (R1)". */
+  label: string;
+}
+
+/** One sensor condition that ends a driver-control loop. */
+export interface DriverStop {
+  id: string;
+  kind: 'bumper' | 'touch' | 'limit' | 'distance' | 'optical' | 'sensor';
+  /** Plain words for the condition the student simulates, for example "Bumper Switch pressed". */
+  label: string;
+}
+
+/** Controls and sensor stops found inside a driver-control loop. */
+export interface DriverLoop {
+  /** True when at least one control can be used in the dry run. */
+  interactive: boolean;
+  /** True when the controller sticks drive the robot. */
+  hasDrive: boolean;
+  /** Short lines that say what the code maps, for example "Left stick (axis3) drives left motor". */
+  mapping: string[];
+  actions: DriverAction[];
+  stops: DriverStop[];
+}
+
+/** One press on the on-screen driver controls. */
+export type DriverInput = 'forward' | 'backward' | 'left' | 'right';
 
 /** One frame of the dry-run timeline. x and y are in grid cells. */
 export interface SimFrame {
@@ -29,6 +66,8 @@ export interface SimFrame {
   duration: number;
   /** 1-based source code line for this step, when the plan came from parsed code. */
   line?: number;
+  /** Interactive driver controls, when this frame starts a driver-control loop. */
+  driver?: DriverLoop;
 }
 
 /** Preview scale: 6 inches of driving moves the marker one grid cell. */
@@ -207,6 +246,212 @@ function motionStepFor(motion: LoopMotion, what: string, sourceLine: number): Pl
   };
 }
 
+/** Short words for a motor action, used on driver-control buttons. */
+function driverMotorLabel(motor: string, direction: 'forward' | 'reverse'): string {
+  const pretty = motor.replace(/_+/g, ' ').trim() || 'motor';
+  if (/arm|lift|claw|hook/i.test(motor)) return direction === 'forward' ? 'Arm up' : 'Arm down';
+  if (/intake|roller|conveyor/i.test(motor)) return direction === 'forward' ? 'Intake collects' : 'Intake ejects';
+  return `${pretty} ${direction === 'forward' ? 'forward' : 'reverse'}`;
+}
+
+/** The stick axis in an expression, or the axis held in a variable. */
+function axisFromExpr(expr: string, variables: Map<string, string>): string | null {
+  const direct = expr.match(/\.(axis\d)\.position\s*\(\s*\)/i);
+  if (direct) return direct[1].toLowerCase();
+  const name = expr.trim();
+  return variables.get(name) ?? null;
+}
+
+/** Friendlier units for a distance value. */
+function stopUnits(raw: string): string {
+  const unit = raw.toUpperCase();
+  if (unit.startsWith('INCH')) return 'in.';
+  if (unit.startsWith('CM')) return 'cm';
+  if (unit.startsWith('MM')) return 'mm';
+  return raw.toLowerCase();
+}
+
+/** Read the sensor condition of an `if ...: break` line inside a driver loop. */
+function parseDriverStop(rawCondition: string): { kind: DriverStop['kind']; label: string } | null {
+  const cond = rawCondition.trim();
+  if (!cond) return null;
+
+  const press = cond.match(/(not\s+)?[A-Za-z_]\w*\.pressing\s*\(\s*\)/i);
+  if (press) {
+    const negated = Boolean(press[1]);
+    const nameMatch = cond.match(/([A-Za-z_]\w*)\.pressing\s*\(\s*\)/i);
+    const name = nameMatch ? nameMatch[1] : 'sensor';
+    const lower = name.toLowerCase();
+    const button = name.match(/^button([A-Za-z0-9]+)$/i);
+    if (button) return { kind: 'sensor', label: `Controller button ${button[1]} ${negated ? 'released' : 'pressed'}` };
+    if (/bumper/.test(lower)) return { kind: 'bumper', label: `Bumper Switch ${negated ? 'released' : 'pressed'}` };
+    if (/touch/.test(lower)) return { kind: 'touch', label: `Touch Sensor ${negated ? 'released' : 'pressed'}` };
+    if (/limit/.test(lower)) return { kind: 'limit', label: `Limit Switch ${negated ? 'released' : 'pressed'}` };
+    return { kind: 'sensor', label: `${name.replace(/_+/g, ' ')} ${negated ? 'released' : 'pressed'}` };
+  }
+
+  const distance = cond.match(/\.object_distance\s*\(\s*([A-Za-z]+)\s*\)\s*(>=|>|<=|<)\s*(-?[\d.]+)/i);
+  if (distance) {
+    const unit = stopUnits(distance[1]);
+    const value = round1(Math.abs(parseFloat(distance[3])));
+    const closer = distance[2] === '<' || distance[2] === '<=';
+    return {
+      kind: 'distance',
+      label: closer ? `Object within ${fmtDegrees(value)} ${unit}` : `Object farther than ${fmtDegrees(value)} ${unit}`,
+    };
+  }
+  if (/(not\s+)?[A-Za-z_]\w*\.is_object_detected\s*\(\s*\)/i.test(cond)) {
+    return { kind: 'distance', label: /\bnot\b/i.test(cond) ? 'No object in front' : 'Object detected' };
+  }
+
+  const colorSeen = cond.match(/is_color_detected\s*\(\s*Color\.([A-Za-z_]+)/i);
+  if (colorSeen) return { kind: 'optical', label: `Optical Sensor sees ${colorSeen[1].toLowerCase()}` };
+  const colorEq = cond.match(/Color\.([A-Za-z_]+)/i);
+  if (colorEq) {
+    const negated = /!=\s*Color\./i.test(cond) || /\bnot\b/i.test(cond);
+    const color = colorEq[1].toLowerCase();
+    return { kind: 'optical', label: negated ? `Optical Sensor no longer sees ${color}` : `Optical Sensor sees ${color}` };
+  }
+  if (/\.is_color_detected\s*\(/i.test(cond)) return { kind: 'optical', label: 'Optical Sensor sees a color' };
+  if (/\.color\s*\(\s*\)/i.test(cond)) return { kind: 'optical', label: 'Optical Sensor color changes' };
+
+  if (SENSOR_CONDITION.test(cond)) return { kind: 'sensor', label: 'Sensor condition is met' };
+  return null;
+}
+
+/**
+ * Read the controls in a joystick loop: stick axes that drive the robot, controller buttons
+ * that run a motor, and sensor checks that break out of the loop.
+ */
+function parseDriverLoop(bodyLines: string[]): DriverLoop {
+  const actions: DriverAction[] = [];
+  const stops: DriverStop[] = [];
+  const mapping: string[] = [];
+  const seenActions = new Set<string>();
+  const seenStops = new Set<string>();
+
+  // Names that hold a stick axis, for example speed = controller.axis3.position().
+  const variables = new Map<string, string>();
+  for (const line of bodyLines) {
+    const assign = line.match(/^\s*([A-Za-z_]\w*)\s*=\s*[A-Za-z_]\w*\.(axis\d)\.position\s*\(\s*\)/i);
+    if (assign) variables.set(assign[1], assign[2].toLowerCase());
+  }
+
+  // Sticks that set motor speed, or drive and turn with a stick value.
+  const axisTargets: Array<{ target: string; axis: string; kind: 'velocity' | 'drive' | 'turn' }> = [];
+  for (const line of bodyLines) {
+    const vel = line.match(
+      /^\s*([A-Za-z_]\w*)\.(set_velocity|set_drive_velocity|set_turn_velocity)\s*\(\s*([^,]+?)\s*,\s*PERCENT\b/i,
+    );
+    if (vel) {
+      const axis = axisFromExpr(vel[3], variables);
+      if (axis) {
+        const method = vel[2].toLowerCase();
+        const kind = method === 'set_drive_velocity' ? 'drive' : method === 'set_turn_velocity' ? 'turn' : 'velocity';
+        axisTargets.push({ target: vel[1], axis, kind });
+      }
+      continue;
+    }
+    const cont = line.match(/^\s*([A-Za-z_]\w*)\.(drive|turn)\s*\(/i);
+    if (cont && /\.axis\d\.position\s*\(\s*\)/i.test(line)) {
+      const axis = axisFromExpr(line, variables);
+      if (axis) axisTargets.push({ target: cont[1], axis, kind: cont[2].toLowerCase() === 'drive' ? 'drive' : 'turn' });
+    }
+  }
+
+  const pretty = (name: string): string => name.replace(/_+/g, ' ');
+  const driveable = axisTargets.filter((item) => !isMechanismName(item.target));
+  const leftAxis = driveable.find((item) => /left/i.test(item.target) && item.kind === 'velocity');
+  const rightAxis = driveable.find(
+    (item) => /right/i.test(item.target) && item.kind === 'velocity' && item.target !== leftAxis?.target,
+  );
+  const driveAxis = driveable.find((item) => item.kind === 'drive');
+  const turnAxis = driveable.find((item) => item.kind === 'turn');
+  let hasDrive = false;
+  if (leftAxis && rightAxis) {
+    hasDrive = true;
+    mapping.push(`Left stick (${leftAxis.axis}) drives ${pretty(leftAxis.target)}`);
+    mapping.push(`Right stick (${rightAxis.axis}) drives ${pretty(rightAxis.target)}`);
+  } else if (driveAxis) {
+    hasDrive = true;
+    mapping.push(`Stick (${driveAxis.axis}) drives ${pretty(driveAxis.target)}`);
+    if (turnAxis) mapping.push(`Stick (${turnAxis.axis}) turns ${pretty(turnAxis.target)}`);
+  } else if (leftAxis || rightAxis) {
+    const only = (leftAxis ?? rightAxis)!;
+    hasDrive = true;
+    mapping.push(`Stick (${only.axis}) drives ${pretty(only.target)}`);
+    const other = driveable.find((item) => item.target !== only.target);
+    if (other) mapping.push(`Stick (${other.axis}) drives ${pretty(other.target)}`);
+  } else if (driveable.length > 0) {
+    hasDrive = true;
+    const first = driveable[0];
+    mapping.push(`Stick (${first.axis}) drives ${pretty(first.target)}`);
+    const second = driveable.find((item) => item.target !== first.target);
+    if (second) mapping.push(`Stick (${second.axis}) drives ${pretty(second.target)}`);
+  }
+
+  // `if` / `elif` blocks: sensor checks that break, and controller buttons that run a motor.
+  for (let i = 0; i < bodyLines.length; i += 1) {
+    const line = bodyLines[i];
+    const ifMatch = line.match(/^\s*(?:el)?if\s+(.+?)\s*:\s*(.*)$/i);
+    if (!ifMatch) continue;
+    const condition = ifMatch[1].trim();
+    const inline = ifMatch[2].trim();
+    const indent = indentOf(line);
+    let block: string[];
+    if (inline) {
+      block = [inline];
+    } else {
+      block = [];
+      for (let j = i + 1; j < bodyLines.length; j += 1) {
+        const next = bodyLines[j];
+        if (!next.trim()) continue;
+        if (indentOf(next) <= indent) break;
+        block.push(next);
+      }
+    }
+    if (block.length === 0) continue;
+    const text = block.join('\n');
+    const breaks = /^\s*break\b/m.test(text);
+    if (breaks) {
+      const stop = parseDriverStop(condition);
+      if (stop && !seenStops.has(stop.label) && stops.length < 6) {
+        seenStops.add(stop.label);
+        stops.push({ id: `stop-${stops.length + 1}`, ...stop });
+      }
+      continue;
+    }
+    const button = condition.match(/\.(button[A-Za-z0-9]+)\.pressing\s*\(\s*\)/i);
+    if (!button || /^\s*not\b/i.test(condition)) continue;
+    const spin = text.match(/([A-Za-z_]\w*)\.(?:spin|spin_for)\s*\(\s*(FORWARD|REVERSE)\b/i);
+    if (!spin) continue;
+    const motor = spin[1];
+    if (/^(drivetrain|drive|robot)$/i.test(motor)) continue;
+    const direction = spin[2].toUpperCase() === 'REVERSE' ? 'reverse' : 'forward';
+    const buttonName = button[1].replace(/^button/i, '');
+    const key = `${buttonName}|${motor}|${direction}`;
+    if (seenActions.has(key) || actions.length >= 8) continue;
+    seenActions.add(key);
+    const motorLabel = driverMotorLabel(motor, direction);
+    actions.push({
+      id: `action-${actions.length + 1}`,
+      button: buttonName,
+      motor,
+      direction,
+      motorLabel,
+      label: `${motorLabel} (${buttonName})`,
+    });
+  }
+
+  return {
+    interactive: hasDrive || actions.length > 0 || stops.length > 0,
+    hasDrive,
+    mapping,
+    actions,
+    stops,
+  };
+}
+
 /**
  * Turn one while loop into a single step, or return null when it is not a loop worth showing.
  * motionBefore is a continuous drive started just before this loop, as in generated robot code.
@@ -220,8 +465,17 @@ function planLoop(
   const cond = condition.trim();
   const bodyText = bodyLines.join('\n');
 
-  // A joystick or controller loop (driver control) is a clear stop point for the dry run.
+  // A joystick or controller loop (driver control): read its sticks, buttons, and sensor stops.
   if (/^(true|1)$/i.test(cond) && (CONTROLLER_CONDITION.test(bodyText) || /set_velocity\s*\(/i.test(bodyText))) {
+    const driver = parseDriverLoop(bodyLines);
+    if (driver.interactive) {
+      return {
+        kind: 'driver',
+        label: driver.hasDrive ? 'Driver control loop (drive with the controls)' : 'Driver control loop (use the controls)',
+        line: sourceLine,
+        driver,
+      };
+    }
     return { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: sourceLine };
   }
 
@@ -467,7 +721,55 @@ export function buildTimeline(plan: PlanStep[], options?: HardwareOptions): SimF
       label,
       duration,
       ...(step.line !== undefined ? { line: step.line } : {}),
+      ...(step.kind === 'driver' && step.driver ? { driver: step.driver } : {}),
     });
   }
   return frames;
+}
+
+/** How far one driver-control press moves the marker, in grid cells. Rough preview: 3 in. */
+export const DRIVER_STEP_CELLS = 0.5;
+/** How far one driver-control press turns the marker. */
+export const DRIVER_TURN_DEGREES = 90;
+
+/** Where the marker is during a driver-control loop. */
+export interface DriverPosition {
+  x: number;
+  y: number;
+  heading: number;
+}
+
+/** Keep a heading in -180 to 180 degrees. */
+export function normalizeDriverHeading(degrees: number): number {
+  const norm = ((degrees % 360) + 360) % 360;
+  return norm > 180 ? norm - 360 : norm;
+}
+
+/** Move or turn the marker one step for a driver-control press. */
+export function applyDriverMove(
+  position: DriverPosition,
+  input: DriverInput,
+): { position: DriverPosition; label: string } {
+  if (input === 'left' || input === 'right') {
+    const delta = input === 'right' ? DRIVER_TURN_DEGREES : -DRIVER_TURN_DEGREES;
+    return {
+      position: { ...position, heading: normalizeDriverHeading(position.heading + delta) },
+      label: `Turned ${input} ${DRIVER_TURN_DEGREES}°`,
+    };
+  }
+  const sign = input === 'backward' ? -1 : 1;
+  const rad = (position.heading * Math.PI) / 180;
+  const nx = position.x + Math.sin(rad) * DRIVER_STEP_CELLS * sign;
+  const ny = position.y - Math.cos(rad) * DRIVER_STEP_CELLS * sign;
+  const cx = clamp(nx, 0.8, COLS - 0.8);
+  const cy = clamp(ny, 0.8, ROWS - 0.8);
+  const atEdge = Math.abs(cx - nx) > 0.02 || Math.abs(cy - ny) > 0.02;
+  return {
+    position: {
+      x: round1(cx * 100) / 100,
+      y: round1(cy * 100) / 100,
+      heading: position.heading,
+    },
+    label: atEdge ? `Drove ${input} (at the grid edge)` : `Drove ${input}`,
+  };
 }

@@ -88,16 +88,23 @@ test('parseProgramPlan shows a joystick loop as a driver step and a sensor loop 
     'drivetrain.spin_for(FORWARD, 90, DEGREES)',
     'left_motor.spin(FORWARD, 50, PERCENT)',
   ].join('\n');
-  assert.deepEqual(parseProgramPlan(code), [
-    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 1 },
-    {
-      kind: 'until',
-      direction: 'forward',
-      inches: 18,
-      label: 'Drive forward until an object is closer than 200 mm, then stop (rough)',
-      line: 5,
-    },
-  ]);
+  const plan = parseProgramPlan(code);
+  assert.equal(plan.length, 2);
+  const first = plan[0];
+  assert.equal(first.kind, 'driver');
+  if (first.kind === 'driver') {
+    assert.equal(first.label, 'Driver control loop (drive with the controls)');
+    assert.equal(first.line, 1);
+    assert.equal(first.driver?.interactive, true);
+    assert.equal(first.driver?.hasDrive, true);
+  }
+  assert.deepEqual(plan[1], {
+    kind: 'until',
+    direction: 'forward',
+    inches: 18,
+    label: 'Drive forward until an object is closer than 200 mm, then stop (rough)',
+    line: 5,
+  });
   assert.deepEqual(parseProgramPlan(''), []);
 });
 
@@ -237,11 +244,17 @@ test('parseProgramPlan skips gyro calibration, keeps fixed steps inside other lo
     '        left_motor.set_velocity(controller.axis3.position(), PERCENT)',
     '        wait(20, MSEC)',
   ].join('\n');
-  assert.deepEqual(parseProgramPlan(code), [
+  const parsed = parseProgramPlan(code);
+  assert.deepEqual(parsed.slice(0, 2), [
     { kind: 'drive', direction: 'forward', inches: 12, label: 'Drive forward 12 in.', line: 5 },
     { kind: 'wait', seconds: 0.5, label: 'Wait 0.5 s', line: 6 },
-    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 8 },
   ]);
+  assert.equal(parsed[2].kind, 'driver');
+  if (parsed[2].kind === 'driver') {
+    assert.equal(parsed[2].label, 'Driver control loop (drive with the controls)');
+    assert.equal(parsed[2].line, 8);
+    assert.deepEqual(parsed[2].driver?.mapping, ['Stick (axis3) drives left motor']);
+  }
 
   const nested = [
     'def autonomous():',
@@ -250,9 +263,18 @@ test('parseProgramPlan skips gyro calibration, keeps fixed steps inside other lo
     '            arm_motor.spin(FORWARD, 30, PERCENT)',
     '        wait(20, MSEC)',
   ].join('\n');
-  assert.deepEqual(parseProgramPlan(nested), [
-    { kind: 'driver', label: 'Driver control loop (joystick moves are not simulated)', line: 2 },
-  ]);
+  const nestedPlan = parseProgramPlan(nested);
+  assert.equal(nestedPlan.length, 1);
+  assert.equal(nestedPlan[0].kind, 'driver');
+  if (nestedPlan[0].kind === 'driver') {
+    assert.equal(nestedPlan[0].label, 'Driver control loop (use the controls)');
+    assert.equal(nestedPlan[0].line, 2);
+    assert.equal(nestedPlan[0].driver?.hasDrive, false);
+    assert.deepEqual(
+      nestedPlan[0].driver?.actions.map((action) => action.label),
+      ['Arm up (A)'],
+    );
+  }
 });
 
 test('buildTimeline moves the marker a rough amount for a sensor drive and stops at a driver step', () => {

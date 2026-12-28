@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { robotPlatform } from '../codegen';
 import { buildTimeline, parseProgramPlan } from '../simulator';
 import type { Robot } from '../types';
+import './dryrun.css';
 
 interface Props {
   robot: Robot;
@@ -9,11 +10,12 @@ interface Props {
   onClose: () => void;
 }
 
-const EMPTY_MESSAGE = 'No drive, turn, motor, sensor, or driver steps to dry run. Sensor loops show a rough marker move; joystick moves are not simulated.';
+const EMPTY_MESSAGE = 'No drive, turn, motor, sensor, or driver steps to dry run. Sensor loops show a rough marker move as one step.';
 
 /**
  * Step-linked dry run for a saved program. It plays the same rough timeline as the Builder
  * grid preview, highlights the current step, and highlights the code line that made it.
+ * An interactive driver-control loop waits: the student drives it on the Builder grid or skips it here.
  */
 export function ProgramDryRun({ robot, code, onClose }: Props) {
   const plan = useMemo(() => parseProgramPlan(code), [code]);
@@ -24,6 +26,7 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
   );
   const [index, setIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [driverDone, setDriverDone] = useState(false);
   const codeRef = useRef<HTMLDivElement | null>(null);
 
   const lastIndex = Math.max(0, frames.length - 1);
@@ -32,11 +35,13 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
   const activeStep = stepIndex >= 0 ? plan[stepIndex] : null;
   const activeLine = activeStep?.line ?? null;
   const currentFrame = frames[index] ?? null;
+  const interactiveDriver = Boolean(currentFrame?.driver?.interactive) && !driverDone;
 
   // A new code body or a new robot starts the preview again from the beginning.
   useEffect(() => {
     setIndex(0);
     setPlaying(true);
+    setDriverDone(false);
   }, [code, robot.id]);
 
   useEffect(() => {
@@ -47,11 +52,13 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
     }
     const frame = frames[index];
     if (!frame) return;
+    // An interactive driver loop waits for the student instead of the timer.
+    if (frame.driver?.interactive && !driverDone) return;
     const id = window.setTimeout(() => {
       setIndex((cur) => Math.min(cur + 1, frames.length - 1));
     }, frame.duration);
     return () => window.clearTimeout(id);
-  }, [playing, index, frames]);
+  }, [playing, index, frames, driverDone]);
 
   useEffect(() => {
     if (activeLine === null) return;
@@ -61,14 +68,32 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
   function restart() {
     setIndex(0);
     setPlaying(true);
+    setDriverDone(false);
+  }
+
+  /** Leave the driver step and continue with the rest of the program. */
+  function skipDriver() {
+    if (index < frames.length - 1) {
+      setDriverDone(false);
+      setIndex((cur) => Math.min(cur + 1, frames.length - 1));
+      setPlaying(true);
+      return;
+    }
+    // The driver loop is the last step. Mark it finished so the preview ends cleanly.
+    setDriverDone(true);
+    setPlaying(false);
   }
 
   const statusText =
     frames.length === 0
       ? 'Nothing to play'
-      : index === 0
-        ? 'Start position'
-        : `Step ${index} of ${plan.length}`;
+      : driverDone
+        ? 'Driver loop ended'
+        : interactiveDriver
+          ? 'Driver control loop · interactive'
+          : index === 0
+            ? 'Start position'
+            : `Step ${index} of ${plan.length}`;
 
   return (
     <section className="program-dryrun" aria-label="Step dry run">
@@ -81,14 +106,20 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
           </span>
         </div>
         <div className="program-dry-controls">
-          <button
-            type="button"
-            className="btn"
-            onClick={() => setPlaying((p) => !p)}
-            disabled={frames.length === 0 || atEnd}
-          >
-            {playing ? 'Pause' : 'Play'}
-          </button>
+          {interactiveDriver ? (
+            <button type="button" className="btn accent" onClick={skipDriver}>
+              {index < frames.length - 1 ? 'Skip driver loop' : 'Finish driver loop'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setPlaying((p) => !p)}
+              disabled={frames.length === 0 || atEnd}
+            >
+              {playing ? 'Pause' : 'Play'}
+            </button>
+          )}
           <button type="button" className="btn" onClick={restart} disabled={frames.length === 0}>
             Restart
           </button>
@@ -97,6 +128,13 @@ export function ProgramDryRun({ robot, code, onClose }: Props) {
           </button>
         </div>
       </div>
+
+      {interactiveDriver && (
+        <p className="program-dry-note">
+          Driver control is interactive. Press “Dry run on grid” to drive it with the on-screen controls, or press
+          “{index < frames.length - 1 ? 'Skip driver loop' : 'Finish driver loop'}” to continue here.
+        </p>
+      )}
 
       {frames.length === 0 ? (
         <p className="program-dry-empty">{EMPTY_MESSAGE}</p>
