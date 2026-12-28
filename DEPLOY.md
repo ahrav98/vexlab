@@ -85,14 +85,14 @@ Run `npm run train:vex` on your computer. Add `-- --help` to see options. The tr
 
 ## Host it on Render (free plan)
 
-The site name in `render.yaml` is `vexlab`. When that name is free, the public link is `https://vexlab.onrender.com`.
+The site name in `render.yaml` is `vex-lab`. When that name is free, the public link is `https://vex-lab.onrender.com`.
 
 1. Push this project to GitHub, to the default branch (usually `main`). If your local branch has another name, push it to `main` with `git push origin HEAD:main`. The included `.github/workflows/ci.yml` runs the type check, tests, build, and browser tests on each push and pull request.
 2. Make an account at https://render.com and connect your Git account.
 3. Press **New** → **Blueprint** and pick this repository and the branch you push to (usually `main`). Render reads `render.yaml`.
 4. Render asks for the values of `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `EXA_API_KEY` during setup. Paste the keys you have, or leave them blank and add them later in the service's **Environment** tab.
    Keys are optional. Without keys, the builder, starter robots, backup, share links, dry run, and the built-in code generator still work.
-5. Deploy and open the URL Render gives you. It looks like `https://vexlab.onrender.com`.
+5. Deploy and open the URL Render gives you. It looks like `https://vex-lab.onrender.com`.
 
 ### Automatic updates
 
@@ -100,7 +100,7 @@ The site name in `render.yaml` is `vexlab`. When that name is free, the public l
 
 - Watch each build on the service's **Deploys** page in the Render dashboard.
 - To deploy only after the GitHub Actions checks pass, change `autoDeployTrigger` to `checksPass` in `render.yaml`.
-- If `vexlab` is already taken, Render asks you for another name when you create the Blueprint. You can also change `name:` in `render.yaml`, or add a custom domain in Render after the deploy. The Freebuff preview link is set by Freebuff and cannot be renamed.
+- If `vex-lab` is already taken, Render asks you for another name when you create the Blueprint. You can also change `name:` in `render.yaml`, or add a custom domain in Render after the deploy. The Freebuff preview link is set by Freebuff and cannot be renamed.
 
 Notes:
 - The free plan sleeps after a while with no visits. The first visit then takes about a minute to wake up.

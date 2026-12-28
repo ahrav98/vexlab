@@ -1,6 +1,7 @@
 services:
   - type: web
-    name: vexlab
+    # The plain name vexlab is used by another OnRender service, so the link uses vex-lab.
+    name: vex-lab
     runtime: node
     plan: free
     # Deploy again by itself on each push to the linked branch (usually main).
