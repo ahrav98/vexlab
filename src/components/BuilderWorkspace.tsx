@@ -142,9 +142,20 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
           <LazyScene3D robot={robot} selectedId={selectedId} onSelect={selectPart} onMove={movePlaced} />
         )}
         <p className="canvas-foot">
-          {view === '2d'
-            ? 'Drag a part to move it, or select it to edit its name, port, role, or rotation. Arrow keys move it, R turns it, Delete removes it, and Ctrl+Z undoes.'
-            : '3D view: tap or drag a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'}
+          {view === '2d' ? (
+            <>
+              <span className="foot-wide">
+                Drag a part to move it, or select it to edit its name, port, role, or rotation. Arrow keys move it, R
+                turns it, Delete removes it, and Ctrl+Z undoes.
+              </span>
+              <span className="foot-phone">
+                Swipe the grid to see more columns. Drag a part to move it, or tap it to edit its name, port, role, or
+                rotation.
+              </span>
+            </>
+          ) : (
+            '3D view: tap or drag a library part to add it, drag a part to move it on the grid, and drag empty space to orbit.'
+          )}
         </p>
       </section>
       <Inspector

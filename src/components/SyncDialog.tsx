@@ -334,7 +334,12 @@ export function SyncDialog({ sync, onClose }: Props) {
         aria-labelledby="sync-title"
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 id="sync-title">{signedIn ? 'Live sync' : 'Sync your phone and computer'}</h2>
+        <div className="sync-head">
+          <h2 id="sync-title">{signedIn ? 'Live sync' : 'Sync your phone and computer'}</h2>
+          <button type="button" className="sync-close" aria-label="Close sync window" onClick={onClose}>
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
 
         {signedIn && sync.user ? (
           <>

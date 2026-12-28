@@ -40,25 +40,6 @@ export function BuilderGrid({
         }}
         onPointerDown={onBackdropPointerDown}
       >
-        {robot.parts.length === 0 && (
-          <div className="grid-hint">
-            <strong>Empty build area</strong>
-            <span>Drag a part from the library and drop it here. On a phone, tap a part.</span>
-            {templates && templates.length > 0 && onUseTemplate && (
-              <div className="grid-templates">
-                <span className="grid-templates-label">Or start from a template:</span>
-                <div className="grid-template-btns">
-                  {templates.map((t) => (
-                    <button key={t.id} type="button" className="chip" onClick={() => onUseTemplate(t.id)}>
-                      {t.short}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-
         {robot.parts.map((p) => {
           const part = getPart(p.partId);
           if (!part) return null;
@@ -111,6 +92,26 @@ export function BuilderGrid({
           </div>
         )}
       </div>
+
+      {/* Outside the grid so the message stays in the visible part of a phone screen. */}
+      {robot.parts.length === 0 && (
+        <div className="grid-hint">
+          <strong>Empty build area</strong>
+          <span>Drag a part from the library and drop it here. On a phone, tap a part.</span>
+          {templates && templates.length > 0 && onUseTemplate && (
+            <div className="grid-templates">
+              <span className="grid-templates-label">Or start from a template:</span>
+              <div className="grid-template-btns">
+                {templates.map((t) => (
+                  <button key={t.id} type="button" className="chip" onClick={() => onUseTemplate(t.id)}>
+                    {t.short}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

@@ -241,6 +241,55 @@
   border: 0;
 }
 
+/* Sticky title row so a phone can always close the long Sync window. */
+.sync-head {
+  position: sticky;
+  /* Offset by the modal padding so the bar sits flush at the top of the scrolling window. */
+  top: -20px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: -20px -20px 0;
+  padding: 14px 14px 10px 20px;
+  background: #121c2d;
+  border-radius: var(--radius) var(--radius) 0 0;
+}
+
+.sync-head h2 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 800;
+  min-width: 0;
+}
+
+.sync-close {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  color: var(--text);
+  font-size: 24px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sync-close:hover {
+  border-color: var(--blue-2);
+  background: var(--panel-3);
+}
+
+.sync-close:focus-visible {
+  outline: 2px solid var(--blue-2);
+  outline-offset: 2px;
+}
+
 @media (max-width: 480px) {
   .sync-details {
     grid-template-columns: 1fr;
@@ -248,5 +297,11 @@
 
   .sync-list-actions {
     margin-left: 0;
+  }
+
+  .sync-head {
+    top: -16px;
+    margin: -16px -16px 0;
+    padding: 12px 12px 10px 16px;
   }
 }
