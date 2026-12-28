@@ -87,7 +87,7 @@ Run `npm run train:vex` on your computer. Add `-- --help` to see options. The tr
 
 The site name in `render.yaml` is `vexlab`. When that name is free, the public link is `https://vexlab.onrender.com`.
 
-1. Push this project to GitHub, to the default branch (usually `main`). The included `.github/workflows/ci.yml` runs the type check, tests, build, and browser tests on each push and pull request.
+1. Push this project to GitHub, to the default branch (usually `main`). If your local branch has another name, push it to `main` with `git push origin HEAD:main`. The included `.github/workflows/ci.yml` runs the type check, tests, build, and browser tests on each push and pull request.
 2. Make an account at https://render.com and connect your Git account.
 3. Press **New** → **Blueprint** and pick this repository and the branch you push to (usually `main`). Render reads `render.yaml`.
 4. Render asks for the values of `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, and `EXA_API_KEY` during setup. Paste the keys you have, or leave them blank and add them later in the service's **Environment** tab.

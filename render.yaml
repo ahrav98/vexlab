@@ -6,7 +6,7 @@ services:
     # Deploy again by itself on each push to the linked branch (usually main).
     # Change to checksPass to deploy only after the GitHub Actions checks pass.
     autoDeployTrigger: commit
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/ai/status
     envVars:
