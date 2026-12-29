@@ -286,6 +286,21 @@ export function pickMarkGesture(mark: FieldMark, point: { x: number; y: number }
   return toHandle < toCenter * 0.7 ? 'resize' : 'drag';
 }
 
+/**
+ * Pick the gesture for a pointer on a heading arrow: turn only when the pointer is closer
+ * to the arrow tip than to the marker center. This keeps markers easy to drag when the
+ * larger touch targets overlap.
+ */
+export function pickHeadingGesture(
+  marker: { x: number; y: number },
+  tip: { x: number; y: number },
+  point: { x: number; y: number },
+): 'turn' | 'move' {
+  const toTip = Math.hypot(point.x - tip.x, point.y - tip.y);
+  const toMarker = Math.hypot(point.x - marker.x, point.y - marker.y);
+  return toTip < toMarker ? 'turn' : 'move';
+}
+
 /** Normalize an angle to 0 to 360 degrees, rounded to 0.1 degrees. */
 export function normHeading(deg: number): number {
   if (!Number.isFinite(deg)) return 0;

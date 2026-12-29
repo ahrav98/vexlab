@@ -3133,7 +3133,10 @@ button.check-btn:hover {
   .template-card .preview {
     min-height: 28px;
   }
+}
 
+/* Finger-size targets for touch screens, in portrait and in landscape phones. */
+@media (max-width: 760px), (pointer: coarse) {
   .photo-actions .btn {
     flex: 1 1 140px;
     min-height: 44px;
@@ -3166,10 +3169,6 @@ button.check-btn:hover {
   .scan-row .icon-btn {
     width: 44px;
     height: 44px;
-  }
-
-  .design-view .btn {
-    min-height: 44px;
   }
 
   .robots-view .btn {
@@ -3722,14 +3721,10 @@ button.check-btn:hover {
 }
 
 /* Drag targets keep touch-action: none so finger drags move them instead of scrolling. */
-.planner-marker,
-.planner-marker *,
-.planner-handle-group,
-.planner-handle-group *,
-.planner-mark-group,
-.planner-mark-group *,
-.planner-mark-resize,
-.planner-mark-resize * {
+.planner-hit,
+.planner-mark-hit,
+.planner-mark-shape,
+.planner-mark-resize-hit {
   touch-action: none;
 }
 
@@ -4910,6 +4905,18 @@ button.check-btn:hover {
   }
 }
 
+@media (max-width: 760px), (pointer: coarse) {
+  .design-form-actions .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+
+  .design-apply .btn {
+    flex: 1 1 auto;
+    min-height: 44px;
+  }
+}
+
 @media (max-width: 760px) {
   .design-view {
     padding: 12px 12px 24px;
@@ -4918,19 +4925,6 @@ button.check-btn:hover {
 
   .design-form-actions {
     width: 100%;
-  }
-
-  .design-form-actions .btn {
-    flex: 1 1 auto;
-  }
-
-  .design-apply .btn {
-    flex: 1 1 auto;
-    min-height: 44px;
-  }
-
-  .design-form-actions .btn {
-    min-height: 44px;
   }
 
   .design-stage {

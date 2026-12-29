@@ -36,6 +36,7 @@ import {
   markShortLabel,
   mirrorPathPlan,
   normHeading,
+  pickHeadingGesture,
   pickMarkGesture,
   recordPlanHistory,
   redoPlanHistory,
@@ -763,6 +764,17 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
         dragTarget = { kind: 'mark', id: target.id };
       }
     }
+    if (dragTarget.kind === 'start-heading' || dragTarget.kind === 'turn') {
+      // Big touch targets overlap the marker: nearer the dot moves the marker, nearer the tip turns the arrow.
+      const headingTarget = dragTarget;
+      const idx = headingTarget.kind === 'turn' ? plan.waypoints.findIndex((w) => w.id === headingTarget.id) : -1;
+      const marker = headingTarget.kind === 'start-heading' ? plan.start : plan.waypoints[idx];
+      const tip = headingTarget.kind === 'start-heading' ? startTip : handleTips[idx]?.tip;
+      const press = pointerPoint(e.clientX, e.clientY);
+      if (marker && tip && pickHeadingGesture(marker, tip, press) === 'move') {
+        dragTarget = headingTarget.kind === 'turn' ? { kind: 'waypoint', id: headingTarget.id } : { kind: 'start' };
+      }
+    }
     if (dragTarget.kind === 'turn') {
       const idx = plan.waypoints.findIndex((w) => w.id === dragTarget.id);
       const next = idx >= 0 ? plan.waypoints[idx + 1] : undefined;
@@ -1094,11 +1106,15 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   }
 
   const finalTurnReady = plan.waypoints.length > 0 && analysis.driveCount > 0;
+  // Markers and drag handles are at least 44 px across, so fingers can grab them on a phone.
+  const minTouchIn = MIN_TOUCH_TARGET_PX / Math.max(fieldScale, 0.01);
+  const touchHitR = minTouchIn / 2;
+  const markerHitR = Math.max(MARKER_HIT_R, touchHitR);
   const firstLeg = plan.waypoints[0]
     ? Math.hypot(plan.waypoints[0].x - plan.start.x, plan.waypoints[0].y - plan.start.y)
     : START_HANDLE_IN * 2;
   const startLen = clamp(firstLeg * 0.5, MIN_HANDLE_IN, START_HANDLE_IN);
-  const startR = handleHitRadius(startLen, firstLeg);
+  const startR = Math.max(handleHitRadius(startLen, firstLeg), touchHitR);
   const startTip = along(plan.start, plan.start.heading, startLen);
   const handleTips = plan.waypoints.map((wp, i) => {
     const prev = i === 0 ? plan.start : plan.waypoints[i - 1];
@@ -1117,7 +1133,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
       heading,
       tip: along(wp, heading, len),
       lineStart: along(wp, heading, 4.6),
-      hitR: handleHitRadius(len, legLen),
+      hitR: Math.max(handleHitRadius(len, legLen), touchHitR),
       final: last && plan.finalHeading !== null,
       pending: last && plan.finalHeading === null,
     };
@@ -1125,8 +1141,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
 
   const verticalGridLines = Array.from({ length: field.width / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
   const horizontalGridLines = Array.from({ length: field.height / FIELD_CELL_IN - 1 }, (_, i) => (i + 1) * FIELD_CELL_IN);
-  const minTouchIn = MIN_TOUCH_TARGET_PX / Math.max(fieldScale, 0.01);
-  const resizeHitR = Math.max(RESIZE_HIT_R, minTouchIn / 2);
+  const resizeHitR = Math.max(RESIZE_HIT_R, touchHitR);
 
   return (
     <main className="planner-view">
@@ -1722,7 +1737,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                   className="planner-hit"
                   cx={plan.start.x}
                   cy={plan.start.y}
-                  r={MARKER_HIT_R}
+                  r={markerHitR}
                   pointerEvents="all"
                   onPointerDown={(e) => startDrag(e, { kind: 'start' })}
                 />
@@ -1745,7 +1760,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
                     className="planner-hit"
                     cx={wp.x}
                     cy={wp.y}
-                    r={MARKER_HIT_R}
+                    r={markerHitR}
                     pointerEvents="all"
                     onPointerDown={(e) => startDrag(e, { kind: 'waypoint', id: wp.id })}
                   />
