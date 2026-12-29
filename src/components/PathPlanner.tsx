@@ -237,6 +237,8 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   const svgRef = useRef<SVGSVGElement | null>(null);
   const routeFileRef = useRef<HTMLInputElement | null>(null);
   const dragRef = useRef<DragTarget | null>(null);
+  // A touch tap waits for pointerup, so a swipe that scrolls the page adds nothing.
+  const fieldTapRef = useRef<{ pointerId: number; x: number; y: number; point: { x: number; y: number } } | null>(null);
   const pendingMarkFocusRef = useRef<string | null>(null);
   const dryRun = useDryRun();
   const planRef = useRef(plan);
@@ -776,6 +778,10 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   }
 
   function onPointerMove(e: ReactPointerEvent<SVGSVGElement>) {
+    const tap = fieldTapRef.current;
+    if (tap && tap.pointerId === e.pointerId && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) {
+      fieldTapRef.current = null;
+    }
     const target = dragRef.current;
     if (!target) return;
     const p = pointerPoint(e.clientX, e.clientY);
@@ -814,6 +820,15 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   }
 
   function endDrag(e: ReactPointerEvent<SVGSVGElement>) {
+    const tap = fieldTapRef.current;
+    if (tap && tap.pointerId === e.pointerId) {
+      fieldTapRef.current = null;
+      if (svgRef.current?.hasPointerCapture(e.pointerId)) svgRef.current.releasePointerCapture(e.pointerId);
+      if (e.type === 'pointerup') {
+        if (placingMark) placeMarkAt(placingMark, tap.point);
+        else addWaypointAt(tap.point);
+      }
+    }
     if (!dragRef.current) return;
     dragRef.current = null;
     if (svgRef.current?.hasPointerCapture(e.pointerId)) svgRef.current.releasePointerCapture(e.pointerId);
@@ -843,6 +858,12 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
   function onFieldPointerDown(e: ReactPointerEvent<SVGRectElement>) {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     const p = pointerPoint(e.clientX, e.clientY);
+    if (e.pointerType !== 'mouse') {
+      // On touch, wait for pointerup. A swipe then scrolls the page instead of adding a waypoint.
+      fieldTapRef.current = { pointerId: e.pointerId, x: e.clientX, y: e.clientY, point: p };
+      svgRef.current?.setPointerCapture(e.pointerId);
+      return;
+    }
     if (placeMarkAtPointer(e, p)) return;
     addWaypointAt(p);
   }

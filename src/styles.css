@@ -3133,6 +3133,48 @@ button.check-btn:hover {
   .template-card .preview {
     min-height: 28px;
   }
+
+  .photo-actions .btn {
+    flex: 1 1 140px;
+    min-height: 44px;
+  }
+
+  /* Photo scan rows wrap to two lines so names stay readable and the count buttons are finger sized. */
+  .scan-row {
+    flex-wrap: wrap;
+    gap: 8px 10px;
+  }
+
+  .scan-info {
+    flex: 1 1 150px;
+  }
+
+  .scan-row .stepper {
+    margin-left: auto;
+  }
+
+  .stepper button {
+    width: 42px;
+    height: 44px;
+    font-size: 19px;
+  }
+
+  .stepper span {
+    min-width: 26px;
+  }
+
+  .scan-row .icon-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .design-view .btn {
+    min-height: 44px;
+  }
+
+  .robots-view .btn {
+    min-height: 44px;
+  }
 }
 
 /* Phone builder layout, in portrait and in landscape phones. */
@@ -3673,9 +3715,22 @@ button.check-btn:hover {
   width: 100%;
   aspect-ratio: 1 / 1;
   overflow: visible;
-  touch-action: none;
+  /* Vertical swipes on the empty field scroll the page. A tap still adds a waypoint. */
+  touch-action: pan-y;
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Drag targets keep touch-action: none so finger drags move them instead of scrolling. */
+.planner-marker,
+.planner-marker *,
+.planner-handle-group,
+.planner-handle-group *,
+.planner-mark-group,
+.planner-mark-group *,
+.planner-mark-resize,
+.planner-mark-resize * {
+  touch-action: none;
 }
 
 .planner-bg {
@@ -4871,6 +4926,11 @@ button.check-btn:hover {
 
   .design-apply .btn {
     flex: 1 1 auto;
+    min-height: 44px;
+  }
+
+  .design-form-actions .btn {
+    min-height: 44px;
   }
 
   .design-stage {
