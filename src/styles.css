@@ -3174,6 +3174,32 @@ button.check-btn:hover {
   .robots-view .btn {
     min-height: 44px;
   }
+
+  .copy-btn {
+    min-height: 44px;
+    padding: 8px 14px;
+  }
+
+  .scene3d-reset {
+    min-height: 44px;
+    padding: 10px 14px;
+  }
+
+  .kit-filter-btn {
+    min-height: 44px;
+  }
+
+  .chip {
+    min-height: 44px;
+  }
+
+  .ai-side .btn {
+    min-height: 44px;
+  }
+
+  .hardware-box .select-input {
+    min-height: 44px;
+  }
 }
 
 /* Phone builder layout, in portrait and in landscape phones. */

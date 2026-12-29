@@ -160,8 +160,21 @@
   }
 }
 
+/* On short screens and touch screens the whole dialog scrolls, so the Close button and every row stay reachable. */
+@media (max-width: 760px), (pointer: coarse), (max-height: 560px) {
+  .versions-dialog {
+    overflow-y: auto;
+  }
+
+  .versions-dialog .versions-list {
+    flex: none;
+    overflow-y: visible;
+  }
+}
+
 /* Bigger buttons for fingers on phones and other touch screens. */
 @media (max-width: 760px), (pointer: coarse) {
+  /* Needs the dialog ancestor: the shared .icon-btn rule loads after this file. */
   .versions-dialog .versions-close {
     width: 44px;
     height: 44px;

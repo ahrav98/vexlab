@@ -33,3 +33,15 @@
   line-height: 1.45;
   color: var(--muted);
 }
+
+/* A full finger-size row for the saved-programs checkbox on touch screens. */
+@media (max-width: 760px), (pointer: coarse) {
+  .share-option-label {
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .share-option-label input {
+    margin: 0;
+  }
+}
