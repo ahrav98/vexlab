@@ -303,3 +303,17 @@
     transform: none;
   }
 }
+
+/* Bigger buttons for fingers on phones and other touch screens. */
+@media (max-width: 760px), (pointer: coarse) {
+  .guide-close,
+  .guide-step-btn {
+    width: 44px;
+    height: 44px;
+  }
+
+  .guide-mission-btn {
+    min-height: 44px;
+    padding: 8px 12px;
+  }
+}

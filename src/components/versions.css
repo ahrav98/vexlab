@@ -159,3 +159,17 @@
     width: 100%;
   }
 }
+
+/* Bigger buttons for fingers on phones and other touch screens. */
+@media (max-width: 760px), (pointer: coarse) {
+  .versions-dialog .versions-close {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .versions-row-actions .btn,
+  .versions-form .btn {
+    min-height: 44px;
+  }
+}
