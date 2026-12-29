@@ -181,6 +181,10 @@ p {
   color: var(--text);
 }
 
+.tab-short {
+  display: none;
+}
+
 .tab.active {
   background: linear-gradient(160deg, rgba(56, 168, 255, 0.28), rgba(30, 107, 255, 0.38));
   color: #fff;
@@ -991,9 +995,19 @@ p {
 
   .tab {
     flex: 0 0 auto;
+    min-height: 38px;
     padding: 6px 9px;
     font-size: 12.5px;
     white-space: nowrap;
+  }
+
+  /* Short tab labels on phones keep all tabs in two rows. */
+  .tab-long {
+    display: none;
+  }
+
+  .tab-short {
+    display: inline;
   }
 
   .tab:focus-visible {
@@ -2128,12 +2142,83 @@ p {
 
 @media (max-width: 760px) {
   .ai-view {
-    padding: 12px 12px 24px;
-    gap: 12px;
+    padding: 8px 12px 24px;
+    gap: 10px;
   }
 
+  /* Compact AI controls so the message box and Send stay in the first screen on a phone. */
   .ai-modes {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 5px;
+    padding: 8px 8px 0;
+  }
+
+  .ai-mode {
+    gap: 6px;
+    padding: 6px 8px;
+  }
+
+  .ai-mode-label {
+    font-size: 13px;
+  }
+
+  .ai-mode-role {
+    font-size: 10.5px;
+  }
+
+  .mode-badge {
+    min-width: 26px;
+    height: 22px;
+    padding: 0 5px;
+  }
+
+  .ai-subbar {
+    justify-content: flex-end;
+    padding: 6px 12px;
+  }
+
+  .ai-desc {
+    display: none;
+  }
+
+  .ai-messages {
+    gap: 10px;
+    padding: 10px 12px 6px;
+  }
+
+  .ai-empty {
+    padding: 4px 2px;
+  }
+
+  .ai-empty h3 {
+    font-size: 18px;
+    margin-bottom: 4px;
+  }
+
+  .ai-empty p {
+    margin-bottom: 10px;
+    font-size: 13px;
+  }
+
+  .chip-grid {
+    gap: 6px;
+  }
+
+  .chip-grid .chip {
+    padding: 7px 11px;
+    font-size: 12px;
+  }
+
+  .ai-options {
+    padding: 6px 12px 0;
+  }
+
+  .ai-composer {
+    padding: 8px 12px 6px;
+  }
+
+  .ai-foot {
+    padding: 0 12px 10px;
   }
 
   .ai-chat {
@@ -2956,9 +3041,10 @@ button.check-btn:hover {
 }
 
 .modal {
+  --modal-pad: 20px;
   width: 100%;
   max-width: 540px;
-  padding: 20px;
+  padding: var(--modal-pad);
   border-radius: var(--radius);
   border: 1px solid rgba(56, 168, 255, 0.4);
   background: linear-gradient(180deg, #131d2e, #0b111c);
@@ -3044,6 +3130,13 @@ button.check-btn:hover {
     flex: 1 1 auto;
   }
 
+  .template-card .preview {
+    min-height: 28px;
+  }
+}
+
+/* Phone builder layout, in portrait and in landscape phones. */
+@media (max-width: 760px), (max-width: 950px) and (max-height: 480px) and (orientation: landscape) {
   .canvas-top {
     flex-wrap: wrap;
     gap: 8px;
@@ -3068,10 +3161,6 @@ button.check-btn:hover {
 
   .canvas-foot .foot-phone {
     display: inline;
-  }
-
-  .template-card .preview {
-    min-height: 28px;
   }
 }
 
@@ -5395,10 +5484,6 @@ button,
     padding: 8px 10px;
   }
 
-  .tab {
-    min-height: 38px;
-  }
-
   .modal-backdrop {
     padding-top: calc(12px + env(safe-area-inset-top));
     padding-bottom: calc(12px + env(safe-area-inset-bottom));
@@ -5424,7 +5509,8 @@ button,
 
 @media (max-width: 480px) {
   .modal {
-    padding: 16px;
+    --modal-pad: 16px;
+    padding: var(--modal-pad);
   }
 
   .sync-modal {

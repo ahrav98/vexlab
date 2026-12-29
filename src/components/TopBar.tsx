@@ -1,17 +1,17 @@
-import { useEffect, useRef } from 'react';
 import type { ReactNode } from 'react';
 import type { AppView } from '../types';
 import type { SyncStatus } from '../sync';
 import { hashForView } from '../viewUrl';
 
-const TABS: { id: AppView; label: string }[] = [
-  { id: 'builder', label: 'Builder' },
-  { id: 'plan', label: 'Path planner' },
-  { id: 'photo', label: 'Photo scan' },
-  { id: 'design', label: 'AI design' },
-  { id: 'ai', label: 'AI' },
-  { id: 'programs', label: 'Programs' },
-  { id: 'robots', label: 'My robots' },
+// The short label is used on phones so all tabs fit in two rows.
+const TABS: { id: AppView; label: string; short: string }[] = [
+  { id: 'builder', label: 'Builder', short: 'Builder' },
+  { id: 'plan', label: 'Path planner', short: 'Planner' },
+  { id: 'photo', label: 'Photo scan', short: 'Photo' },
+  { id: 'design', label: 'AI design', short: 'Design' },
+  { id: 'ai', label: 'AI', short: 'AI' },
+  { id: 'programs', label: 'Programs', short: 'Programs' },
+  { id: 'robots', label: 'My robots', short: 'Robots' },
 ];
 
 interface Props {
@@ -64,26 +64,6 @@ export function TopBar({
   onSync,
   wiringButton,
 }: Props) {
-  const tabsRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    const nav = tabsRef.current;
-    if (!nav) return;
-    const showActive = () => {
-      const active = nav.querySelector<HTMLElement>('.tab.active');
-      if (!active) return;
-      const navRect = nav.getBoundingClientRect();
-      const activeRect = active.getBoundingClientRect();
-      if (activeRect.left < navRect.left || activeRect.right > navRect.right) {
-        nav.scrollLeft += activeRect.left - navRect.left - (nav.clientWidth - activeRect.width) / 2;
-      }
-    };
-    showActive();
-    // Keep the open tab visible after a phone rotates or the window changes size.
-    window.addEventListener('resize', showActive);
-    return () => window.removeEventListener('resize', showActive);
-  }, [view]);
-
   return (
     <header className="topbar">
       <div className="brand">
@@ -117,7 +97,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-actions">
-        <nav className="tabs" ref={tabsRef} aria-label="Views">
+        <nav className="tabs" aria-label="Views">
           {TABS.map((tab) => (
             <a
               key={tab.id}
@@ -131,7 +111,8 @@ export function TopBar({
                 onOpenView(tab.id);
               }}
             >
-              {tab.label}
+              <span className="tab-long">{tab.label}</span>
+              <span className="tab-short">{tab.short}</span>
               {tab.id === 'programs' && <span className="tab-count">{programCount}</span>}
               {tab.id === 'robots' && <span className="tab-count">{robotCount}</span>}
             </a>

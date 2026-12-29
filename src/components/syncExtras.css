@@ -243,16 +243,17 @@
 
 /* Sticky title row so a phone can always close the long Sync window. */
 .sync-head {
+  /* Offsets follow the modal padding (--modal-pad in styles.css) so the bar sits flush at the top. */
+  --sync-head-pad: var(--modal-pad, 20px);
   position: sticky;
-  /* Offset by the modal padding so the bar sits flush at the top of the scrolling window. */
-  top: -20px;
+  top: calc(-1 * var(--sync-head-pad));
   z-index: 3;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  margin: -20px -20px 0;
-  padding: 14px 14px 10px 20px;
+  margin: calc(-1 * var(--sync-head-pad)) calc(-1 * var(--sync-head-pad)) 0;
+  padding: 14px 12px 10px var(--sync-head-pad);
   background: #121c2d;
   border-radius: var(--radius) var(--radius) 0 0;
 }
@@ -297,11 +298,5 @@
 
   .sync-list-actions {
     margin-left: 0;
-  }
-
-  .sync-head {
-    top: -16px;
-    margin: -16px -16px 0;
-    padding: 12px 12px 10px 16px;
   }
 }

@@ -149,8 +149,8 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
                 turns it, Delete removes it, and Ctrl+Z undoes.
               </span>
               <span className="foot-phone">
-                Swipe the grid to see more columns. Drag a part to move it, or tap it to edit its name, port, role, or
-                rotation.
+                Swipe empty grid space to see more columns. Drag a part to move it, or tap it to edit its name, port,
+                role, or rotation.
               </span>
             </>
           ) : (
