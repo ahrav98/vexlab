@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { copyText } from '../clipboard';
-import { formatSyncBytes } from '../sync';
+import { formatSyncBytes, syncStorageInfo } from '../sync';
 import type { TeamRole } from '../sync';
 import type { WorkspaceSync } from '../useWorkspaceSync';
 import './syncExtras.css';
@@ -9,6 +9,8 @@ import './syncExtras.css';
 interface Props {
   sync: WorkspaceSync;
   onClose: () => void;
+  /** Save a backup file of all robots, chats, routes, and restore points. */
+  onBackup?: () => void;
 }
 
 type Mode = 'login' | 'register';
@@ -40,7 +42,7 @@ function when(ts: number): string {
   );
 }
 
-export function SyncDialog({ sync, onClose }: Props) {
+export function SyncDialog({ sync, onClose, onBackup }: Props) {
   const [mode, setMode] = useState<Mode>('login');
   const [name, setName] = useState(sync.user?.name ?? '');
   const [password, setPassword] = useState('');
@@ -49,6 +51,10 @@ export function SyncDialog({ sync, onClose }: Props) {
   const [copied, setCopied] = useState(false);
   const signedIn = Boolean(sync.user);
   const appUrl = typeof window === 'undefined' ? '' : window.location.origin + window.location.pathname;
+
+  // True when the server keeps accounts and synced robots on a temporary disk.
+  const [storageTemporary, setStorageTemporary] = useState(false);
+  const [backupNote, setBackupNote] = useState<string | null>(null);
 
   // Sync details and extras helpers.
   const [extrasNote, setExtrasNote] = useState<string | null>(null);
@@ -83,6 +89,17 @@ export function SyncDialog({ sync, onClose }: Props) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+
+  // Warn before sign-in when the server can erase accounts and synced robots on a restart or update.
+  useEffect(() => {
+    let live = true;
+    void syncStorageInfo().then((info) => {
+      if (live && info && !info.persistent) setStorageTemporary(true);
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   // Load team details when the window opens for a signed-in account.
   useEffect(() => {
@@ -340,6 +357,36 @@ export function SyncDialog({ sync, onClose }: Props) {
             <span aria-hidden="true">×</span>
           </button>
         </div>
+
+        {storageTemporary && (
+          <div className="sync-warning" role="alert">
+            <strong>Temporary storage: accounts can be erased</strong>
+            <p>
+              This site keeps Sync accounts and synced robots on temporary storage. A restart, sleep, or update can
+              erase them. Robots in this browser stay on this device. Save a backup file to keep your own copy of all
+              robots, programs, chats, routes, and restore points.
+            </p>
+            {onBackup && (
+              <div className="sync-warning-actions">
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    onBackup();
+                    setBackupNote('Backup file saved to this device. Keep it safe.');
+                  }}
+                >
+                  Save backup now
+                </button>
+              </div>
+            )}
+            {backupNote && (
+              <p className="sync-warning-note" role="status">
+                {backupNote}
+              </p>
+            )}
+          </div>
+        )}
 
         {signedIn && sync.user ? (
           <>

@@ -393,7 +393,7 @@ export default function App() {
         />
       )}
 
-      {syncOpen && <SyncDialog sync={sync} onClose={() => setSyncOpen(false)} />}
+      {syncOpen && <SyncDialog sync={sync} onClose={() => setSyncOpen(false)} onBackup={commands.saveBackup} />}
 
       {versionsOpen && (
         <VersionsDialog

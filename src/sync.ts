@@ -162,6 +162,23 @@ export async function syncMe(): Promise<MeResult> {
   }
 }
 
+export interface SyncStorageInfo {
+  /** True when the server keeps accounts and workspaces on a persistent disk. */
+  persistent: boolean;
+}
+
+/** Ask the server if accounts and workspaces on it survive a restart or update. Null when it gives no answer. */
+export async function syncStorageInfo(): Promise<SyncStorageInfo | null> {
+  try {
+    const res = await fetch('/api/sync/storage', { credentials: 'same-origin', cache: 'no-store' });
+    const data = await readJson(res);
+    if (!res.ok || data?.ok !== true || typeof data.persistent !== 'boolean') return null;
+    return { persistent: data.persistent };
+  } catch {
+    return null;
+  }
+}
+
 export interface RemoteWorkspace {
   revision: number;
   state: unknown;

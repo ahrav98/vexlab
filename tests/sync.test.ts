@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { createSyncHandler } from '../server/sync.ts';
+import { createSyncHandler, syncStorageStatus } from '../server/sync.ts';
 
 const OWNER_ALICE = { name: 'Alice', workspace: { ownerName: 'Alice', role: 'owner' } };
 
@@ -20,7 +20,13 @@ interface SyncServer {
 }
 
 async function startSync(
-  opts: { dataDir?: string; now?: () => number; heartbeatMs?: number; staleMs?: number } = {},
+  opts: {
+    dataDir?: string;
+    now?: () => number;
+    heartbeatMs?: number;
+    staleMs?: number;
+    persistent?: boolean;
+  } = {},
 ): Promise<SyncServer> {
   const dataDir = opts.dataDir ?? mkdtempSync(join(tmpdir(), 'vex-sync-'));
   const handler = createSyncHandler({
@@ -28,6 +34,7 @@ async function startSync(
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.heartbeatMs !== undefined ? { heartbeatMs: opts.heartbeatMs } : {}),
     ...(opts.staleMs !== undefined ? { staleMs: opts.staleMs } : {}),
+    ...(opts.persistent !== undefined ? { persistent: opts.persistent } : {}),
   });
   const server = createServer((req, res) => {
     const raw = req.url || '/';
@@ -704,6 +711,31 @@ test('saved data never holds the plain password or the raw session token', async
   } finally {
     database.close();
   }
+});
+
+test('storage route tells the app when the server disk is temporary', async (t) => {
+  const kept = await startSync();
+  t.after(() => kept.close());
+  const ok = await call(kept.baseUrl, '/storage');
+  assert.equal(ok.status, 200);
+  assert.deepEqual(ok.json, { ok: true, persistent: true });
+
+  const temp = await startSync({ persistent: false });
+  t.after(() => temp.close());
+  const warn = await call(temp.baseUrl, '/storage');
+  assert.equal(warn.status, 200);
+  assert.deepEqual(warn.json, { ok: true, persistent: false });
+  const bad = await call(temp.baseUrl, '/storage', { method: 'POST' });
+  assert.equal(bad.status, 405);
+});
+
+test('storage is temporary only on a host like Render without a data folder', () => {
+  assert.deepEqual(syncStorageStatus({}), { persistent: true });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true' }), { persistent: false });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: '  ' }), { persistent: false });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: '/var/data/sync' }), { persistent: true });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_PERSISTENT: '1' }), { persistent: true });
+  assert.deepEqual(syncStorageStatus({ VEX_SYNC_PERSISTENT: '0' }), { persistent: false });
 });
 
 test('sessions expire after 30 days and the account still works', async (t) => {

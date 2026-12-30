@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
  * Runs inside the Vite dev server and in server/serve.ts.
  * Accounts, password hashes, sessions, workspaces, team invites, and memberships are stored
  * in one SQLite file (node:sqlite). Old accounts.json and state-*.json files are imported once.
+ * GET /storage tells the app whether that folder is on a persistent disk.
  */
 
 const COOKIE_NAME = 'vex_sync';
@@ -133,6 +134,27 @@ export interface SyncOptions {
   /** Test hooks for the live-stream ping and stale timeout. */
   heartbeatMs?: number;
   staleMs?: number;
+  /** Force the storage warning on or off. Default: read from the environment. */
+  persistent?: boolean;
+}
+
+/** True when accounts and synced workspaces should survive a restart or redeploy. */
+export interface SyncStorageInfo {
+  persistent: boolean;
+}
+
+/**
+ * Decide if the sync data folder should survive a restart or redeploy.
+ * Render's free plan has a temporary disk. On Render, data is kept only when VEX_SYNC_DATA_DIR
+ * points at a folder on a persistent disk. VEX_SYNC_PERSISTENT (1 or 0) can set the answer
+ * for other hosts or for tests.
+ */
+export function syncStorageStatus(env: Record<string, string | undefined> = process.env): SyncStorageInfo {
+  const forced = (env.VEX_SYNC_PERSISTENT || '').trim().toLowerCase();
+  if (forced === '1' || forced === 'true') return { persistent: true };
+  if (forced === '0' || forced === 'false') return { persistent: false };
+  if ((env.RENDER || '').trim()) return { persistent: Boolean((env.VEX_SYNC_DATA_DIR || '').trim()) };
+  return { persistent: true };
 }
 
 export interface SyncHandler {
@@ -328,6 +350,8 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   const now = options.now ?? (() => Date.now());
   const heartbeatMs = Math.max(10, options.heartbeatMs ?? HEARTBEAT_MS);
   const staleMs = Math.max(heartbeatMs * 2, options.staleMs ?? STALE_MS);
+  const storageInfo: SyncStorageInfo =
+    options.persistent !== undefined ? { persistent: options.persistent } : syncStorageStatus();
   const dbPath = resolve(dataDir, 'sync.sqlite');
   let db: DatabaseSync | null = null;
   let loaded = false;
@@ -1260,7 +1284,6 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   // ----- Router -----
 
   async function route(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    loadStore();
     const method = req.method || 'GET';
     const path = (req.url || '/').split('?')[0] || '/';
 
@@ -1275,6 +1298,16 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
       res.setHeader('allow', methods);
       sendJson(res, 405, { ok: false, error: 'Method not allowed.' });
     };
+
+    // The app asks this before sign-in to warn users when the server disk is temporary.
+    // It needs no database, so it answers even when the database cannot open.
+    if (path === '/storage') {
+      if (method !== 'GET') return allow('GET');
+      sendJson(res, 200, { ok: true, persistent: storageInfo.persistent });
+      return;
+    }
+
+    loadStore();
 
     if (path === '/register') {
       if (method !== 'POST') return allow('POST');

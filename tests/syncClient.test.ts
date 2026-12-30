@@ -10,8 +10,27 @@ import {
   mergeChatMaps,
   mergeLocalIntoRemote,
   sanitizeSyncedWorkspace,
+  syncStorageInfo,
 } from '../src/sync.ts';
 import { mkPart, mkRobot, v5Drive } from './helpers.ts';
+
+test('syncStorageInfo reads the server storage state and ignores bad replies', async () => {
+  const original = globalThis.fetch;
+  const reply = (body: unknown, status = 200) =>
+    Promise.resolve(new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }));
+  try {
+    globalThis.fetch = (() => reply({ ok: true, persistent: false })) as typeof fetch;
+    assert.deepEqual(await syncStorageInfo(), { persistent: false });
+    globalThis.fetch = (() => reply({ ok: true, persistent: true })) as typeof fetch;
+    assert.deepEqual(await syncStorageInfo(), { persistent: true });
+    globalThis.fetch = (() => reply({ ok: false, error: 'nope' }, 404)) as typeof fetch;
+    assert.equal(await syncStorageInfo(), null);
+    globalThis.fetch = (() => Promise.reject(new Error('offline'))) as typeof fetch;
+    assert.equal(await syncStorageInfo(), null);
+  } finally {
+    globalThis.fetch = original;
+  }
+});
 
 function defaultBook(): PathRouteBook {
   return { activeId: 'route-1', routes: [{ id: 'route-1', name: 'Route 1', plan: defaultPathPlan() }] };

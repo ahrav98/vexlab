@@ -62,7 +62,7 @@ Keys stay on the server and are never sent to the browser.
 
 Press **Sync** in the top bar to make an account. Sign in with the same account on a phone and on a computer to keep robots, parts, programs, and routes in step. In the Sync window you can also turn on **Sync AI chats and restore points** for that device. It is off by default. Each workspace upload can be about 1.5 MB. If chats or restore points make it too large, the app shows a note and keeps robots and routes syncing without them.
 
-Accounts, workspaces, and team data are saved in a SQLite database at `.data/sync/sync.sqlite` (or `VEX_SYNC_DATA_DIR`). The server uses the built-in `node:sqlite` module, so there is no separate database to install. Older JSON files in the sync folder are moved into the database on first start. That folder is temporary on hosts with a temporary disk, such as the Render free plan. Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
+Accounts, workspaces, and team data are saved in a SQLite database at `.data/sync/sync.sqlite` (or `VEX_SYNC_DATA_DIR`). The server uses the built-in `node:sqlite` module, so there is no separate database to install. Older JSON files in the sync folder are moved into the database on first start. That folder is temporary on hosts with a temporary disk, such as the Render free plan. On such a host the Sync window shows a warning that accounts and synced robots can be erased by a restart, sleep, or update, with a **Save backup now** button. The warning turns off by itself when `VEX_SYNC_DATA_DIR` points at a persistent disk (or `VEX_SYNC_PERSISTENT=1` is set). Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
 
 ### Team workspace
 

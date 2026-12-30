@@ -4,7 +4,7 @@ import { createReadStream, existsSync, readFileSync, realpathSync, statSync } fr
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiHandler, readAiEnv } from './ai.ts';
-import { createSyncHandler } from './sync.ts';
+import { createSyncHandler, syncStorageStatus } from './sync.ts';
 
 /**
  * VEX Lab production server.
@@ -237,9 +237,9 @@ server.listen(PORT, HOST, () => {
   console.log(on.length ? `AI keys found: ${on.join(', ')}` : 'No AI keys set. The builder and built-in generator still work.');
   const syncDir = syncDataDir();
   console.log(`Sync data folder: ${syncDir}`);
-  if (process.env.RENDER && !(process.env.VEX_SYNC_DATA_DIR || '').trim()) {
+  if (!syncStorageStatus(process.env).persistent) {
     console.log(
-      'Note: no VEX_SYNC_DATA_DIR is set. Accounts and sync data use the service disk and can be lost on restart. Set VEX_SYNC_DATA_DIR to a persistent disk folder to keep them.',
+      'Warning: sync storage is temporary. Accounts and sync data can be lost on restart, sleep, or redeploy. The Sync window warns users and offers a backup. Add a persistent disk and set VEX_SYNC_DATA_DIR to keep them (see DEPLOY.md).',
     );
   }
 });
