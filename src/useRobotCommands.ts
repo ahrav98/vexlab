@@ -8,6 +8,7 @@ import { robotPlatform } from './codegen';
 import { buildRobotFromTemplate, getTemplate } from './templates';
 import {
   BACKUP_MAX_BYTES,
+  LAST_BACKUP_KEY,
   ROBOT_FILE_MAX_BYTES,
   buildBackup,
   buildRobotFile,
@@ -82,6 +83,16 @@ export function useRobotCommands({
 }: Options) {
   /** Time of the last backup file saved on this device, for My robots. */
   const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => loadLastBackupAt());
+
+  // Keep the time in step with backup files saved from another open tab.
+  useEffect(() => {
+    function onStorage(e: StorageEvent) {
+      if (e.key !== LAST_BACKUP_KEY && e.key !== null) return;
+      setLastBackupAt(loadLastBackupAt());
+    }
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   function resetBuilder({ openBuilder = false, grid2d = false, clearShare = false }: ResetOptions = {}) {
     builder.selectPart(null);

@@ -67,7 +67,7 @@ Render's free plan has a temporary disk. To keep accounts across restarts and de
 Without these steps on the free plan, live sync works while the service is awake. If it restarts,
 accounts and synced workspaces are gone. The app shows a warning in the log and in the Sync window
 when `RENDER` is set and no persistent folder is chosen. The Sync window warning also offers
-**Save all robots to a file**. It turns off by itself when the server reports persistent storage
+**Save all robots to a file**. The warning turns off by itself when the server reports persistent storage
 (`VEX_SYNC_DATA_DIR` on Render, or `VEX_SYNC_PERSISTENT=1` on another host). On Render, the folder
 must be an absolute path outside the app folder, like `/var/data/sync`; a relative path or a folder
 inside the app does not count. Set `VEX_SYNC_PERSISTENT=0` to force the warning on a temporary host

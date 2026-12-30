@@ -17,6 +17,12 @@ interface Props {
   onLoadRobotFile?: (file: File) => void;
   /** Time of the last backup file saved on this device, or null when none was saved. */
   lastBackupAt?: number | null;
+  /** True when this browser saved the latest changes. */
+  storageOk?: boolean;
+  /** True when changes in this tab do not save (another tab is the editor, or a team viewer). */
+  readOnly?: boolean;
+  /** Note from the top bar that says why saving is off, when it is known. */
+  readOnlyTitle?: string;
 }
 
 function summary(robot: Robot): string {
@@ -40,7 +46,22 @@ function backupWhen(ts: number): string {
   return `${day} at ${time}`;
 }
 
-export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore, onSaveRobotFile, onLoadRobotFile, lastBackupAt = null }: Props) {
+export function RobotsView({
+  robots,
+  currentId,
+  onOpen,
+  onDelete,
+  onNew,
+  onUseTemplate,
+  onBackup,
+  onRestore,
+  onSaveRobotFile,
+  onLoadRobotFile,
+  lastBackupAt = null,
+  storageOk = true,
+  readOnly = false,
+  readOnlyTitle,
+}: Props) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const robotFileRef = useRef<HTMLInputElement | null>(null);
@@ -107,19 +128,36 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
         </div>
       </div>
 
-      <section className="robots-save-note" aria-labelledby="robots-save-title">
+      <section
+        className={readOnly || !storageOk ? 'robots-save-note saving-off' : 'robots-save-note'}
+        aria-labelledby="robots-save-title"
+      >
         <div className="robots-save-text">
           <h2 id="robots-save-title">Where is my work saved?</h2>
-          <p>
-            Your work is saved in this browser on this device. If you sign in to Sync, your robots also save to your
-            account. A backup file is your own copy that you can keep.
-          </p>
+          {readOnly ? (
+            <p>
+              {readOnlyTitle ?? 'This tab is read-only. Use the editor tab to save changes here.'} A backup file is
+              your own copy that you can keep.
+            </p>
+          ) : !storageOk ? (
+            <p>
+              Browser storage is full or blocked, so changes here do not save. Use Save all robots to a file to keep a
+              copy of your work.
+            </p>
+          ) : (
+            <p>
+              Your work is saved in this browser on this device. If you sign in to Sync, your robots also save to your
+              account. A backup file is your own copy that you can keep.
+            </p>
+          )}
         </div>
         <p
           className={lastBackupAt !== null ? 'robots-backup-status has-backup' : 'robots-backup-status'}
           role="status"
         >
-          {lastBackupAt !== null ? `Last backup file saved: ${backupWhen(lastBackupAt)}` : 'Last backup file saved: Not yet'}
+          {lastBackupAt !== null
+            ? `Last backup file saved on this device: ${backupWhen(lastBackupAt)}`
+            : 'Last backup file saved on this device: Not yet'}
         </p>
       </section>
 

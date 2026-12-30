@@ -811,6 +811,19 @@ p {
   color: var(--muted);
 }
 
+.robots-save-note.saving-off {
+  border-color: rgba(255, 190, 100, 0.45);
+  background: linear-gradient(180deg, rgba(42, 32, 20, 0.72), rgba(16, 13, 10, 0.62));
+}
+
+.robots-save-note.saving-off h2 {
+  color: #ffd28f;
+}
+
+.robots-save-note.saving-off .robots-save-text p {
+  color: #ffe0b5;
+}
+
 .robots-save-note .robots-backup-status {
   flex: 0 1 auto;
   margin: 0;

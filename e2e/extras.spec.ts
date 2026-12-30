@@ -151,7 +151,7 @@ test('backup saves restore points and loads added robots back with them', async 
   await expect(page.locator('.robot-card').filter({ hasText: 'Backup Bot (2)' })).toHaveCount(1);
 });
 
-test('My robots says where work is saved and shows when the last backup file was saved', async ({ page }) => {
+test('My robots says where work is saved and shows when the last backup file was saved', async ({ page, context }) => {
   await openApp(page);
   await openView(page, 'My robots');
 
@@ -162,25 +162,56 @@ test('My robots says where work is saved and shows when the last backup file was
   await expect(note).toContainText('If you sign in to Sync, your robots also save to your account.');
   await expect(note).toContainText('A backup file is your own copy that you can keep.');
   const status = note.locator('.robots-backup-status');
-  await expect(status).toHaveText('Last backup file saved: Not yet');
+  await expect(status).toHaveText('Last backup file saved on this device: Not yet');
 
   // The backup buttons use plain words.
   const saveButton = page.getByRole('button', { name: 'Save all robots to a file' });
   await expect(saveButton).toBeVisible();
   await expect(page.getByRole('button', { name: 'Add robots from a file' })).toBeVisible();
 
-  // Saving a backup file shows the time at once, and the time stays after a reload.
+  // A second tab is read-only, and it sees the new backup time without a reload.
+  const second = await context.newPage();
+  await second.goto('/#view=robots');
+  await closeGuide(second);
+  const secondNote = second.locator('.robots-save-note');
+  await expect(secondNote).toContainText('This tab is read-only.');
+  await expect(secondNote.locator('.robots-backup-status')).toContainText('Not yet');
+
+  // Saving a backup file shows the time at once in both tabs, and the time stays after a reload.
   const [download] = await Promise.all([page.waitForEvent('download'), saveButton.click()]);
   expect(download.suggestedFilename()).toMatch(/^vexlab-backup-\d{4}-\d{2}-\d{2}\.json$/);
-  await expect(status).toContainText('Last backup file saved:');
+  await expect(status).toContainText('Last backup file saved on this device:');
   await expect(status).not.toContainText('Not yet');
   await expect(status).toContainText(/\d{1,2}:\d{2}/);
+  await expect(secondNote.locator('.robots-backup-status')).toContainText('Last backup file saved on this device:');
+  await expect(secondNote.locator('.robots-backup-status')).not.toContainText('Not yet');
+  await second.close();
 
   await page.reload();
   await closeGuide(page);
   await openView(page, 'My robots');
-  await expect(page.locator('.robots-backup-status')).toContainText('Last backup file saved:');
+  await expect(page.locator('.robots-backup-status')).toContainText('Last backup file saved on this device:');
   await expect(page.locator('.robots-backup-status')).not.toContainText('Not yet');
+});
+
+test('My robots warns when browser storage is full instead of saying work is saved', async ({ page }) => {
+  // Make browser storage reject robot and chat saves, like a full or blocked store.
+  await page.addInitScript(() => {
+    const setItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'vexlab.v1' || key === 'vexlab.chats.v1') throw new DOMException('QuotaExceededError');
+      return setItem.call(this, key, value);
+    };
+  });
+  await openApp(page);
+  await openView(page, 'My robots');
+  const note = page.locator('.robots-save-note');
+  await expect(note).toHaveClass(/saving-off/);
+  await expect(note).toContainText('Browser storage is full or blocked, so changes here do not save.');
+  await expect(note).toContainText('Use Save all robots to a file to keep a copy of your work.');
+  await expect(note).not.toContainText('Your work is saved in this browser');
+  await expect(note.locator('.robots-backup-status')).toHaveText('Last backup file saved on this device: Not yet');
+  await expect(page.locator('.topbar .saved')).toContainText('Not saved');
 });
 
 test('the printable design sheet opens in a new tab with parts and ports', async ({ page, context }) => {
@@ -352,6 +383,11 @@ test('the Sync window warns when server storage is temporary and offers a backup
 
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);
+
+  // A backup saved from the Sync warning also sets the backup time in My robots.
+  await openView(page, 'My robots');
+  await expect(page.locator('.robots-backup-status')).toContainText('Last backup file saved on this device:');
+  await expect(page.locator('.robots-backup-status')).not.toContainText('Not yet');
 });
 
 test('the Sync window shows no storage warning when server storage is persistent', async ({ page }) => {

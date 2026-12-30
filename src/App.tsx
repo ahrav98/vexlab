@@ -250,6 +250,11 @@ export default function App() {
   const programCount = robot.programs?.length ?? 0;
   // A team viewer can look at the shared workspace, but changes do not save to it.
   const teamViewer = Boolean(sync.workspace && sync.workspace.role === 'viewer');
+  const readOnly = Boolean(tabGuard.banner) || teamViewer;
+  const readOnlyTitle =
+    teamViewer && sync.workspace
+      ? `View only: you are viewing ${sync.workspace.ownerName}'s team workspace. Changes here do not save to it.`
+      : undefined;
 
   return (
     <div className="app">
@@ -257,12 +262,8 @@ export default function App() {
         robotName={robot.name}
         savedLabel={savedLabel}
         storageOk={storageOk}
-        readOnly={Boolean(tabGuard.banner) || teamViewer}
-        readOnlyTitle={
-          teamViewer && sync.workspace
-            ? `View only: you are viewing ${sync.workspace.ownerName}'s team workspace. Changes here do not save to it.`
-            : undefined
-        }
+        readOnly={readOnly}
+        readOnlyTitle={readOnlyTitle}
         view={view}
         programCount={programCount}
         robotCount={state.robots.length}
@@ -391,6 +392,9 @@ export default function App() {
           onSaveRobotFile={commands.saveRobotFile}
           onLoadRobotFile={(file) => void commands.importRobotFile(file)}
           lastBackupAt={commands.lastBackupAt}
+          storageOk={storageOk}
+          readOnly={readOnly}
+          readOnlyTitle={readOnlyTitle}
         />
       )}
 

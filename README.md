@@ -74,7 +74,7 @@ In the Sync window you can change your password (other devices are signed out), 
 
 ## Backups and restore points
 
-**My robots** has a short note that says where work is saved and shows when the last backup file was saved on this device. **Save all robots to a file** writes a backup file (JSON) with all robots, chats, Path planner routes, and robot restore points. **Add robots from a file** adds those robots back with new ids, including their restore points. Older backup files without restore points still load. A single robot file includes its programs and routes.
+**My robots** has a short note that says where work is saved and shows when the last backup file was saved on this device. The note changes to a warning when the tab is read-only or browser storage is full or blocked. **Save all robots to a file** writes a backup file (JSON) with all robots, chats, Path planner routes, and robot restore points. **Add robots from a file** adds those robots back with new ids, including their restore points. Older backup files without restore points still load. A single robot file includes its programs and routes.
 
 ## Trainer
 
