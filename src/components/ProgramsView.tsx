@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
-import type { AppliedAiFix, Robot } from '../types';
+import type { AppliedAiFix, Platform, Robot } from '../types';
 import { platformName } from '../codegen';
 import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
 import { PROGRAM_MAX_CHARS } from '../programEdit';
+import { VEXCODE_APP_NAMES, VEXCODE_EXTENSIONS, buildVexcodeProject, vexcodeProjectFilename } from '../vexcodeProject';
 import {
   PROGRAM_NAME_MAX,
   cleanImportedCode,
@@ -41,6 +42,9 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
+/** What the download buttons make: a ready VEXcode project file, or a plain .py file. */
+type DownloadKind = 'project' | 'py';
+
 export function ProgramsView({
   robot,
   onRename,
@@ -55,7 +59,7 @@ export function ProgramsView({
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(() => loadSelectedProgram(robot.id));
   const [confirmId, setConfirmId] = useState<string | null>(null);
-  const [confirmDownload, setConfirmDownload] = useState(false);
+  const [confirmDownload, setConfirmDownload] = useState<DownloadKind | null>(null);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
@@ -104,7 +108,7 @@ export function ProgramsView({
 
   // Switching programs or changing the saved code closes the editor and holds fresh code.
   useEffect(() => {
-    setConfirmDownload(false);
+    setConfirmDownload(null);
     setConfirmId(null);
     setEditing(false);
     setDraft(active?.code ?? '');
@@ -116,18 +120,22 @@ export function ProgramsView({
     setDryRunOpen(false);
   }, [active?.id, robot.id]);
 
-  function download(code: string, name: string) {
+  function download(code: string, name: string, platform: Platform, kind: DownloadKind) {
+    if (kind === 'project') {
+      downloadText(vexcodeProjectFilename(name, platform), buildVexcodeProject(code, platform), 'application/json');
+      return;
+    }
     downloadText(`${safeFilename(name, 'vex-program')}.py`, code, 'text/x-python');
   }
 
-  function onDownloadClick() {
+  function onDownloadClick(kind: DownloadKind) {
     if (!active) return;
-    if (problemCount > 0 && !confirmDownload) {
-      setConfirmDownload(true);
+    if (problemCount > 0 && confirmDownload !== kind) {
+      setConfirmDownload(kind);
       return;
     }
-    setConfirmDownload(false);
-    download(active.code, active.name);
+    setConfirmDownload(null);
+    download(active.code, active.name, active.platform, kind);
   }
 
   function startEdit() {
@@ -138,7 +146,7 @@ export function ProgramsView({
     setEditing(true);
     setDryRunOpen(false);
     setConfirmId(null);
-    setConfirmDownload(false);
+    setConfirmDownload(null);
   }
 
   function openImport() {
@@ -149,7 +157,7 @@ export function ProgramsView({
     setImportNotice(null);
     setDryRunOpen(false);
     setConfirmId(null);
-    setConfirmDownload(false);
+    setConfirmDownload(null);
     setImportOpen(true);
   }
 
@@ -200,7 +208,7 @@ export function ProgramsView({
     setSelectedId(id);
     saveSelectedProgram(robot.id, id);
     setConfirmId(null);
-    setConfirmDownload(false);
+    setConfirmDownload(null);
     setEditing(false);
     setDryRunOpen(false);
   }
@@ -256,7 +264,7 @@ export function ProgramsView({
           <h1>Programs</h1>
           <p>
             Saved code for <strong>{robot.name || 'Untitled Robot'}</strong>. Paste or import VEXcode Python, edit or
-            duplicate a program, download a .py file for VEXcode, or dry run it on the Builder grid.
+            duplicate a program, download a ready VEXcode project file, or dry run it on the Builder grid.
           </p>
         </div>
         <div className="programs-head-actions">
@@ -412,7 +420,7 @@ export function ProgramsView({
           <p>
             Ask for code in Code Mode or Blend. Then press <strong>Save</strong> on the code block to keep it here. You can
             also paste code or load a .py file you already have. Rename, edit, or duplicate a program, download it as a
-            .py file, and dry run it.
+            ready VEXcode project file, and dry run it.
           </p>
           <div className="programs-empty-actions">
             <button type="button" className="btn primary" onClick={onGoAi}>
@@ -508,11 +516,27 @@ export function ProgramsView({
                     )}
                     <button
                       type="button"
-                      className={confirmDownload ? 'btn warn' : 'btn'}
-                      onClick={onDownloadClick}
-                      title={confirmDownload ? 'Press again to download the code with code check problems.' : 'Download a .py file for VEXcode'}
+                      className={confirmDownload === 'project' ? 'btn warn' : 'btn'}
+                      onClick={() => onDownloadClick('project')}
+                      title={
+                        confirmDownload === 'project'
+                          ? 'Press again to download the VEXcode project with code check problems.'
+                          : 'Download a ready VEXcode project file. Open it in VEXcode with File > Open.'
+                      }
                     >
-                      {confirmDownload ? 'Download anyway' : 'Download .py'}
+                      {confirmDownload === 'project' ? 'Download anyway' : 'Download VEXcode project'}
+                    </button>
+                    <button
+                      type="button"
+                      className={confirmDownload === 'py' ? 'btn warn' : 'btn'}
+                      onClick={() => onDownloadClick('py')}
+                      title={
+                        confirmDownload === 'py'
+                          ? 'Press again to download the .py code with code check problems.'
+                          : 'Download the code as a plain .py file'
+                      }
+                    >
+                      {confirmDownload === 'py' ? 'Download anyway' : 'Download .py'}
                     </button>
                     {confirmId === active.id ? (
                       <>
@@ -540,10 +564,19 @@ export function ProgramsView({
               </div>
             </div>
 
+            {!editing && (
+              <p className="program-vexcode-hint">
+                <strong>Download VEXcode project</strong> saves a .{VEXCODE_EXTENSIONS[active.platform]} file. In{' '}
+                {VEXCODE_APP_NAMES[active.platform]}, select <strong>File &gt; Open</strong> and pick the file. Download .py
+                saves the code only.
+              </p>
+            )}
+
             {confirmDownload && !editing && (
               <p className="program-confirm" role="status">
                 Code check found {problemCount} {problemCount === 1 ? 'problem' : 'problems'}. Press “Download anyway” to
-                download the code as it is, or use Fix with AI first.
+                download the {confirmDownload === 'project' ? 'VEXcode project' : '.py file'} as it is, or use Fix with AI
+                first.
               </p>
             )}
 

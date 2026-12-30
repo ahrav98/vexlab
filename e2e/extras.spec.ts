@@ -352,6 +352,141 @@ test('a dry run started from the guide takes the arrow keys, not the selected pa
   await expect(placed).toHaveAttribute('aria-label', before as string);
 });
 
+test('Programs downloads a ready VEXcode project file for VEXcode V5 and VEXcode IQ', async ({ page }) => {
+  await openApp(page);
+
+  // Start from the V5 test drive template and save a program that fits it.
+  await openView(page, 'My robots');
+  await page.getByRole('button', { name: 'Use template' }).first().click();
+  await expect(page.getByLabel('Robot name')).toHaveValue('V5 test drive');
+  await openView(page, 'Programs');
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  const panel = page.locator('[aria-label="Import or paste code"]');
+  await expect(panel).toBeVisible();
+  await panel.getByPlaceholder('Imported program').fill('Square Drive');
+  await panel.locator('textarea').fill(
+    [
+      'from vex import *',
+      '',
+      'brain = Brain()',
+      'left_drive = Motor(Ports.PORT1, GearSetting.RATIO_18_1, True)',
+      'right_drive = Motor(Ports.PORT2, GearSetting.RATIO_18_1, False)',
+      'gyro = Inertial(Ports.PORT3)',
+      'drivetrain = SmartDrive(left_drive, right_drive, gyro, 319.19, 295, 40, MM, 1)',
+      'drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)',
+    ].join('\n'),
+  );
+  await panel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as');
+
+  // The hint says which file VEXcode V5 opens.
+  const hint = page.locator('.program-vexcode-hint');
+  await expect(hint).toContainText('Download VEXcode project saves a .v5python file.');
+  await expect(hint).toContainText('In VEXcode V5, select File > Open and pick the file.');
+
+  // Download VEXcode project makes a .v5python file with the code inside.
+  const [v5Download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download VEXcode project' }).click(),
+  ]);
+  expect(v5Download.suggestedFilename()).toBe('Square-Drive.v5python');
+  const v5Path = await v5Download.path();
+  expect(v5Path).toBeTruthy();
+  const v5 = JSON.parse(await readFile(v5Path as string, 'utf8')) as Record<string, unknown>;
+  expect(v5.mode).toBe('Text');
+  expect(v5.platform).toBe('V5');
+  expect(v5.targetBrainGen).toBe('First');
+  expect(v5.textLanguage).toBe('python');
+  expect(v5.textContent).toContain('drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)');
+
+  // Download .py still gives the plain code file.
+  const [pyDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download .py', exact: true }).click(),
+  ]);
+  expect(pyDownload.suggestedFilename()).toBe('Square-Drive.py');
+  const pyPath = await pyDownload.path();
+  expect(await readFile(pyPath as string, 'utf8')).toContain('brain = Brain()');
+
+  // The IQ test drive template gives an IQ project file with the IQ 2nd gen fields.
+  await openView(page, 'My robots');
+  await page.getByRole('button', { name: 'Use template' }).nth(2).click();
+  await expect(page.getByLabel('Robot name')).toHaveValue('IQ test drive');
+  await openView(page, 'Programs');
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  await panel.getByPlaceholder('Imported program').fill('IQ Square Drive');
+  await panel.locator('textarea').fill(
+    [
+      'from vex import *',
+      '',
+      'brain = Brain()',
+      'left_drive = Motor(Ports.PORT1, 1.0, True)',
+      'right_drive = Motor(Ports.PORT2, 1.0, False)',
+      'gyro = Gyro(Ports.PORT3)',
+      'drivetrain = SmartDrive(left_drive, right_drive, gyro, 200, 173, 76, MM, 1)',
+      'drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)',
+    ].join('\n'),
+  );
+  await panel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as');
+  await expect(hint).toContainText('Download VEXcode project saves a .iqpython file.');
+  await expect(hint).toContainText('In VEXcode IQ, select File > Open and pick the file.');
+
+  const [iqDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download VEXcode project' }).click(),
+  ]);
+  expect(iqDownload.suggestedFilename()).toBe('IQ-Square-Drive.iqpython');
+  const iqPath = await iqDownload.path();
+  expect(iqPath).toBeTruthy();
+  const iq = JSON.parse(await readFile(iqPath as string, 'utf8')) as Record<string, unknown>;
+  expect(iq.mode).toBe('Text');
+  expect(iq.platform).toBe('IQ');
+  expect(iq.targetBrainGen).toBe('Second');
+  expect(iq.textContent).toContain('drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)');
+});
+
+test('Programs asks before it downloads a VEXcode project with code check problems', async ({ page }) => {
+  await openApp(page);
+  await openView(page, 'Programs');
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  const panel = page.locator('[aria-label="Import or paste code"]');
+  await panel.getByPlaceholder('Imported program').fill('Broken Drive');
+  await panel.locator('textarea').fill('from vex import *\n\nbrain = Brain()\nghost.spin(FORWARD)\n');
+  await panel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as');
+
+  // The first press warns about the code check problems and asks for a second press.
+  await page.getByRole('button', { name: 'Download VEXcode project' }).click();
+  const confirm = page.locator('.program-confirm');
+  await expect(confirm).toContainText('Code check found 1 problem.');
+  await expect(confirm).toContainText('download the VEXcode project as it is');
+  const anyway = page.getByRole('button', { name: 'Download anyway' });
+  await expect(anyway).toBeVisible();
+
+  // The second press downloads the project file, then the button gets its normal label back.
+  const [download] = await Promise.all([page.waitForEvent('download'), anyway.click()]);
+  expect(download.suggestedFilename()).toBe('Broken-Drive.v5python');
+  const filePath = await download.path();
+  expect(filePath).toBeTruthy();
+  const project = JSON.parse(await readFile(filePath as string, 'utf8')) as Record<string, unknown>;
+  expect(project.platform).toBe('V5');
+  expect(project.textContent).toContain('ghost.spin(FORWARD)');
+  await expect(page.getByRole('button', { name: 'Download VEXcode project' })).toBeVisible();
+  await expect(page.locator('.program-confirm')).toHaveCount(0);
+
+  // The .py button uses the same warning, then downloads the plain code file.
+  await page.getByRole('button', { name: 'Download .py', exact: true }).click();
+  await expect(confirm).toContainText('download the .py file as it is');
+  const [pyDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download anyway' }).click(),
+  ]);
+  expect(pyDownload.suggestedFilename()).toBe('Broken-Drive.py');
+  await expect(page.getByRole('button', { name: 'Download .py', exact: true })).toBeVisible();
+  await expect(page.locator('.program-confirm')).toHaveCount(0);
+});
+
 test('the Sync window warns when server storage is temporary and offers a backup', async ({ page }) => {
   // Pretend the server uses a temporary disk, like the Render free plan.
   await page.route('**/api/sync/storage', (route) =>

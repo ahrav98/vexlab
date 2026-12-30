@@ -11,7 +11,7 @@ The live site is at https://vex-lab.onrender.com. Render builds and publishes it
 - **Photo scan**: make a first draft robot from a photo.
 - **AI design**: plan a robot for a task.
 - **AI**: VEX Coach, Code Mode, and Blend help with building, rules, and VEXcode Python.
-- **Programs**: keep saved programs for each robot and check them. Paste code or load a `.py` file from VEXcode to add a new program.
+- **Programs**: keep saved programs for each robot and check them. Paste code or load a `.py` file from VEXcode to add a new program. **Download VEXcode project** saves a ready project file (`.v5python` for V5, `.iqpython` for IQ). Open it in VEXcode with **File > Open**, so you do not need to copy and paste. **Download .py** saves the code only.
 - **My robots**: open, copy, or delete robots. Save all robots to a file or add robots from a file, and see where your work is saved and when the last backup file was saved. Share a robot with a link.
 
 Each view has its own link, for example `#view=plan`. Share links (`#share=...`) still open the shared robot in Builder.
@@ -47,7 +47,7 @@ npx playwright install chromium
 
 On a fresh Linux machine, `npx playwright install --with-deps chromium` also installs the system libraries that Chromium needs.
 
-The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The browser tests also check that the recovery screen shows when an app file fails to load or stalls, and that **Reload** opens the app and keeps the saved work. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
+The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, downloads a ready VEXcode project file from Programs, and syncs to a test account. The browser tests also check that the recovery screen shows when an app file fails to load or stalls, and that **Reload** opens the app and keeps the saved work. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` runs the type check, tests, production build, and browser tests on each push and pull request.
 
