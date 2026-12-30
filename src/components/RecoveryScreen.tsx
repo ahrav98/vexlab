@@ -13,6 +13,8 @@ export function RecoveryScreen({ onReload }: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
+    // Hide the static recovery screen in index.html when React shows this one.
+    window.__vexlabLoadGuard?.ready();
     buttonRef.current?.focus();
   }, []);
 

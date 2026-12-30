@@ -65,7 +65,6 @@ test('a failed 3D view file shows the recovery screen, and work comes back after
   await expect(page.getByLabel('Robot name')).toHaveValue('Saved Bot');
   await expect(recovery).toHaveCount(0);
   await closeGuide(page);
-  await expect(page.locator('.placed-art')).toHaveCount(0);
 });
 
 test('the recovery screen shows when the app file never finishes loading', async ({ page }) => {

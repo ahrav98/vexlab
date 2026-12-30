@@ -135,7 +135,17 @@
         });
         if (button) {
           button.addEventListener('click', function () {
-            window.location.reload();
+            try {
+              window.location.reload();
+              return;
+            } catch (err) {
+              // Some sandboxes block reload. Open the same link again.
+            }
+            try {
+              if (window.location.href) window.location.href = window.location.href;
+            } catch (err) {
+              // Nothing else to try.
+            }
           });
         }
         timer = window.setTimeout(show, 15000);

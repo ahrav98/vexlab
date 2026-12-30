@@ -41,11 +41,13 @@ test('the load guard runs before the app module and handles errors, stalls, and 
   const scriptStart = html.lastIndexOf('<script>', guardAt);
   const scriptEnd = html.indexOf('</script>', guardAt);
   const script = html.slice(scriptStart, scriptEnd);
-  assert.ok(script.includes("addEventListener(\n          'error',"));
+  assert.match(script, /addEventListener\(\s*'error',\s*function \(event\) \{/);
+  assert.match(script, /\},\s*true,?\s*\);/);
   assert.ok(script.includes("addEventListener('unhandledrejection'"));
   assert.ok(script.includes('window.setTimeout(show, 15000)'));
   assert.ok(script.includes("button.addEventListener('click'"));
   assert.ok(script.includes('window.location.reload()'));
+  assert.ok(script.includes('window.location.href = window.location.href'));
 });
 
 test('reloadPage reloads the page and falls back to the same link when reload is blocked', () => {

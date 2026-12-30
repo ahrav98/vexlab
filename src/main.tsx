@@ -4,14 +4,19 @@ import App from './App';
 import { RecoveryBoundary } from './components/RecoveryBoundary';
 import './styles.css';
 
-/** The app with its recovery screen. Tells the page load guard when the app has started. */
-function Root() {
+/** Tells the page load guard when the app has started, so the static recovery screen stays hidden. */
+function AppReady() {
   useEffect(() => {
-    // The static recovery screen in index.html stays hidden from now on.
     window.__vexlabLoadGuard?.ready();
   }, []);
+  return null;
+}
+
+/** The app with its recovery screen. */
+function Root() {
   return (
     <RecoveryBoundary>
+      <AppReady />
       <App />
     </RecoveryBoundary>
   );
