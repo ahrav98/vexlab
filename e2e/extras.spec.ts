@@ -288,3 +288,52 @@ test('a dry run started from the guide takes the arrow keys, not the selected pa
   await expect(page.locator('.placed')).toHaveCount(1);
   await expect(placed).toHaveAttribute('aria-label', before as string);
 });
+
+test('the Sync window warns when server storage is temporary and offers a backup', async ({ page }) => {
+  // Pretend the server uses a temporary disk, like the Render free plan.
+  await page.route('**/api/sync/storage', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, persistent: false }) }),
+  );
+  await openApp(page);
+  await page.locator('button.sync-btn').click();
+  const dialog = page.getByRole('dialog', { name: 'Sync your phone and computer' });
+  await expect(dialog).toBeVisible();
+  const warning = dialog.locator('.sync-warning');
+  await expect(warning).toBeVisible();
+  await expect(warning).toContainText('Temporary storage: accounts can be erased');
+  await expect(warning).toContainText('restart, sleep, or update');
+  await expect(warning).toContainText('use Load backup in My robots');
+  await expect(warning).toContainText('Site owner: attach a persistent disk');
+
+  // The backup button saves a full backup file and tells the user it is ready.
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    warning.getByRole('button', { name: 'Save backup now' }).click(),
+  ]);
+  expect(download.suggestedFilename()).toMatch(/^vexlab-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  const filePath = await download.path();
+  expect(filePath).toBeTruthy();
+  const backup = JSON.parse(await readFile(filePath as string, 'utf8')) as { app: string; robots: unknown[] };
+  expect(backup.app).toBe('VEX Lab');
+  expect(Array.isArray(backup.robots)).toBe(true);
+  await expect(warning.locator('.sync-warning-note')).toContainText('Backup file saved to this device');
+
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});
+
+test('the Sync window shows no storage warning when server storage is persistent', async ({ page }) => {
+  await page.route('**/api/sync/storage', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, persistent: true }) }),
+  );
+  await openApp(page);
+  const replied = page.waitForResponse((res) => res.url().endsWith('/api/sync/storage'));
+  await page.locator('button.sync-btn').click();
+  const dialog = page.getByRole('dialog', { name: 'Sync your phone and computer' });
+  await expect(dialog).toBeVisible();
+  await replied;
+  await expect(dialog.locator('input[name="username"]')).toBeVisible();
+  await expect(dialog.locator('.sync-warning')).toHaveCount(0);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+});

@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createSyncHandler, syncStorageStatus } from '../server/sync.ts';
 
@@ -729,13 +729,33 @@ test('storage route tells the app when the server disk is temporary', async (t) 
   assert.equal(bad.status, 405);
 });
 
-test('storage is temporary only on a host like Render without a data folder', () => {
+test('storage is temporary only on a host like Render without a folder outside the app', () => {
   assert.deepEqual(syncStorageStatus({}), { persistent: true });
   assert.deepEqual(syncStorageStatus({ RENDER: 'true' }), { persistent: false });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'false' }), { persistent: true });
   assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: '  ' }), { persistent: false });
+  // A relative path or a folder inside the app is replaced on redeploy, so it is still temporary.
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: '.data/sync' }), { persistent: false });
+  assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: resolve('.data/sync') }), { persistent: false });
+  // A mounted disk folder like /var/data/sync on Render keeps data.
   assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_DATA_DIR: '/var/data/sync' }), { persistent: true });
   assert.deepEqual(syncStorageStatus({ RENDER: 'true', VEX_SYNC_PERSISTENT: '1' }), { persistent: true });
   assert.deepEqual(syncStorageStatus({ VEX_SYNC_PERSISTENT: '0' }), { persistent: false });
+});
+
+test('storage route answers even when the database cannot open', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'vex-sync-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const blocked = join(dir, 'not-a-folder');
+  writeFileSync(blocked, 'x');
+  const sync = await startSync({ dataDir: blocked, persistent: false });
+  t.after(() => sync.handler.close());
+  t.after(() => new Promise<void>((done) => sync.server.close(() => done())));
+  const storage = await call(sync.baseUrl, '/storage');
+  assert.equal(storage.status, 200);
+  assert.deepEqual(storage.json, { ok: true, persistent: false });
+  const me = await call(sync.baseUrl, '/me');
+  assert.ok(me.status >= 500, `expected a server error, got ${me.status}`);
 });
 
 test('sessions expire after 30 days and the account still works', async (t) => {

@@ -364,7 +364,8 @@ export function SyncDialog({ sync, onClose, onBackup }: Props) {
             <p>
               This site keeps Sync accounts and synced robots on temporary storage. A restart, sleep, or update can
               erase them. Robots in this browser stay on this device. Save a backup file to keep your own copy of all
-              robots, programs, chats, routes, and restore points.
+              robots, programs, chats, routes, and restore points. To bring a backup back, use Load backup in My
+              robots.
             </p>
             {onBackup && (
               <div className="sync-warning-actions">
@@ -385,6 +386,9 @@ export function SyncDialog({ sync, onClose, onBackup }: Props) {
                 {backupNote}
               </p>
             )}
+            <p className="sync-warning-owner">
+              Site owner: attach a persistent disk to keep accounts for good.
+            </p>
           </div>
         )}
 

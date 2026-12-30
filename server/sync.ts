@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
@@ -143,17 +143,36 @@ export interface SyncStorageInfo {
   persistent: boolean;
 }
 
+const APP_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
+
+/** True for common ways to write "on", such as RENDER=true. False for "0", "false", and empty. */
+function envFlag(value: string | undefined): boolean {
+  const text = (value || '').trim().toLowerCase();
+  return text !== '' && text !== '0' && text !== 'false' && text !== 'no' && text !== 'off';
+}
+
+/** True when the folder is an absolute path outside the app folder, like a mounted disk. */
+function outsideAppFolder(folder: string): boolean {
+  if (!isAbsolute(folder)) return false;
+  const rel = relative(APP_ROOT, folder);
+  return rel.startsWith('..') && !isAbsolute(rel);
+}
+
 /**
  * Decide if the sync data folder should survive a restart or redeploy.
  * Render's free plan has a temporary disk. On Render, data is kept only when VEX_SYNC_DATA_DIR
- * points at a folder on a persistent disk. VEX_SYNC_PERSISTENT (1 or 0) can set the answer
- * for other hosts or for tests.
+ * points at an absolute folder outside the app folder, such as /var/data/sync on a mounted disk.
+ * A relative path or a folder inside the app does not count, because a redeploy replaces it.
+ * VEX_SYNC_PERSISTENT (1 or 0) can set the answer for other hosts or for tests.
  */
 export function syncStorageStatus(env: Record<string, string | undefined> = process.env): SyncStorageInfo {
   const forced = (env.VEX_SYNC_PERSISTENT || '').trim().toLowerCase();
   if (forced === '1' || forced === 'true') return { persistent: true };
   if (forced === '0' || forced === 'false') return { persistent: false };
-  if ((env.RENDER || '').trim()) return { persistent: Boolean((env.VEX_SYNC_DATA_DIR || '').trim()) };
+  if (envFlag(env.RENDER)) {
+    const folder = (env.VEX_SYNC_DATA_DIR || '').trim();
+    return { persistent: folder !== '' && outsideAppFolder(folder) };
+  }
   return { persistent: true };
 }
 
