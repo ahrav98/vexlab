@@ -96,9 +96,9 @@ test('backup saves restore points and loads added robots back with them', async 
   await openView(page, 'My robots');
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: 'Save backup' }).click(),
+    page.getByRole('button', { name: 'Save all robots to a file' }).click(),
   ]);
-  await expect(page.locator('.toast')).toContainText('Backup saved with 1 robot and 1 restore point.');
+  await expect(page.locator('.toast')).toContainText('Saved all robots to a file (1 robot and 1 restore point).');
   expect(download.suggestedFilename()).toMatch(/^vexlab-backup-\d{4}-\d{2}-\d{2}\.json$/);
   const filePath = await download.path();
   expect(filePath).toBeTruthy();
@@ -129,9 +129,9 @@ test('backup saves restore points and loads added robots back with them', async 
 
   // Load the same file back. It adds a copy with a new id and keeps its restore points.
   await page
-    .locator('input[type="file"][aria-label="Load backup file"]')
+    .locator('input[type="file"][aria-label="Choose a file with robots to add"]')
     .setInputFiles({ name: download.suggestedFilename(), mimeType: 'application/json', buffer: Buffer.from(text, 'utf8') });
-  await expect(page.locator('.toast')).toContainText('Added 1 robot from the backup.');
+  await expect(page.locator('.toast')).toContainText('Added 1 robot from the file.');
   // The loaded copy opens in the Builder with its one part.
   await expect(nameInput).toHaveValue('Backup Bot (2)');
   await expect(page.locator('.placed-art')).toHaveCount(1);
@@ -149,6 +149,38 @@ test('backup saves restore points and loads added robots back with them', async 
   await openView(page, 'My robots');
   await expect(page.locator('.robot-card')).toHaveCount(2);
   await expect(page.locator('.robot-card').filter({ hasText: 'Backup Bot (2)' })).toHaveCount(1);
+});
+
+test('My robots says where work is saved and shows when the last backup file was saved', async ({ page }) => {
+  await openApp(page);
+  await openView(page, 'My robots');
+
+  const note = page.locator('.robots-save-note');
+  await expect(note).toBeVisible();
+  await expect(note.getByRole('heading', { name: 'Where is my work saved?' })).toBeVisible();
+  await expect(note).toContainText('Your work is saved in this browser on this device.');
+  await expect(note).toContainText('If you sign in to Sync, your robots also save to your account.');
+  await expect(note).toContainText('A backup file is your own copy that you can keep.');
+  const status = note.locator('.robots-backup-status');
+  await expect(status).toHaveText('Last backup file saved: Not yet');
+
+  // The backup buttons use plain words.
+  const saveButton = page.getByRole('button', { name: 'Save all robots to a file' });
+  await expect(saveButton).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Add robots from a file' })).toBeVisible();
+
+  // Saving a backup file shows the time at once, and the time stays after a reload.
+  const [download] = await Promise.all([page.waitForEvent('download'), saveButton.click()]);
+  expect(download.suggestedFilename()).toMatch(/^vexlab-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  await expect(status).toContainText('Last backup file saved:');
+  await expect(status).not.toContainText('Not yet');
+  await expect(status).toContainText(/\d{1,2}:\d{2}/);
+
+  await page.reload();
+  await closeGuide(page);
+  await openView(page, 'My robots');
+  await expect(page.locator('.robots-backup-status')).toContainText('Last backup file saved:');
+  await expect(page.locator('.robots-backup-status')).not.toContainText('Not yet');
 });
 
 test('the printable design sheet opens in a new tab with parts and ports', async ({ page, context }) => {
@@ -302,13 +334,13 @@ test('the Sync window warns when server storage is temporary and offers a backup
   await expect(warning).toBeVisible();
   await expect(warning).toContainText('Temporary storage: accounts can be erased');
   await expect(warning).toContainText('restart, sleep, or update');
-  await expect(warning).toContainText('use Load backup in My robots');
+  await expect(warning).toContainText('use Add robots from a file in My robots');
   await expect(warning).toContainText('Site owner: attach a persistent disk');
 
   // The backup button saves a full backup file and tells the user it is ready.
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    warning.getByRole('button', { name: 'Save backup now' }).click(),
+    warning.getByRole('button', { name: 'Save all robots to a file' }).click(),
   ]);
   expect(download.suggestedFilename()).toMatch(/^vexlab-backup-\d{4}-\d{2}-\d{2}\.json$/);
   const filePath = await download.path();
@@ -316,7 +348,7 @@ test('the Sync window warns when server storage is temporary and offers a backup
   const backup = JSON.parse(await readFile(filePath as string, 'utf8')) as { app: string; robots: unknown[] };
   expect(backup.app).toBe('VEX Lab');
   expect(Array.isArray(backup.robots)).toBe(true);
-  await expect(warning.locator('.sync-warning-note')).toContainText('Backup file saved to this device');
+  await expect(warning.locator('.sync-warning-note')).toContainText('File saved to this device');
 
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(dialog).toHaveCount(0);

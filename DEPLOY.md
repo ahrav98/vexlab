@@ -29,7 +29,7 @@ Notes:
 - The Sync window also has **Change password** (signs out other devices), **Sign out other devices**, and **Delete account** (removes the account and its saved workspace on the server; robots on the device stay).
 - Live sync uses a session cookie and works on https and localhost. A phone and a computer on different networks need the deployed https link (see Render below), not localhost.
 - Live sync saves chats and robot restore points only on devices that turn on **Sync AI chats and restore points** in the Sync window. The option is off by default. The server keeps the last saved copy when a device does not send them. A workspace upload must be under about 1.5 MB; if the extra data is too large, the app tells the user and keeps robots and routes syncing without it.
-- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it. See **Keep live sync data** below. While storage is temporary, the Sync window shows a clear warning and a **Save backup now** button.
+- On a host with a temporary disk, such as the Render free plan, accounts and synced data are lost when the service restarts or redeploys. For accounts that must last, use a host with a persistent disk and point `VEX_SYNC_DATA_DIR` at it. See **Keep live sync data** below. While storage is temporary, the Sync window shows a clear warning and a **Save all robots to a file** button.
 - The owner tab uploads changes after a short pause. If two devices save at the same moment, the device that saves second loads the newer copy and shows a message.
 - Live sync does not need any AI key.
 
@@ -67,7 +67,7 @@ Render's free plan has a temporary disk. To keep accounts across restarts and de
 Without these steps on the free plan, live sync works while the service is awake. If it restarts,
 accounts and synced workspaces are gone. The app shows a warning in the log and in the Sync window
 when `RENDER` is set and no persistent folder is chosen. The Sync window warning also offers
-**Save backup now**. It turns off by itself when the server reports persistent storage
+**Save all robots to a file**. It turns off by itself when the server reports persistent storage
 (`VEX_SYNC_DATA_DIR` on Render, or `VEX_SYNC_PERSISTENT=1` on another host). On Render, the folder
 must be an absolute path outside the app folder, like `/var/data/sync`; a relative path or a folder
 inside the app does not count. Set `VEX_SYNC_PERSISTENT=0` to force the warning on a temporary host

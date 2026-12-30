@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { AppState } from './storage';
 import { cloneRobot, createRobot, forgetSelectedProgram, newId, saveSelectedProgram, uniqueRobotName } from './storage';
@@ -13,12 +13,14 @@ import {
   buildRobotFile,
   buildShareLink,
   downloadText,
+  loadLastBackupAt,
   mergeBackupChats,
   mergeBackupRobots,
   parseBackup,
   parseRobotFile,
   parseShareHash,
   prepareBackupRestore,
+  recordBackupSaved,
   safeFilename,
 } from './backup';
 import { buildTimeline, parseProgramPlan } from './simulator';
@@ -78,6 +80,9 @@ export function useRobotCommands({
   setChats,
   showToast,
 }: Options) {
+  /** Time of the last backup file saved on this device, for My robots. */
+  const [lastBackupAt, setLastBackupAt] = useState<number | null>(() => loadLastBackupAt());
+
   function resetBuilder({ openBuilder = false, grid2d = false, clearShare = false }: ResetOptions = {}) {
     builder.selectPart(null);
     builder.closeDryRun();
@@ -501,12 +506,14 @@ export function useRobotCommands({
     const paths = loadPathBooksForBackup(state.robots);
     const versions = loadVersionMap(state.robots.map((robot) => robot.id));
     const data = buildBackup({ robots: state.robots, currentId: robotRef.current.id }, chats, paths, versions);
-    const stamp = new Date().toISOString().slice(0, 10);
+    const now = Date.now();
+    const stamp = new Date(now).toISOString().slice(0, 10);
     downloadText(`vexlab-backup-${stamp}.json`, data, 'application/json');
+    setLastBackupAt(recordBackupSaved(now));
     const pointCount = Object.values(versions).reduce((sum, list) => sum + list.length, 0);
-    const savedNote = `Backup saved with ${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}${
+    const savedNote = `Saved all robots to a file (${state.robots.length} robot${state.robots.length === 1 ? '' : 's'}${
       pointCount > 0 ? ` and ${pointCount} restore point${pointCount === 1 ? '' : 's'}` : ''
-    }. Keep the file safe.`;
+    }). Keep the file safe.`;
     // Restore points can make a backup large. Say so now if the app may not load it back.
     const bytes = new TextEncoder().encode(data).length;
     showToast(
@@ -554,7 +561,7 @@ export function useRobotCommands({
       }
     }
     resetBuilder({ openBuilder: true });
-    const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the backup.`;
+    const added = `Added ${pending.length} robot${pending.length === 1 ? '' : 's'} from the file.`;
     const warnings: string[] = [];
     if (pathsFailed) warnings.push('Some routes could not be saved because this tab is read-only, or browser storage is full or blocked.');
     if (versionsFailed) warnings.push('Some restore points could not be saved. The tab may be read-only, browser storage may be full or blocked, or the robot may have its limit of named restore points.');
@@ -686,6 +693,7 @@ export function useRobotCommands({
     restoreTrashedRobot,
     restoreTrashedProgram,
     autoSetupDrive,
+    lastBackupAt,
     saveBackup,
     restoreBackup,
     saveRobotFile,

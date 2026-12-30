@@ -12,7 +12,7 @@ The live site is at https://vex-lab.onrender.com. Render builds and publishes it
 - **AI design**: plan a robot for a task.
 - **AI**: VEX Coach, Code Mode, and Blend help with building, rules, and VEXcode Python.
 - **Programs**: keep saved programs for each robot and check them. Paste code or load a `.py` file from VEXcode to add a new program.
-- **My robots**: open, copy, or delete robots. Save or load a backup file, or share a robot with a link.
+- **My robots**: open, copy, or delete robots. Save all robots to a file or add robots from a file, and see where your work is saved and when the last backup file was saved. Share a robot with a link.
 
 Each view has its own link, for example `#view=plan`. Share links (`#share=...`) still open the shared robot in Builder.
 
@@ -62,7 +62,7 @@ Keys stay on the server and are never sent to the browser.
 
 Press **Sync** in the top bar to make an account. Sign in with the same account on a phone and on a computer to keep robots, parts, programs, and routes in step. In the Sync window you can also turn on **Sync AI chats and restore points** for that device. It is off by default. Each workspace upload can be about 1.5 MB. If chats or restore points make it too large, the app shows a note and keeps robots and routes syncing without them.
 
-Accounts, workspaces, and team data are saved in a SQLite database at `.data/sync/sync.sqlite` (or `VEX_SYNC_DATA_DIR`). The server uses the built-in `node:sqlite` module, so there is no separate database to install. Older JSON files in the sync folder are moved into the database on first start. That folder is temporary on hosts with a temporary disk, such as the Render free plan. On such a host the Sync window shows a warning that accounts and synced robots can be erased by a restart, sleep, or update, with a **Save backup now** button. The warning turns off by itself when `VEX_SYNC_DATA_DIR` points at an absolute folder outside the app on a persistent disk (or `VEX_SYNC_PERSISTENT=1` is set). Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
+Accounts, workspaces, and team data are saved in a SQLite database at `.data/sync/sync.sqlite` (or `VEX_SYNC_DATA_DIR`). The server uses the built-in `node:sqlite` module, so there is no separate database to install. Older JSON files in the sync folder are moved into the database on first start. That folder is temporary on hosts with a temporary disk, such as the Render free plan. On such a host the Sync window shows a warning that accounts and synced robots can be erased by a restart, sleep, or update, with a **Save all robots to a file** button. The warning turns off by itself when `VEX_SYNC_DATA_DIR` points at an absolute folder outside the app on a persistent disk (or `VEX_SYNC_PERSISTENT=1` is set). Docker and paid Render disk setup are in [DEPLOY.md](DEPLOY.md).
 
 ### Team workspace
 
@@ -74,7 +74,7 @@ In the Sync window you can change your password (other devices are signed out), 
 
 ## Backups and restore points
 
-**My robots** → **Save backup** writes a JSON file with all robots, chats, Path planner routes, and robot restore points. **Load backup** adds those robots back with new ids, including their restore points. Older backup files without restore points still load. A single robot file includes its programs and routes.
+**My robots** has a short note that says where work is saved and shows when the last backup file was saved on this device. **Save all robots to a file** writes a backup file (JSON) with all robots, chats, Path planner routes, and robot restore points. **Add robots from a file** adds those robots back with new ids, including their restore points. Older backup files without restore points still load. A single robot file includes its programs and routes.
 
 ## Trainer
 

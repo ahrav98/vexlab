@@ -363,9 +363,9 @@ export function SyncDialog({ sync, onClose, onBackup }: Props) {
             <strong>Temporary storage: accounts can be erased</strong>
             <p>
               This site keeps Sync accounts and synced robots on temporary storage. A restart, sleep, or update can
-              erase them. Robots in this browser stay on this device. Save a backup file to keep your own copy of all
-              robots, programs, chats, routes, and restore points. To bring a backup back, use Load backup in My
-              robots.
+              erase them. Robots in this browser stay on this device. Use Save all robots to a file to keep your own
+              copy of all robots, programs, chats, routes, and restore points. To bring them back, use Add robots from
+              a file in My robots.
             </p>
             {onBackup && (
               <div className="sync-warning-actions">
@@ -374,10 +374,10 @@ export function SyncDialog({ sync, onClose, onBackup }: Props) {
                   className="btn"
                   onClick={() => {
                     onBackup();
-                    setBackupNote('Backup file saved to this device. Keep it safe.');
+                    setBackupNote('File saved to this device. Keep it safe.');
                   }}
                 >
-                  Save backup now
+                  Save all robots to a file
                 </button>
               </div>
             )}

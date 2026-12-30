@@ -15,6 +15,8 @@ interface Props {
   onRestore: (file: File) => void;
   onSaveRobotFile?: (id: string) => void;
   onLoadRobotFile?: (file: File) => void;
+  /** Time of the last backup file saved on this device, or null when none was saved. */
+  lastBackupAt?: number | null;
 }
 
 function summary(robot: Robot): string {
@@ -31,7 +33,14 @@ function when(ts: number): string {
   return date.toLocaleDateString([], { month: 'short', day: 'numeric' }) + ' ' + date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore, onSaveRobotFile, onLoadRobotFile }: Props) {
+function backupWhen(ts: number): string {
+  const date = new Date(ts);
+  const day = date.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${day} at ${time}`;
+}
+
+export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTemplate, onBackup, onRestore, onSaveRobotFile, onLoadRobotFile, lastBackupAt = null }: Props) {
   const [confirmId, setConfirmId] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement | null>(null);
   const robotFileRef = useRef<HTMLInputElement | null>(null);
@@ -42,14 +51,24 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
       <div className="robots-head">
         <div>
           <h1>My robots</h1>
-          <p>Every robot is saved in this browser. Save a backup file to keep a copy of all robots, chats, Path planner routes, and restore points. Save a robot file to share one robot with its programs and routes.</p>
+          <p>Open a robot to keep building it. Start from a template or make a new robot. To share just one robot, use Save file on its card.</p>
         </div>
         <div className="robots-head-actions">
-          <button type="button" className="btn" onClick={onBackup}>
-            Save backup
+          <button
+            type="button"
+            className="btn"
+            onClick={onBackup}
+            title="Save a backup file with all robots, programs, chats, routes, and restore points"
+          >
+            Save all robots to a file
           </button>
-          <button type="button" className="btn" onClick={() => fileRef.current?.click()}>
-            Load backup
+          <button
+            type="button"
+            className="btn"
+            onClick={() => fileRef.current?.click()}
+            title="Add robots from a backup file. Your current robots stay as they are."
+          >
+            Add robots from a file
           </button>
           {onLoadRobotFile && (
             <button type="button" className="btn" onClick={() => robotFileRef.current?.click()}>
@@ -64,7 +83,7 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
             className="visually-hidden"
             type="file"
             accept=".json,application/json"
-            aria-label="Load backup file"
+            aria-label="Choose a file with robots to add"
             onChange={(e) => {
               const file = e.target.files?.[0];
               e.target.value = '';
@@ -87,6 +106,22 @@ export function RobotsView({ robots, currentId, onOpen, onDelete, onNew, onUseTe
           )}
         </div>
       </div>
+
+      <section className="robots-save-note" aria-labelledby="robots-save-title">
+        <div className="robots-save-text">
+          <h2 id="robots-save-title">Where is my work saved?</h2>
+          <p>
+            Your work is saved in this browser on this device. If you sign in to Sync, your robots also save to your
+            account. A backup file is your own copy that you can keep.
+          </p>
+        </div>
+        <p
+          className={lastBackupAt !== null ? 'robots-backup-status has-backup' : 'robots-backup-status'}
+          role="status"
+        >
+          {lastBackupAt !== null ? `Last backup file saved: ${backupWhen(lastBackupAt)}` : 'Last backup file saved: Not yet'}
+        </p>
+      </section>
 
       <section className="templates-section" aria-label="Starter templates">
         <div className="templates-head">

@@ -17,6 +17,51 @@ export const ROBOT_FILE_VERSION = 1;
 export const ROBOT_FILE_MAX_BYTES = 4_000_000;
 /** Largest backup file the app loads back, in bytes. Backups can hold restore points. */
 export const BACKUP_MAX_BYTES = 20_000_000;
+/** Browser storage key for the time of the last backup file saved on this device. */
+export const LAST_BACKUP_KEY = 'vexlab.lastBackupAt.v1';
+
+/** Small storage shape used for the last backup time. localStorage and test fakes fit. */
+export type BackupStampStorage = Pick<Storage, 'getItem' | 'setItem'>;
+
+function backupStampStorage(storage?: BackupStampStorage | null): BackupStampStorage | null {
+  if (storage !== undefined) return storage;
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Time of the last backup file saved on this device (ms since epoch), or null when none was saved. */
+export function loadLastBackupAt(storage?: BackupStampStorage | null): number | null {
+  const store = backupStampStorage(storage);
+  if (!store) return null;
+  try {
+    const raw = store.getItem(LAST_BACKUP_KEY);
+    if (!raw) return null;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && ts > 0 ? ts : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Remember when a backup file was saved on this device.
+ * Returns the time even when browser storage is full or blocked, so the page can show it for this session.
+ */
+export function recordBackupSaved(now = Date.now(), storage?: BackupStampStorage | null): number {
+  const ts = Number.isFinite(now) && now > 0 ? now : Date.now();
+  const store = backupStampStorage(storage);
+  if (store) {
+    try {
+      store.setItem(LAST_BACKUP_KEY, String(ts));
+    } catch {
+      // Storage is full or blocked. The time still shows for this session.
+    }
+  }
+  return ts;
+}
 
 /** Make a backup file with all robots, chats, saved routes, field marks, and restore points. */
 export function buildBackup(
@@ -182,7 +227,10 @@ export function parseRobotFile(text: string): RobotFileParseResult {
   const raw = data as Record<string, unknown>;
   if (raw.app !== BACKUP_APP || raw.kind !== ROBOT_FILE_KIND) {
     if (raw.app === BACKUP_APP && raw.kind === undefined && Array.isArray(raw.robots)) {
-      return { ok: false, error: 'That file is a VEX Lab backup, not a robot file. Use Load backup to open it.' };
+      return {
+        ok: false,
+        error: 'That file is a VEX Lab backup, not a robot file. Use Add robots from a file in My robots to open it.',
+      };
     }
     if (raw.app === BACKUP_APP && raw.kind === ROUTE_FILE_KIND) {
       return { ok: false, error: 'That file is a Path planner route file, not a robot file.' };

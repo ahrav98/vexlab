@@ -88,7 +88,7 @@ export function TopBar({
               ? readOnlyTitle ?? 'Another tab is the editor. Select Use this tab to edit and save here.'
               : storageOk
                 ? 'Your work is saved in this browser'
-                : 'Browser storage is full or blocked. Save a backup file in My robots.'
+                : 'Browser storage is full or blocked. Save all robots to a file in My robots.'
           }
         >
           <span className="saved-dot" aria-hidden="true" />

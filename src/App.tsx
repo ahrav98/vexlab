@@ -390,6 +390,7 @@ export default function App() {
           onRestore={(file) => void commands.restoreBackup(file)}
           onSaveRobotFile={commands.saveRobotFile}
           onLoadRobotFile={(file) => void commands.importRobotFile(file)}
+          lastBackupAt={commands.lastBackupAt}
         />
       )}
 

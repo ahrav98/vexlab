@@ -5,6 +5,7 @@ import type { Dispatch, SetStateAction } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   BACKUP_VERSION,
+  LAST_BACKUP_KEY,
   ROBOT_FILE_MAX_BYTES,
   ROBOT_FILE_VERSION,
   buildBackup,
@@ -13,10 +14,12 @@ import {
   buildShareLink,
   canSharePrograms,
   encodeShareRobot,
+  loadLastBackupAt,
   parseBackup,
   parseRobotFile,
   parseShareHash,
   prepareBackupRestore,
+  recordBackupSaved,
   safeFilename,
 } from '../src/backup.ts';
 import { cleanChatList, cleanChatMsg } from '../src/clipboard.ts';
@@ -92,6 +95,57 @@ test('buildBackup and parseBackup round-trip robots, programs, and chats', () =>
   assert.equal(res.chats[robot.id].length, 2);
   assert.equal(res.chats[robot.id][1].provider, 'groq');
   assert.deepEqual(res.chats[robot.id][1].sources, [{ title: 'VEX', url: 'https://www.vexrobotics.com/' }]);
+});
+
+test('the last backup file time is saved on this device and bad values are ignored', () => {
+  const store = new Map<string, string>();
+  const fakeStorage = {
+    getItem: (key: string) => (store.has(key) ? store.get(key)! : null),
+    setItem: (key: string, value: string) => {
+      store.set(key, String(value));
+    },
+  };
+
+  assert.equal(loadLastBackupAt(fakeStorage), null);
+  const saved = recordBackupSaved(1_767_000_000_000, fakeStorage);
+  assert.equal(saved, 1_767_000_000_000);
+  assert.equal(store.get(LAST_BACKUP_KEY), '1767000000000');
+  assert.equal(loadLastBackupAt(fakeStorage), 1_767_000_000_000);
+
+  // Bad values never break the page.
+  for (const bad of ['', 'abc', '0', '-5', 'NaN', 'Infinity', '{}']) {
+    store.set(LAST_BACKUP_KEY, bad);
+    assert.equal(loadLastBackupAt(fakeStorage), null, `value: ${bad}`);
+  }
+
+  // Full or blocked storage still returns the time so the page can show it for this session.
+  const blocked = {
+    getItem: () => {
+      throw new Error('blocked');
+    },
+    setItem: () => {
+      throw new Error('blocked');
+    },
+  };
+  assert.equal(loadLastBackupAt(blocked), null);
+  assert.equal(recordBackupSaved(1234, blocked), 1234);
+
+  // The app reads and writes the browser store when no storage is passed.
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const hadStorage = Object.prototype.hasOwnProperty.call(g, 'localStorage');
+  const originalStorage = g.localStorage;
+  g.localStorage = fakeStorage;
+  try {
+    store.clear();
+    recordBackupSaved(5000);
+    assert.equal(loadLastBackupAt(), 5000);
+  } finally {
+    if (hadStorage) g.localStorage = originalStorage;
+    else delete g.localStorage;
+  }
+
+  // A bad clock value falls back to the current time.
+  assert.ok(recordBackupSaved(Number.NaN, fakeStorage) > 0);
 });
 
 test('buildBackup and parseBackup round-trip saved routes and field marks', () => {
@@ -267,7 +321,7 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     assert.equal(restoredPoints.length, 1);
     assert.equal(restoredPoints[0].name, 'Before route change');
     assert.equal(restoredPoints[0].robot.id, restored!.id);
-    assert.deepEqual(toasts, ['Added 1 robot from the backup.']);
+    assert.deepEqual(toasts, ['Added 1 robot from the file.']);
 
     // A full storage space still adds the robot, but warns that routes and restore points were not saved.
     g.localStorage = {
@@ -279,7 +333,7 @@ test('restoreBackup saves Path planner routes for an added robot under its new i
     };
     await commands.restoreBackup(file);
     assert.equal(state.robots.length, 3);
-    assert.match(toasts[1], /^Added 1 robot from the backup\. Some routes could not be saved/);
+    assert.match(toasts[1], /^Added 1 robot from the file\. Some routes could not be saved/);
   } finally {
     if (hadStorage) g.localStorage = originalStorage;
     else delete g.localStorage;
@@ -491,7 +545,7 @@ test('restoreBackup keeps robots and chats changed during a slow file read', asy
     assert.deepEqual(chats[original.id], [duringReadMsg]);
     assert.deepEqual(chats[restoredRobot2.id], backupChat);
     assert.equal(restoredArm.id in chats, false);
-    assert.deepEqual(toasts, ['Added 2 robots from the backup.']);
+    assert.deepEqual(toasts, ['Added 2 robots from the file.']);
   } finally {
     if (hadWindow) g.window = originalWindow;
     else delete g.window;
