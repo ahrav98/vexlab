@@ -26,6 +26,10 @@ Open a second tab to see read-only mode. The first tab is the editor. Use **Use 
 
 On the first visit, the guide offers four missions: First robot, Sensor stop, IQ robot, and Match program.
 
+## If the app does not load
+
+If the app fails to start, or a part such as the 3D view cannot load (for example, in an old tab after a new version is deployed), VEX Lab shows a simple recovery screen. It says "Your work is saved in this browser." and has a **Reload** button. Reload loads the latest version and brings your robots back.
+
 ## Checks
 
 ```bash
@@ -43,7 +47,7 @@ npx playwright install chromium
 
 On a fresh Linux machine, `npx playwright install --with-deps chromium` also installs the system libraries that Chromium needs.
 
-The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
+The smoke test starts its own Vite server on port 4175 and checks that the app loads, searches the part library, adds a part and keeps it after reload, saves a Path planner route and uses Undo and Redo, makes a share link, opens a read-only second tab that can take over with **Use this tab**, and syncs to a test account. The browser tests also check that the recovery screen shows when an app file fails to load or stalls, and that **Reload** opens the app and keeps the saved work. The sync checks cover the opt-in chat and restore-point option, the fallback when that extra data is too large, and that local chats stay on a device when another device updates the account. Test sync accounts use a folder in the system temp folder, not `.data/sync`.
 
 The GitHub Actions workflow in `.github/workflows/ci.yml` runs the type check, tests, production build, and browser tests on each push and pull request.
 

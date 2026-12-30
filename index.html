@@ -14,9 +14,133 @@
     <link rel="icon" type="image/svg+xml" href="/icons/vex-icon.svg?v=3" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=3" />
     <title>VEX Lab — Build your robot</title>
+    <style>
+      /* Recovery screen styles stay inline so they work when the app files or styles fail to load. */
+      .vex-recovery[hidden] {
+        display: none !important;
+      }
+      .vex-recovery {
+        position: fixed;
+        inset: 0;
+        z-index: 200;
+        display: grid;
+        place-items: center;
+        overflow: auto;
+        padding: 24px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+        background:
+          radial-gradient(1100px 560px at 12% -12%, rgba(30, 107, 255, 0.22), transparent 62%),
+          radial-gradient(900px 520px at 105% 0%, rgba(56, 168, 255, 0.12), transparent 60%),
+          #070a10;
+        color: #eaf2ff;
+        font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .vex-recovery-card {
+        width: 100%;
+        max-width: 420px;
+        padding: 28px 24px;
+        border: 1px solid #1e2a3e;
+        border-radius: 16px;
+        background: linear-gradient(180deg, rgba(18, 26, 39, 0.96), rgba(11, 16, 26, 0.96));
+        box-shadow: 0 18px 48px rgba(3, 7, 15, 0.45);
+        text-align: center;
+      }
+      .vex-recovery h1 {
+        margin: 0 0 12px;
+        font-size: clamp(22px, 6vw, 28px);
+        line-height: 1.2;
+      }
+      .vex-recovery p {
+        margin: 0 0 8px;
+        font-size: 17px;
+        line-height: 1.45;
+      }
+      .vex-recovery .vex-recovery-hint {
+        margin-bottom: 20px;
+        color: #93a6c2;
+        font-size: 15px;
+      }
+      .vex-recovery-btn {
+        min-height: 46px;
+        padding: 10px 28px;
+        border: 0;
+        border-radius: 10px;
+        background: linear-gradient(160deg, #38a8ff, #1e6bff);
+        color: #fff;
+        font: inherit;
+        font-size: 16px;
+        font-weight: 650;
+        cursor: pointer;
+        box-shadow: 0 8px 22px rgba(30, 107, 255, 0.35);
+      }
+      .vex-recovery-btn:hover {
+        filter: brightness(1.08);
+      }
+      .vex-recovery-btn:active {
+        transform: translateY(1px);
+      }
+      .vex-recovery-btn:focus-visible {
+        outline: 2px solid #38a8ff;
+        outline-offset: 3px;
+      }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- Shown by the load guard below when the app fails to start. React replaces it when the app starts. -->
+      <div id="vex-recovery" class="vex-recovery" role="alert" hidden>
+        <div class="vex-recovery-card">
+          <h1>VEX Lab could not load</h1>
+          <p class="vex-recovery-text">Your work is saved in this browser.</p>
+          <p class="vex-recovery-hint">Press Reload to try again.</p>
+          <button id="vex-recovery-reload" class="vex-recovery-btn" type="button">Reload</button>
+        </div>
+      </div>
+    </div>
+    <script>
+      // Load guard: show the recovery screen when the app file fails to load or start.
+      (function () {
+        var done = false;
+        var screen = document.getElementById('vex-recovery');
+        var button = document.getElementById('vex-recovery-reload');
+        var timer = 0;
+        function ready() {
+          done = true;
+          if (timer) window.clearTimeout(timer);
+          if (screen) screen.hidden = true;
+        }
+        function show() {
+          if (done || !screen) return;
+          screen.hidden = false;
+          try {
+            if (button) button.focus();
+          } catch (err) {
+            // Focus is a nice-to-have. The screen still shows.
+          }
+        }
+        window.__vexlabLoadGuard = { ready: ready };
+        window.addEventListener(
+          'error',
+          function (event) {
+            if (done) return;
+            var target = event && event.target;
+            // A failed app script or a script error stops the app. Failing images and icons do not.
+            if (target && target !== window && target.tagName !== 'SCRIPT') return;
+            show();
+          },
+          true,
+        );
+        window.addEventListener('unhandledrejection', function () {
+          if (!done) show();
+        });
+        if (button) {
+          button.addEventListener('click', function () {
+            window.location.reload();
+          });
+        }
+        timer = window.setTimeout(show, 15000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

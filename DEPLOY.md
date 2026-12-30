@@ -126,6 +126,7 @@ Then open http://localhost:3000. The named volume keeps live sync data (see **Ke
 - The production server sends a web app manifest and a service worker.
 - On a phone, open the site in the browser menu and choose **Add to Home screen** or **Install app**.
 - After the first visit, the builder opens offline. AI answers need a network connection.
+- If an app file fails to load, or a part such as the 3D view cannot load in an old tab after a new version is deployed, a recovery screen opens with a **Reload** button. Your work stays in this browser.
 - Offline mode and install need HTTPS (or localhost). Render and most hosts give you HTTPS for free.
 - The service worker only runs in production builds, not in `npm run dev`.
 
