@@ -1,9 +1,24 @@
+import Exa, { ExaError, ExaTimeoutError } from 'exa-js';
 import { AiError, fetchJson, providerMessage } from './providers.ts';
 
 export interface WebResult {
   title: string;
   url: string;
   snippet: string;
+}
+
+/** Exa goal for Search Mode: which pages should rank first and which facts to pull. */
+export const EXA_SEARCH_OBJECTIVE =
+  "Answer the VEX Lab user's question accurately with current sources. For VEX robotics questions, rank official VEX Robotics and REC Foundation pages (game manuals, rules, VEXcode API docs, official events, and products) first when they answer the question. For other topics, rank relevant, trustworthy sources first and recent reporting when the question is about current events. Exclude spam, shops, and content farms. Pull the specific facts, dates, version numbers, rule numbers, limits, and steps that the answer needs.";
+
+const EXA_TIMEOUT_MS = 20_000;
+
+/** Build an Exa client with the app timeout. The settings let tests use a fake fetch or a short timeout. */
+export function createExaClient(key: string, settings: { fetch?: typeof fetch; timeoutMs?: number } = {}): Exa {
+  return new Exa(key, {
+    timeout: settings.timeoutMs ?? EXA_TIMEOUT_MS,
+    ...(settings.fetch ? { fetch: settings.fetch } : {}),
+  });
 }
 
 /** Run one JSON search request and turn its rows into clean web results. */
@@ -20,29 +35,47 @@ async function searchRows(
   return webRows(getRows(r.data), pick);
 }
 
-export function exaSearch(key: string, query: string): Promise<WebResult[]> {
-  return searchRows(
-    'Exa',
-    'https://api.exa.ai/search',
-    {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': key },
-      body: JSON.stringify({ query, numResults: 5, contents: { text: { maxCharacters: 1200 } } }),
-    },
-    20000,
-    (data) => (Array.isArray(data?.results) ? data.results : []),
-    (x) => ({
-      title: String(x.title || x.url || ''),
-      url: String(x.url || ''),
-      snippet: String(x.text || x.snippet || x.summary || ''),
-    }),
-  );
+/**
+ * Run one Exa search and return title, URL, and highlights for each result.
+ * Request shape: the query, type "auto", highlights only, and an objective (the search is one step
+ * in answering the question). It adds no domain filters, result count, or character budget.
+ */
+export async function exaSearchWith(client: Exa, query: string, objective = EXA_SEARCH_OBJECTIVE): Promise<WebResult[]> {
+  try {
+    const response = await client.search(query, {
+      type: 'auto',
+      contents: { highlights: true },
+      objective,
+    });
+    return webRows(response.results, (row) => ({
+      title: String(row.title || row.url || ''),
+      url: String(row.url || ''),
+      snippet: Array.isArray(row.highlights) ? row.highlights.join(' … ') : '',
+    })).filter((result) => result.snippet.length > 0);
+  } catch (e) {
+    if (e instanceof ExaTimeoutError) {
+      throw new AiError('Exa search timed out. Try again.', 'provider_error', 408);
+    }
+    if (e instanceof ExaError) {
+      const data = { error: { message: e.message } };
+      throw new AiError(providerMessage('Exa', e.statusCode, data, e.message), 'provider_error', e.statusCode);
+    }
+    throw new AiError(`Exa search failed. ${e instanceof Error ? e.message : String(e)}`.trim(), 'provider_error');
+  }
 }
 
-/** Turn HTML tags and entities from search snippets into plain text. */
+/** Search the web with Exa for Search Mode. */
+export function exaSearch(key: string, query: string): Promise<WebResult[]> {
+  return exaSearchWith(createExaClient(key), query);
+}
+
+/**
+ * Turn HTML tags and entities from search snippets into plain text.
+ * Exact VEX rule codes such as <SG1> and <R5> stay, because they look like tags but are facts.
+ */
 function plainText(value: unknown): string {
   return String(value ?? '')
-    .replace(/<[^>]*>/g, ' ')
+    .replace(/<([^<>]*)>/g, (match, inner: string) => (/^[A-Z]{1,3}\d{1,2}$/.test(inner) ? match : ' '))
     .replace(/&nbsp;/g, ' ')
     .replace(/&amp;/g, '&')
     .replace(/&quot;/g, '"')

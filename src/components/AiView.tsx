@@ -91,7 +91,7 @@ const MODES: ModeInfo[] = [
     short: 'Web Q&A',
     badge: 'WEB',
     role: 'Search',
-    desc: 'General-purpose Q&A with live web results and sources. Uses Google Search when your Gemini key has it. Otherwise it uses free web search, and Gemini or any chat key writes the answer.',
+    desc: 'General-purpose Q&A with live web results and sources. Uses Google Search when your Gemini key has it. Otherwise it uses Exa when EXA_API_KEY is set, then free web search. Gemini or any chat key writes the answer.',
     placeholder: 'Ask a question that needs current information from the web.',
     emptyTitle: 'Ask anything with web search',
     chips: [
@@ -115,7 +115,7 @@ const SETUP_ROWS: { id: 'gemini' | 'groq' | 'openrouter' | 'exa'; env: string; u
   { id: 'gemini', env: 'GEMINI_API_KEY', use: 'Code, VEX Chat, photo scan, Search (Google Search if your key has it)' },
   { id: 'groq', env: 'GROQ_API_KEY', use: 'Code, VEX Chat, photo scan, Search' },
   { id: 'openrouter', env: 'OPENROUTER_API_KEY', use: 'Fallback for the above' },
-  { id: 'exa', env: 'EXA_API_KEY', use: 'Web search (optional; free web search works without it)' },
+  { id: 'exa', env: 'EXA_API_KEY', use: 'Search: Exa web search when Google Search is not available' },
 ];
 
 function hasLlm(status: AiStatus | null): boolean {
@@ -147,9 +147,11 @@ function modeStatus(
     if (status && status.modes.search) {
       const text =
         status.searchWith === 'gemini'
-          ? 'Web search ready: Gemini + free web'
+          ? status.providers.exa
+            ? 'Web search ready: Gemini + Exa + free web'
+            : 'Web search ready: Gemini + free web'
           : status.searchWith === 'exa'
-            ? 'Web search ready: Exa'
+            ? 'Web search ready: Exa + free web'
             : 'Free web search ready';
       return { text, tone: 'ok' };
     }

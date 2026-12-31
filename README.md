@@ -66,7 +66,7 @@ The builder, path planner, backups, share links, dry run, and built-in code gene
 - `OPENROUTER_API_KEY`
 - `EXA_API_KEY`
 
-Keys stay on the server and are never sent to the browser. To check which keys the running server sees, open `/api/ai/status`.
+Keys stay on the server and are never sent to the browser. To check which keys the running server sees, open `/api/ai/status`. Search Mode uses Gemini's own Google Search grounding first when the Gemini key can use it, then Exa with highlights when `EXA_API_KEY` is set, then free web search.
 
 ## Security
 
