@@ -237,6 +237,18 @@ test('the production server adds security headers and blocks abuse', async (t) =
     }
     const nul = await fetch(base + '/%00');
     assert.equal(nul.status, 400);
+
+    // Dot files and dot folders get a plain 404, not the app page.
+    for (const path of ['/.env', '/.env.local', '/.git/config', '/.data/sync/sync.sqlite']) {
+      const res = await fetch(base + path);
+      const text = await res.text();
+      assert.equal(res.status, 404, `${path} should be 404, got ${res.status}`);
+      assert.ok(!text.includes('<!doctype html') && !text.includes('VEX Lab'), `${path} should not return the app page`);
+    }
+    // A host-style target such as //.env is refused and never becomes the app page.
+    const hostStyle = await fetch(base + '//.env');
+    assert.equal(hostStyle.status, 400);
+    assert.ok(!(await hostStyle.text()).includes('<!doctype html'));
   }
 
   // AI routes refuse posts from other sites before using any quota.

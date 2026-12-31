@@ -134,6 +134,12 @@ function serveStatic(req: IncomingMessage, res: ServerResponse, pathname: string
     return;
   }
 
+  // Never serve dot files or dot folders (.env, .git, .data), and do not send the app page for them.
+  if (pathname.split('/').some((part) => part.startsWith('.'))) {
+    sendText(res, 404, 'Not found');
+    return;
+  }
+
   // Map a URL path to a file inside dist/.
   let file: string;
   try {
@@ -192,6 +198,11 @@ const server = createServer((req, res) => {
   // Security headers go on every response: pages, assets, API routes, and errors.
   applySecurityHeaders(req, res, builtScriptHashes());
   const rawUrl = req.url || '/';
+  // A target like //.env is a host-style URL, not a path. Refuse it so it never turns into the app page.
+  if (rawUrl.startsWith('//')) {
+    sendText(res, 400, 'Bad request');
+    return;
+  }
   let pathname: string;
   try {
     pathname = decodeURIComponent(new URL(rawUrl, 'http://localhost').pathname);
