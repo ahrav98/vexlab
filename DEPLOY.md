@@ -109,8 +109,9 @@ The site name in `render.yaml` is `vex-lab`. When that name is free, the public 
 
 Notes:
 - The free plan sleeps after a while with no visits. The first visit then takes about a minute to wake up.
-- Keys stay on the server. They are never sent to the browser.
-- AI routes are limited to 20 requests a minute for each address, so a public link cannot use up your free keys fast.
+- Keys stay on the server. They are never sent to the browser. After a deploy, open `/api/ai/status` to see which of the four keys the running service found (`true` or `false`).
+- AI routes are limited to 20 requests a minute for each address, so a public link cannot use up your free keys fast. The limit uses the last `X-Forwarded-For` entry (the one the proxy adds). If you add another proxy in front, keep HTTPS and append to `X-Forwarded-Proto` and `X-Forwarded-For`.
+- Every response has security headers (Content-Security-Policy, no framing, no MIME sniffing, HSTS on HTTPS, and more). Changes from other sites are refused. See [SECURITY.md](SECURITY.md).
 
 ## Host it with Docker instead
 

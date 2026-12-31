@@ -603,6 +603,75 @@ test('a leave signal ends only the stream of its own tab and updates presence', 
   assert.deepEqual((await laptop.next()).data, { devices: 1 });
 });
 
+test('the same client id from another account cannot end or replace a stream', async (t) => {
+  const sync = await startSync();
+  t.after(() => sync.close());
+  const alice = await register(sync.baseUrl);
+  const bob = await register(sync.baseUrl, 'Bob');
+
+  const aliceStream = await openSse(sync.baseUrl, alice.cookie, 'sharedclient01');
+  t.after(() => aliceStream.close());
+  await aliceStream.next(); // state
+  assert.deepEqual((await aliceStream.next()).data, { devices: 1 });
+
+  // Bob uses the same ?client= id and must not replace Alice's stream.
+  const bobStream = await openSse(sync.baseUrl, bob.cookie, 'sharedclient01');
+  t.after(() => bobStream.close());
+  await bobStream.next(); // state
+  await bobStream.next(); // presence for Bob's own workspace
+  assert.equal(await aliceStream.ended(200), false);
+
+  // Bob's leave and alive signals must not touch Alice's stream.
+  await call(sync.baseUrl, '/leave?client=sharedclient01', { method: 'POST', cookie: bob.cookie });
+  await call(sync.baseUrl, '/alive?client=sharedclient01', { method: 'POST', cookie: bob.cookie });
+  assert.equal(await aliceStream.ended(200), false);
+
+  // Alice's own leave still ends her stream.
+  const leave = await call(sync.baseUrl, '/leave?client=sharedclient01', { method: 'POST', cookie: alice.cookie });
+  assert.equal(leave.status, 200);
+  assert.equal(await aliceStream.ended(), true);
+});
+
+test('one account can hold at most the stream limit open', async (t) => {
+  const sync = await startSync();
+  t.after(() => sync.close());
+  const reg = await register(sync.baseUrl);
+  const opened: Sse[] = [];
+  t.after(() => {
+    for (const stream of opened) stream.close();
+  });
+  for (let i = 0; i < 24; i += 1) {
+    opened.push(await openSse(sync.baseUrl, reg.cookie, `capclient${String(i).padStart(4, '0')}`));
+  }
+  // Wait for the last stream to get its first event so it is surely registered.
+  await opened[opened.length - 1].next();
+
+  const controller = new AbortController();
+  const res = await fetch(sync.baseUrl + '/events?client=capclient9999', {
+    headers: { cookie: reg.cookie, accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  assert.equal(res.status, 429);
+  assert.equal((await res.json()).ok, false);
+  controller.abort();
+});
+
+test('a state-changing sync request with a foreign Origin header is refused', async (t) => {
+  const sync = await startSync();
+  t.after(() => sync.close());
+  const body = { name: 'Mallory', password: 'secretpass123' };
+
+  const foreign = await call(sync.baseUrl, '/register', { body, headers: { origin: 'https://evil.example' } });
+  assert.equal(foreign.status, 403);
+  const badOrigin = await call(sync.baseUrl, '/login', { body, headers: { origin: 'null' } });
+  assert.equal(badOrigin.status, 403);
+
+  // Browsers send Origin on same-origin POST too; that request must pass.
+  const origin = new URL(sync.baseUrl).origin;
+  const same = await call(sync.baseUrl, '/register', { body, headers: { origin } });
+  assert.equal(same.status, 200, same.text);
+});
+
 test('a silent stream is dropped after missed pings, while a stream that answers pings stays', async (t) => {
   const sync = await startSync({ heartbeatMs: 50, staleMs: 300 });
   t.after(() => sync.close());

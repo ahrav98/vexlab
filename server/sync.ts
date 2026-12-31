@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, readFileSync } from 'node:fs';
 import { isAbsolute, relative, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { clientAddress, isCrossSiteRequest, isHttpsRequest } from './security.ts';
 
 /**
  * VEX Lab account and live sync server (handlers for /api/sync/*).
@@ -27,6 +28,8 @@ const MAX_JOIN_FAILURES = 20;
 const MAX_REGISTRATIONS = 20;
 const MAX_SESSIONS = 500;
 const MAX_ACTIVE_INVITES = 10;
+/** Most live streams one account can hold open at once (tabs and devices). */
+const MAX_STREAMS_PER_ACCOUNT = 24;
 /** Invite code letters: no I, O, 0, or 1, so codes are easy to read aloud and type. */
 const INVITE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const INVITE_LENGTH = 8;
@@ -208,13 +211,6 @@ function sameHash(a: string, b: string): boolean {
   return left.length === right.length && left.length > 0 && timingSafeEqual(left, right);
 }
 
-/** First X-Forwarded-For address when a proxy is in front, else the socket address. */
-function clientKey(req: IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const first = (typeof forwarded === 'string' ? forwarded : '').split(',')[0].trim();
-  return first || req.socket.remoteAddress || 'unknown';
-}
-
 function parseCookies(req: IncomingMessage): Record<string, string> {
   const raw = req.headers.cookie;
   const out: Record<string, string> = {};
@@ -229,14 +225,9 @@ function parseCookies(req: IncomingMessage): Record<string, string> {
   return out;
 }
 
-function isSecureRequest(req: IncomingMessage): boolean {
-  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  return proto === 'https' || Boolean((req.socket as { encrypted?: boolean }).encrypted);
-}
-
 function sessionCookie(req: IncomingMessage, token: string, maxAgeSeconds: number): string {
   const parts = [`${COOKIE_NAME}=${token}`, 'HttpOnly', 'Path=/', 'SameSite=Lax', `Max-Age=${maxAgeSeconds}`];
-  if (isSecureRequest(req)) parts.push('Secure');
+  if (isHttpsRequest(req)) parts.push('Secure');
   return parts.join('; ');
 }
 
@@ -797,6 +788,24 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   ): void {
     const access = accessFor(found.account);
     const record = readState(access.workspaceId);
+
+    // The browser sends a per-tab id. A fresh stream with the same id replaces an old one.
+    const requested = new URL(req.url || '/', 'http://sync.local').searchParams.get('client') || '';
+    const id = /^[A-Za-z0-9_-]{8,80}$/.test(requested) ? requested : randomUUID();
+    // Store streams under the account too, so another account that sends the same ?client= id
+    // cannot end or replace this stream.
+    const mapKey = `${found.account.id}:${id}`;
+    const previous = clients.get(mapKey);
+    let openForAccount = 0;
+    for (const other of clients.values()) {
+      if (other.accountId === found.account.id && other.id !== id) openForAccount += 1;
+    }
+    if (openForAccount >= MAX_STREAMS_PER_ACCOUNT) {
+      sendError(res, 429, 'Too many open live connections for this account. Close some tabs and try again.');
+      return;
+    }
+    if (previous) previous.end();
+
     res.statusCode = 200;
     res.setHeader('content-type', 'text/event-stream; charset=utf-8');
     res.setHeader('cache-control', 'no-cache, no-transform');
@@ -804,11 +813,6 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
     res.setHeader('x-accel-buffering', 'no');
     res.flushHeaders();
 
-    // The browser sends a per-tab id. A fresh stream with the same id replaces an old one.
-    const requested = new URL(req.url || '/', 'http://sync.local').searchParams.get('client') || '';
-    const id = /^[A-Za-z0-9_-]{8,80}$/.test(requested) ? requested : randomUUID();
-    const previous = clients.get(id);
-    if (previous) previous.end();
     let closed = false;
     const workspaceId = access.workspaceId;
     const client: SseClient = {
@@ -832,7 +836,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
         if (closed) return;
         closed = true;
         clearInterval(client.timer);
-        clients.delete(id);
+        clients.delete(mapKey);
         if (!res.writableEnded) {
           try {
             res.end();
@@ -844,7 +848,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
       },
     };
     client.timer.unref();
-    clients.set(id, client);
+    clients.set(mapKey, client);
 
     writeEvent(client, 'state', { revision: record.revision, state: record.state, updatedAt: record.updatedAt });
     broadcastPresence(workspaceId);
@@ -875,7 +879,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   // ----- Account routes -----
 
   async function handleRegister(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const ip = clientKey(req);
+    const ip = clientAddress(req);
     if (tooMany(registrations, ip, MAX_REGISTRATIONS)) {
       sendError(res, 429, 'Too many new accounts from this address. Wait 10 minutes and try again.');
       return;
@@ -915,7 +919,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   }
 
   async function handleLogin(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const ip = clientKey(req);
+    const ip = clientAddress(req);
     if (failedRecently(ip)) {
       sendError(res, 429, RATE_ERROR);
       return;
@@ -971,7 +975,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   async function handlePassword(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const found = requireSession(req, res);
     if (!found) return;
-    const ip = clientKey(req);
+    const ip = clientAddress(req);
     if (isRecentlyBlocked(passwordFailures, ip, MAX_PASSWORD_FAILURES)) {
       sendError(res, 429, RATE_ERROR);
       return;
@@ -1005,7 +1009,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   async function handleDeleteAccount(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const found = requireSession(req, res);
     if (!found) return;
-    const ip = clientKey(req);
+    const ip = clientAddress(req);
     if (isRecentlyBlocked(passwordFailures, ip, MAX_PASSWORD_FAILURES)) {
       sendError(res, 429, RATE_ERROR);
       return;
@@ -1109,10 +1113,8 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
       return;
     }
     const id = new URL(req.url || '/', 'http://sync.local').searchParams.get('client') || '';
-    const client = clients.get(id);
-    if (client && client.accountId === found.account.id && client.tokenHash === found.session.tokenHash) {
-      client.end();
-    }
+    const client = clients.get(`${found.account.id}:${id}`);
+    if (client && client.tokenHash === found.session.tokenHash) client.end();
     sendJson(res, 200, { ok: true });
   }
 
@@ -1121,8 +1123,8 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
     const found = accountForSession(req);
     if (found) {
       const id = new URL(req.url || '/', 'http://sync.local').searchParams.get('client') || '';
-      const client = clients.get(id);
-      if (client && client.accountId === found.account.id && client.tokenHash === found.session.tokenHash) {
+      const client = clients.get(`${found.account.id}:${id}`);
+      if (client && client.tokenHash === found.session.tokenHash) {
         client.aliveAt = Date.now();
       }
     }
@@ -1246,7 +1248,7 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
   async function handleJoin(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const found = requireSession(req, res);
     if (!found) return;
-    const ip = clientKey(req);
+    const ip = clientAddress(req);
     if (isRecentlyBlocked(joinFailures, ip, MAX_JOIN_FAILURES)) {
       sendError(res, 429, RATE_ERROR);
       return;
@@ -1306,11 +1308,9 @@ export function createSyncHandler(options: SyncOptions = {}): SyncHandler {
     const method = req.method || 'GET';
     const path = (req.url || '/').split('?')[0] || '/';
 
-    if (method !== 'GET' && method !== 'HEAD') {
-      if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
-        sendError(res, 403, 'This request is not allowed.');
-        return;
-      }
+    if (method !== 'GET' && method !== 'HEAD' && isCrossSiteRequest(req)) {
+      sendError(res, 403, 'This request is not allowed.');
+      return;
     }
 
     const allow = (methods: string): void => {

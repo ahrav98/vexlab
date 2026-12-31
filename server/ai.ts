@@ -11,6 +11,7 @@ import {
   SCAN_PROMPT,
   SEARCH_PROMPT,
 } from './prompts.ts';
+import { clientAddress, isCrossSiteRequest } from './security.ts';
 import { cleanCitations, exaSearch, freeWebSearch } from './webSearch.ts';
 import type { WebResult } from './webSearch.ts';
 import { trainingBlockFor } from './training.ts';
@@ -642,6 +643,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.statusCode = status;
   res.setHeader('content-type', 'application/json; charset=utf-8');
   res.setHeader('cache-control', 'no-store');
+  res.setHeader('x-content-type-options', 'nosniff');
   res.end(JSON.stringify(data));
 }
 
@@ -674,20 +676,13 @@ function readBody(req: IncomingMessage, limit: number): Promise<any> {
   });
 }
 
-/** First X-Forwarded-For address when a proxy is in front, else the socket address. */
-function clientKey(req: IncomingMessage): string {
-  const forwarded = req.headers['x-forwarded-for'];
-  const first = (typeof forwarded === 'string' ? forwarded : '').split(',')[0].trim();
-  return first || req.socket.remoteAddress || 'unknown';
-}
-
 export function createAiHandler(getEnv: () => AiEnv) {
   // Simple in-memory limit so a shared preview URL cannot drain the free AI quota.
   const hits = new Map<string, number[]>();
   const WINDOW_MS = 60_000;
   const MAX_PER_WINDOW = 20;
   const limited = (req: IncomingMessage): boolean => {
-    const who = clientKey(req);
+    const who = clientAddress(req);
     const now = Date.now();
     const recent = (hits.get(who) || []).filter((t) => now - t < WINDOW_MS);
     if (recent.length >= MAX_PER_WINDOW) {
@@ -712,6 +707,10 @@ export function createAiHandler(getEnv: () => AiEnv) {
     void (async () => {
       const url = (req.url || '/').split('?')[0];
       try {
+        // Stop another website from posting here with the visitor's network address (uses AI quota).
+        if (req.method === 'POST' && isCrossSiteRequest(req)) {
+          return sendJson(res, 403, { ok: false, code: 'forbidden', error: 'This request is not allowed.' });
+        }
         if (req.method === 'GET' && (url === '/status' || url === '/')) {
           return sendJson(res, 200, await buildStatus(getEnv()));
         }

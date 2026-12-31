@@ -4,6 +4,7 @@ import { createReadStream, existsSync, readFileSync, realpathSync, statSync } fr
 import { extname, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAiHandler, readAiEnv } from './ai.ts';
+import { applySecurityHeaders, cspScriptHashes } from './security.ts';
 import { createSyncHandler, syncStorageStatus } from './sync.ts';
 
 /**
@@ -18,6 +19,17 @@ const HOST = '0.0.0.0';
 const DIST = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
 const VERSION_FILE = resolve(DIST, 'version.json');
 const DEFAULT_SYNC_DATA_DIR = resolve(fileURLToPath(new URL('../.data/sync', import.meta.url)));
+
+/** Hashes of inline scripts in the built page, so the CSP allows only those inline scripts. */
+function builtScriptHashes(): string[] {
+  try {
+    return cspScriptHashes(readFileSync(resolve(DIST, 'index.html'), 'utf8'));
+  } catch {
+    // No built page yet: the CSP falls back to 'unsafe-inline' for scripts.
+    return [];
+  }
+}
+const SCRIPT_HASHES = builtScriptHashes();
 
 /** Folder that holds live sync accounts and workspaces. */
 function syncDataDir(): string {
@@ -167,6 +179,8 @@ const aiHandler = createAiHandler(() => readAiEnv(process.env));
 const syncHandler = createSyncHandler();
 
 const server = createServer((req, res) => {
+  // Security headers go on every response: pages, assets, API routes, and errors.
+  applySecurityHeaders(req, res, SCRIPT_HASHES);
   const rawUrl = req.url || '/';
   let pathname: string;
   try {
@@ -229,6 +243,11 @@ server.on('error', (err: NodeJS.ErrnoException) => {
   }
   process.exit(1);
 });
+
+// Close slow or idle connections so one client cannot hold server resources.
+server.headersTimeout = 30_000;
+server.requestTimeout = 120_000;
+server.keepAliveTimeout = 65_000;
 
 server.listen(PORT, HOST, () => {
   console.log(`VEX Lab is running at http://localhost:${PORT}`);

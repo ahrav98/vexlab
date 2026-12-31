@@ -483,6 +483,12 @@ export function openWiringSheet(robot: Robot): boolean {
     URL.revokeObjectURL(url);
     return false;
   }
+  // The sheet must not get a handle back to the app window.
+  try {
+    win.opener = null;
+  } catch {
+    // Some browsers block this change; the sheet is still our own local page.
+  }
   window.setTimeout(() => URL.revokeObjectURL(url), 60000);
   return true;
 }

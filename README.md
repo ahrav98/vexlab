@@ -66,7 +66,11 @@ The builder, path planner, backups, share links, dry run, and built-in code gene
 - `OPENROUTER_API_KEY`
 - `EXA_API_KEY`
 
-Keys stay on the server and are never sent to the browser.
+Keys stay on the server and are never sent to the browser. To check which keys the running server sees, open `/api/ai/status`.
+
+## Security
+
+The production server sends security headers on every response: a strict Content-Security-Policy (script hashes for the one inline load-guard script), no framing, no MIME sniffing, HSTS on HTTPS, and a limited permissions policy. AI and sync changes refuse requests from other sites, rate limits use the proxy-added address, and live sync streams are kept per account. Keys stay on the server. See [SECURITY.md](SECURITY.md) for details and limits.
 
 ## Live sync
 
@@ -93,4 +97,5 @@ VEX Coach and Code Mode can use verified examples saved in `server/vex-training.
 ## More
 
 - [DEPLOY.md](DEPLOY.md): put VEX Lab online, Docker, Render, and how to keep live sync data on a persistent disk.
+- [SECURITY.md](SECURITY.md): server and browser protections, key setup, and limits.
 - [AI-TRAINING.md](AI-TRAINING.md): how the trainer checks and saves examples.
