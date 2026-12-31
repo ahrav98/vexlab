@@ -24,7 +24,7 @@ Each view has its own link, for example `#view=plan`. Share links (`#share=...`)
 
 Open a second tab to see read-only mode. The first tab is the editor. Use **Use this tab** in the second tab to take over saving.
 
-On the first visit, the guide offers seven missions: First robot, Sensor stop, Distance stop, IQ robot, Match program, Path planner, and Fix a program. Each mission marks its steps done as you go. The Path planner mission checks the saved route and its saved code. The Distance stop mission checks a Distance Sensor, its port, and a drive-until-distance program. The Fix a program mission can add a small broken example program; Quick fix (no AI needed), a hand edit, or Fix with AI repairs it, and the mission checks that Code check finds no problems and that the code dry runs. On phones, the top bar action buttons and the Install button are also 44px high.
+On the first visit, the guide offers seven missions: First robot, Sensor stop, Distance stop, IQ robot, Match program, Path planner, and Fix a program. Each mission marks its steps done as you go. The Path planner mission checks the saved route and its saved code. The Distance stop mission checks a Distance Sensor, its port, and a drive-until-distance program. The Fix a program mission can add a small broken example program and open it in Programs; Quick fix (no AI needed), a hand edit, or Fix with AI repairs it, and the mission checks that Code check finds no problems and that the fixed code dry runs. Each mission's dry run step counts only the program (or route) that fits that mission. On phones, the top bar action buttons and the Install button are also 44px high.
 
 ## Install the app and work offline
 

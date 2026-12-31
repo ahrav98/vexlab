@@ -36,7 +36,7 @@ import { WiringSheetButton } from './components/WiringSheetButton';
 import { SyncDialog } from './components/SyncDialog';
 import { useWorkspaceSync } from './useWorkspaceSync';
 import { canSharePrograms } from './backup';
-import { GUIDE_EXAMPLE_REQUEST, brokenExampleProgram, dismissGuide, shouldAutoOpenGuide } from './guide';
+import { GUIDE_EXAMPLE_REQUEST, brokenExampleProgram, dismissGuide, guideDryRunProgram, shouldAutoOpenGuide } from './guide';
 import { isShareHash, viewFromHash, viewUrlFor } from './viewUrl';
 import { addAutoVersion, addVersion, forgetVersions, listVersions, removeVersion, restoreFromVersion } from './versionStore';
 import type { RobotVersion } from './versionStore';
@@ -87,8 +87,11 @@ export default function App() {
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashEntries, setTrashEntries] = useState<TrashEntry[]>([]);
   const [guideOpen, setGuideOpen] = useState(false);
-  const [guideDryRunRobotId, setGuideDryRunRobotId] = useState<string | null>(null);
-  const [guideFixRobotId, setGuideFixRobotId] = useState<string | null>(null);
+  // Guide evidence is kept per robot for this session: which program was dry run, fixed, or selected.
+  const [guideDryRun, setGuideDryRun] = useState<{ robotId: string; programId: string | null } | null>(null);
+  const [guideRouteDryRunRobotId, setGuideRouteDryRunRobotId] = useState<string | null>(null);
+  const [guideFix, setGuideFix] = useState<{ robotId: string; programId: string } | null>(null);
+  const [programFocus, setProgramFocus] = useState<{ robotId: string; programId: string } | null>(null);
   const guideChecked = useRef(false);
 
   const builder = useBuilder({
@@ -174,9 +177,13 @@ export default function App() {
     if (next === 'ai' || next === 'photo' || next === 'design') void refreshAi();
   }
 
-  function handlePreviewCode(code: string) {
+  function handlePreviewCode(code: string, programId?: string) {
+    const current = robotRef.current;
     const started = commands.previewCode(code);
-    if (started) setGuideDryRunRobotId(robotRef.current.id);
+    if (!started) return;
+    // A preview of saved code counts as a dry run of that program; other previews have no program id.
+    const saved = programId ? { id: programId } : (current.programs ?? []).find((program) => program.code === code);
+    setGuideDryRun({ robotId: current.id, programId: saved?.id ?? null });
   }
 
   function openGuide() {
@@ -336,10 +343,10 @@ export default function App() {
         <PathPlanner
           key={`${robot.id}:${sync.pathsVersion}`}
           robot={robot}
-          onSaveProgram={commands.saveProgram}
+          onSaveProgram={(code, request) => Boolean(commands.saveProgram(code, request))}
           onOpenBuilder={() => openView('builder')}
           onNotify={showToast}
-          onRouteDryRun={() => setGuideDryRunRobotId(robotRef.current.id)}
+          onRouteDryRun={() => setGuideRouteDryRunRobotId(robotRef.current.id)}
         />
       )}
 
@@ -383,7 +390,7 @@ export default function App() {
             setChats((prev) => ({ ...prev, [robot.id]: updater(prev[robot.id] ?? []).slice(-80) }))
           }
           onClearChat={() => setChats((prev) => ({ ...prev, [robot.id]: [] }))}
-          onSaveProgram={commands.saveProgram}
+          onSaveProgram={(code, request, undoFix) => Boolean(commands.saveProgram(code, request, undoFix))}
           onPreviewCode={handlePreviewCode}
           onApplyChatFix={commands.applyChatFix}
           onUndoChatFix={commands.undoChatFix}
@@ -402,7 +409,10 @@ export default function App() {
           onImportProgram={commands.importProgram}
           onApplyProgramFix={commands.applyProgramFix}
           onUndoProgramFix={commands.undoProgramFix}
-          onCodeFixed={() => setGuideFixRobotId(robotRef.current.id)}
+          onCodeFixed={(programId) => setGuideFix({ robotId: robotRef.current.id, programId })}
+          fixedProgramId={guideFix?.robotId === robot.id ? guideFix.programId : null}
+          focusProgramId={programFocus?.robotId === robot.id ? programFocus.programId : null}
+          onFocusApplied={() => setProgramFocus(null)}
         />
       )}
 
@@ -475,8 +485,10 @@ export default function App() {
         robot={robot}
         open={guideOpen}
         hasChat={robotChats.some((message) => message.mode === 'code')}
-        dryRunDone={guideDryRunRobotId === robot.id}
-        fixDone={guideFixRobotId === robot.id}
+        dryRunDone={guideDryRun?.robotId === robot.id}
+        dryRunProgramId={guideDryRun?.robotId === robot.id ? guideDryRun.programId : null}
+        fixedProgramId={guideFix?.robotId === robot.id ? guideFix.programId : null}
+        routeDryRun={guideRouteDryRunRobotId === robot.id}
         onPlacePart={(partId) => {
           openView('builder');
           builder.placeFromLibrary(partId);
@@ -491,24 +503,31 @@ export default function App() {
         onOpenPrograms={() => openView('programs')}
         onOpenPlan={() => openView('plan')}
         onAddExampleProgram={() => {
-          const code = brokenExampleProgram(robotRef.current);
+          const current = robotRef.current;
+          const code = brokenExampleProgram(current);
           if (!code) {
             showToast('Set the drive ports and roles first.');
             return;
           }
-          if (!commands.saveProgram(code, GUIDE_EXAMPLE_REQUEST)) return;
+          const id = commands.saveProgram(code, GUIDE_EXAMPLE_REQUEST);
+          if (!id) return;
+          // Open Programs on the new example, even when other programs are already saved.
+          setProgramFocus({ robotId: current.id, programId: id });
           openView('programs');
           setGuideOpen(false);
         }}
-        onDryRun={() => {
-          const program = robotRef.current.programs?.[0];
+        onDryRun={(mission) => {
+          const current = robotRef.current;
+          const fixedId = guideFix?.robotId === current.id ? guideFix.programId : null;
+          const program =
+            guideDryRunProgram(current, mission, { fixedProgramId: fixedId }) ?? current.programs?.[0];
           if (!program) {
             showToast('Save a program first. Ask for code in AI, then press Save.');
             return;
           }
           const started = commands.previewCode(program.code);
           if (started) {
-            setGuideDryRunRobotId(robotRef.current.id);
+            setGuideDryRun({ robotId: current.id, programId: program.id });
             setGuideOpen(false);
           }
         }}

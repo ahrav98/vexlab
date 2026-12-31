@@ -145,6 +145,25 @@ test('the Distance stop mission adds a Distance Sensor, checks a distance progra
 
 test('the Fix a program mission adds a broken example, fixes it with Quick fix, and dry runs it', async ({ page }) => {
   await openApp(page);
+
+  // Save an unrelated clean program first, so Programs already has a program when the example is added.
+  await openView(page, 'Programs').click();
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  const importPanel = page.locator('[aria-label="Import or paste code"]');
+  await expect(importPanel).toBeVisible();
+  await importPanel.getByPlaceholder('Imported program').fill('UNRELATED');
+  await importPanel.locator('textarea').fill(
+    [
+      'from vex import *',
+      'brain = Brain()',
+      'motor = Motor(Ports.PORT1)',
+      'motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+    ].join('\n'),
+  );
+  await importPanel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as');
+  await expect(page.locator('.program-row.active')).toContainText('UNRELATED');
+
   const guide = await openGuide(page);
   await missionButton(guide, 'Fix a program').click();
   await expect(guide.getByRole('heading', { name: 'Step 1 of 4' })).toBeVisible();
@@ -157,13 +176,22 @@ test('the Fix a program mission adds a broken example, fixes it with Quick fix, 
   await guide.getByRole('button', { name: 'Next' }).click();
   await guide.getByRole('button', { name: 'Set drive ports and Left/Right roles' }).click();
   await expect(guide.locator('.guide-progress-text')).toHaveText('2 of 4 steps done');
-  await guide.getByRole('button', { name: 'Next' }).click();
-  await expect(guide.getByRole('heading', { name: 'Step 3 of 4' })).toBeVisible();
+  await guide.getByRole('button', { name: 'Close guide' }).click();
 
-  // The example lands in Programs with code check problems and closes the guide.
-  await guide.getByRole('button', { name: 'Add broken example' }).click();
+  // Dry running the unrelated program does not finish the dry-run step of this mission.
+  await openView(page, 'Programs').click();
+  await expect(page.locator('.program-row.active')).toContainText('UNRELATED');
+  await page.getByRole('button', { name: 'Dry run on grid' }).click();
+  await expect(page.locator('.dryrun-bar')).toBeVisible();
+  const early = await openGuide(page);
+  await expect(early.locator('.guide-progress-text')).toHaveText('2 of 4 steps done');
+  await expect(early.getByRole('heading', { name: 'Step 3 of 4' })).toBeVisible();
+
+  // The example opens selected in Programs, with code check problems, and closes the guide.
+  await early.getByRole('button', { name: 'Add broken example' }).click();
   await expect(page).toHaveURL(/#view=programs$/);
   await expect(guide).toHaveCount(0);
+  await expect(page.locator('.program-row.active')).toContainText('Program 1');
   const check = page.locator('.code-check');
   await expect(check).toContainText('before you save or download');
   await expect(page.locator('.code-warnings')).toContainText('from vex import *');
@@ -176,7 +204,7 @@ test('the Fix a program mission adds a broken example, fixes it with Quick fix, 
   await expect(check).toContainText('No problems found');
   await expect(page.locator('.code-undo-btn')).toBeVisible();
 
-  // The guide now counts the fix as done and dry runs the fixed program.
+  // The guide now counts the fix as done and dry runs the fixed program, not the unrelated first program.
   const reopened = await openGuide(page);
   await expect(reopened.locator('.guide-progress-text')).toHaveText('3 of 4 steps done');
   await expect(reopened.getByRole('heading', { name: 'Step 4 of 4' })).toBeVisible();
@@ -217,6 +245,25 @@ test('the Fix a program mission counts a broken program fixed by hand in Program
       'right_motor = Motor(Ports.PORT2)',
       'left_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
       'right_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+    ].join('\n'),
+  );
+  await expect(page.locator('.program-edit-check')).toContainText('Code check: no problems found.');
+  await page.getByRole('button', { name: 'Save code' }).click();
+  await expect(page.locator('.code-check')).toContainText('No problems found');
+  await expect(page.locator('.code-undo-btn')).toHaveCount(0);
+
+  // A later clean edit must keep the fix counted for this session.
+  await page.getByRole('button', { name: 'Edit code' }).click();
+  await editor.fill(
+    [
+      'from vex import *',
+      '',
+      'brain = Brain()',
+      'left_motor = Motor(Ports.PORT1)',
+      'right_motor = Motor(Ports.PORT2)',
+      'left_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+      'right_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+      '# Drive forward one turn',
     ].join('\n'),
   );
   await expect(page.locator('.program-edit-check')).toContainText('Code check: no problems found.');

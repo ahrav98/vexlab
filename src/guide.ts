@@ -1,5 +1,5 @@
 import { checkCode } from './codeCheck';
-import { getPart, maxPorts, partPlatform } from './parts';
+import { PORT_COUNT, V5_PORT_COUNT, getPart, maxPorts, partPlatform } from './parts';
 import { robotPlatform } from './codegen';
 import { portNumber, resolveMotorRoles } from './robotCheck';
 import { parseProgramPlan } from './simulator';
@@ -52,10 +52,16 @@ export interface GuideOptions {
   hasChat?: boolean;
   /** True after the user has started a dry run for this robot in this session. */
   dryRunDone?: boolean;
-  /** True after the user fixed a broken program in this session so the code check is clean. */
-  fixDone?: boolean;
+  /** Id of the saved program that was dry run in this session for this robot. */
+  dryRunProgramId?: string | null;
+  /** Id of the saved program fixed in this session for this robot, by a hand edit or by a fix. */
+  fixedProgramId?: string | null;
+  /** True after a route dry run started in Path planner for this robot in this session. */
+  routeDryRun?: boolean;
   /** Saved Path planner route facts. When missing, the saved routes for the robot are read. */
   plan?: GuidePlanFacts;
+  /** Precomputed facts, so several mission checks can share one scan of the robot and programs. */
+  facts?: GuideFacts;
 }
 
 export interface GuideProgress {
@@ -116,7 +122,7 @@ export function guideProgress(robot: Robot, opts: GuideOptions = {}): GuideProgr
 
 /**
  * Set the first two motors to distinct free Brain ports (Ports 1 and 2 when free) and give them
- * the Left drive and Right drive roles. Existing different ports are kept when they are valid.
+ * the Left drive and Right drive roles. Ports used by other parts, such as a sensor, are skipped.
  */
 export function autoSetupDriveRobot(
   robot: Robot,
@@ -150,7 +156,7 @@ export function autoSetupDriveRobot(
   }
 
   // Pick Ports 1 and 2 when they are free, then the next free Brain port. Avoid every part on the robot, not only motors, so a sensor on Port 1 keeps its port.
-  const limit = Math.min(maxPorts(left.part), maxPorts(right.part));
+  const limit = Math.min(maxPorts(left.part), maxPorts(right.part), guidePortLimit(robot));
   const used = new Set<number>();
   for (const placed of robot.parts) {
     if (placed.id === left.placed.id || placed.id === right.placed.id) continue;
@@ -637,11 +643,22 @@ function portTakenByOther(robot: Robot, placed: PlacedPart, port: number): boole
   return robot.parts.some((other) => other.id !== placed.id && portNumber(other.port) === port);
 }
 
+/** Smart port count for the robot's Brain: 12 for an IQ Brain and 21 for a V5 Brain. */
+function guidePortLimit(robot: Robot): number {
+  const hasV5Brain = robot.parts.some((placed) => placed.partId === 'v5-brain');
+  const hasIqBrain = robot.parts.some((placed) => placed.partId === 'iq-brain');
+  return hasIqBrain && !hasV5Brain ? PORT_COUNT : V5_PORT_COUNT;
+}
+
+/** True when a port number fits the part and this robot's Brain, and no other part uses it. */
+function validRobotPort(robot: Robot, placed: PlacedPart, part: Part, n: number): boolean {
+  return n > 0 && n <= Math.min(maxPorts(part), guidePortLimit(robot)) && !portTakenByOther(robot, placed, n);
+}
+
 /** True when a stop sensor is ready for code: a valid smart port not used by another part, or a 3-wire Bumper Switch (port A by default). */
 function stopSensorConnected(robot: Robot, placed: PlacedPart, part: Part): boolean {
   if (!part.port) return true;
-  const n = portNumber(placed.port);
-  return n > 0 && n <= maxPorts(part) && !portTakenByOther(robot, placed, n);
+  return validRobotPort(robot, placed, part, portNumber(placed.port));
 }
 
 /** True when a VEXcode Python program has code check problems for this robot. */
@@ -650,11 +667,15 @@ export function programHasCodeProblems(robot: Robot, code: string): boolean {
   return check.applicable && check.warnings.length > 0;
 }
 
-/** True when a saved program has a fix record and now passes the code check. */
-export function programIsFixed(robot: Robot, program: SavedProgram): boolean {
-  if (!program.undoFix || program.undoFix.fixed !== program.code) return false;
+/**
+ * True when a saved program passes the code check and was fixed: it has an undo fix for its
+ * current code, or its id is the program fixed by hand in this session.
+ */
+export function programIsFixed(robot: Robot, program: SavedProgram, fixedProgramId?: string | null): boolean {
   const check = checkCode(robot, program.code);
-  return check.applicable && check.warnings.length === 0;
+  if (!check.applicable || check.warnings.length > 0) return false;
+  if (program.undoFix && program.undoFix.fixed === program.code) return true;
+  return Boolean(fixedProgramId && fixedProgramId === program.id);
 }
 
 /** Saved Path planner route facts for one robot. */
@@ -686,7 +707,7 @@ export function guidePlanFacts(robot: Robot): GuidePlanFacts {
 }
 
 /** Read the part and program counts the guided missions use. */
-export function guideFacts(robot: Robot): GuideFacts {
+export function guideFacts(robot: Robot, fixedProgramId?: string | null): GuideFacts {
   const entries = entriesOf(robot);
   const motors = entries.filter((entry) => entry.part.category === 'motor');
   const stop = entries.filter((entry) => GUIDE_STOP_SENSOR_IDS.includes(entry.placed.partId));
@@ -713,8 +734,30 @@ export function guideFacts(robot: Robot): GuideFacts {
     matchPrograms: programs.filter((program) => programHasMatchShape(program.code)).length,
     pathPrograms: programs.filter((program) => program.request.startsWith(PATH_PROGRAM_REQUEST_PREFIX)).length,
     brokenPrograms: programs.filter((program) => programHasCodeProblems(robot, program.code)).length,
-    fixedPrograms: programs.filter((program) => programIsFixed(robot, program)).length,
+    fixedPrograms: programs.filter((program) => programIsFixed(robot, program, fixedProgramId)).length,
   };
+}
+
+/**
+ * The saved program a mission's dry run step should try first: the fixed program, the sensor
+ * program, or the route program. Missions that accept any dry run prefer a program that fits
+ * the robot. Returns null when no saved program fits the mission.
+ */
+export function guideDryRunProgram(
+  robot: Robot,
+  missionId: MissionId,
+  opts: { fixedProgramId?: string | null } = {},
+): SavedProgram | null {
+  const programs = robot.programs ?? [];
+  if (programs.length === 0) return null;
+  const id = isMissionId(missionId) ? missionId : GUIDE_DEFAULT_MISSION;
+  if (id === 'fix') return programs.find((program) => programIsFixed(robot, program, opts.fixedProgramId)) ?? null;
+  if (id === 'distance') return programs.find((program) => programHasDistanceStop(program.code)) ?? null;
+  if (id === 'sensor') return programs.find((program) => programHasSensorStop(program.code)) ?? null;
+  if (id === 'plan') return programs.find((program) => program.request.startsWith(PATH_PROGRAM_REQUEST_PREFIX)) ?? null;
+  if (id === 'iq') return programs.find((program) => program.platform === 'iq') ?? programs[0];
+  if (id === 'match') return programs.find((program) => programHasMatchShape(program.code)) ?? programs[0];
+  return programs[0];
 }
 
 /**
@@ -750,13 +793,9 @@ function explicitDrivePair(robot: Robot, keep: (assignment: MotorAssignment) => 
   const leftPort = portNumber(left.placed.port);
   const rightPort = portNumber(right.placed.port);
   const portsOk =
-    leftPort > 0 &&
-    rightPort > 0 &&
     leftPort !== rightPort &&
-    leftPort <= maxPorts(left.part) &&
-    rightPort <= maxPorts(right.part) &&
-    !portTakenByOther(robot, left.placed, leftPort) &&
-    !portTakenByOther(robot, right.placed, rightPort);
+    validRobotPort(robot, left.placed, left.part, leftPort) &&
+    validRobotPort(robot, right.placed, right.part, rightPort);
   return { left, right, ready: portsOk };
 }
 
@@ -772,8 +811,15 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
   if (id === 'first') {
     done = guideProgress(robot, opts).done;
   } else {
-    const facts = guideFacts(robot);
+    const facts = opts.facts ?? guideFacts(robot, opts.fixedProgramId);
     const dryRun = Boolean(opts.dryRunDone);
+    const programs = robot.programs ?? [];
+    // Only the program that was actually dry run counts for missions that need a certain program.
+    const dryRunProgram = opts.dryRunProgramId ? programs.find((program) => program.id === opts.dryRunProgramId) : undefined;
+    const dryRanSensorStop = Boolean(dryRunProgram && programHasSensorStop(dryRunProgram.code));
+    const dryRanDistanceStop = Boolean(dryRunProgram && programHasDistanceStop(dryRunProgram.code));
+    const dryRanFixed = Boolean(dryRunProgram && programIsFixed(robot, dryRunProgram, opts.fixedProgramId));
+    const dryRanRoute = Boolean(opts.routeDryRun) || Boolean(dryRunProgram && dryRunProgram.request.startsWith(PATH_PROGRAM_REQUEST_PREFIX));
     if (id === 'sensor') {
       const drive = explicitDrivePair(robot);
       done = [
@@ -781,7 +827,7 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         facts.hasBrain && facts.motors >= 2 && facts.wheels >= 2,
         drive.ready && facts.sensorPorts > 0,
         facts.sensorPrograms > 0,
-        dryRun,
+        dryRanSensorStop,
       ];
     } else if (id === 'distance') {
       const drive = explicitDrivePair(robot);
@@ -790,7 +836,7 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         facts.hasBrain && facts.motors >= 2 && facts.wheels >= 2,
         drive.ready && facts.distancePorts > 0,
         facts.distancePrograms > 0,
-        dryRun,
+        dryRanDistanceStop,
       ];
     } else if (id === 'iq') {
       const iqDrive = explicitDrivePair(robot, (assignment) => assignment.placed.partId === 'iq-motor');
@@ -818,11 +864,11 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         drive.ready,
         plan.hasRoute,
         facts.pathPrograms > 0,
-        dryRun,
+        dryRanRoute,
       ];
     } else {
       const drive = explicitDrivePair(robot);
-      done = [facts.hasBrain && facts.motors >= 2, drive.ready, facts.fixedPrograms > 0 || Boolean(opts.fixDone), dryRun];
+      done = [facts.hasBrain && facts.motors >= 2, drive.ready, facts.fixedPrograms > 0, dryRanFixed];
     }
   }
   // Always return one done flag per step, even if a definition and a check drift apart.

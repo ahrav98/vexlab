@@ -261,7 +261,7 @@ test('AI fix undo stays saved in Programs and AI chat when undone from either vi
   state = { robots: [robot], currentId: robot.id };
   chats = {};
   const saved = commands.saveProgram(FIXED, 'fix it', fix);
-  assert.equal(saved, true);
+  assert.equal(saved, robotRef.current.programs[0].id, 'saveProgram returns the new program id');
   assert.equal(robotRef.current.programs[0].code, FIXED);
   assert.deepEqual(robotRef.current.programs[0].undoFix, fix);
 
@@ -302,7 +302,8 @@ test('AI fix undo stays saved in Programs and AI chat when undone from either vi
   robot = mkRobot('Chain Save', [], []);
   robotRef.current = robot;
   state = { robots: [robot], currentId: robot.id };
-  assert.equal(commands.saveProgram(FIXED_TWICE, 'two fixes', fix2), true);
+  const chainSaved = commands.saveProgram(FIXED_TWICE, 'two fixes', fix2);
+  assert.equal(chainSaved, robotRef.current.programs[0].id);
   assert.deepEqual(robotRef.current.programs[0].undoFix, fix2);
 });
 

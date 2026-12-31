@@ -12,6 +12,7 @@ import {
   brokenExampleProgram,
   getGuideMission,
   guideDistanceSensors,
+  guideDryRunProgram,
   guideFacts,
   guidePlanFacts,
   guideProgress,
@@ -401,11 +402,26 @@ test('sensor stop mission checks a sensor, drive base, ports, a sensor program, 
   assert.deepEqual(afterCode.done, [true, true, true, true, false]);
   assert.equal(afterCode.current, 4);
 
-  const finished = missionProgress('sensor', coded, { dryRunDone: true });
+  // Only a dry run of the sensor-stop program finishes the last step.
+  const finished = missionProgress('sensor', coded, { dryRunDone: true, dryRunProgramId: 'prog-stop' });
   assert.deepEqual(finished.done, [true, true, true, true, true]);
   assert.equal(finished.completed, 5);
   assert.equal(finished.next, null);
   assert.equal(finished.allDone, true);
+
+  const both = sensorStopRobot();
+  both.programs = [program('plain', SIGNAL_CODE), program('stop', SENSOR_STOP_CODE)];
+  assert.equal(
+    missionProgress('sensor', both, { dryRunDone: true, dryRunProgramId: 'prog-plain' }).done[4],
+    false,
+    'a dry run of an unrelated program does not finish the sensor dry run step',
+  );
+  assert.equal(
+    missionProgress('sensor', both, { dryRunDone: true }).done[4],
+    false,
+    'a preview with no saved program does not finish the sensor dry run step',
+  );
+  assert.equal(missionProgress('sensor', both, { dryRunDone: true, dryRunProgramId: 'prog-stop' }).done[4], true);
 });
 
 test('IQ robot mission follows IQ parts, IQ ports, IQ programs, and a dry run', () => {
@@ -553,11 +569,28 @@ test('distance stop mission needs a Distance Sensor, its port, a distance progra
   assert.deepEqual(afterCode.done, [true, true, true, true, false]);
   assert.equal(afterCode.current, 4);
 
-  const finished = missionProgress('distance', coded, { dryRunDone: true });
+  const finished = missionProgress('distance', coded, { dryRunDone: true, dryRunProgramId: 'prog-stop' });
   assert.deepEqual(finished.done, [true, true, true, true, true]);
   assert.equal(finished.completed, 5);
   assert.equal(finished.next, null);
   assert.equal(finished.allDone, true);
+
+  // A dry run of another program does not finish the distance dry run step.
+  const both = sensorStopRobot();
+  both.programs = [program('plain', SIGNAL_CODE), program('stop', SENSOR_STOP_CODE)];
+  assert.deepEqual(missionProgress('distance', both, { dryRunDone: true, dryRunProgramId: 'prog-plain' }).done, [
+    true,
+    true,
+    true,
+    true,
+    false,
+  ]);
+  assert.equal(missionProgress('distance', both, { dryRunDone: true, dryRunProgramId: 'prog-stop' }).allDone, true);
+
+  // The mission also works on an IQ robot with IQ code.
+  const iqCoded = iqMissionRobot({ roles: true });
+  iqCoded.programs = [program('iq-stop', SENSOR_STOP_CODE, 'iq')];
+  assert.equal(missionProgress('distance', iqCoded, { dryRunDone: true, dryRunProgramId: 'prog-iq-stop' }).allDone, true);
 });
 
 test('auto setup keeps the Brain port of a sensor that is already on the robot', () => {
@@ -614,11 +647,27 @@ test('plan mission needs a drive robot, a saved route, route code, and a dry run
   assert.deepEqual(afterCode.done, [true, true, true, true, false]);
   assert.equal(afterCode.current, 4);
 
-  const finished = missionProgress('plan', withRoute, { plan: routeSaved, dryRunDone: true });
+  // Only a dry run of the route program, or a route dry run from Path planner, finishes the last step.
+  const plainProgram = matchRobot();
+  plainProgram.programs = [program('plain', AUTO_ONLY_CODE, 'v5')];
+  assert.equal(
+    missionProgress('plan', plainProgram, { plan: routeSaved, dryRunDone: true, dryRunProgramId: 'prog-plain' }).done[4],
+    false,
+  );
+  assert.equal(missionProgress('plan', plainProgram, { plan: routeSaved, routeDryRun: true }).done[4], true);
+
+  const noProgramDryRun = missionProgress('plan', withRoute, { plan: routeSaved, dryRunDone: true });
+  assert.equal(noProgramDryRun.done[4], false, 'a preview with no saved program does not finish the route dry run step');
+  const finished = missionProgress('plan', withRoute, {
+    plan: routeSaved,
+    dryRunDone: true,
+    dryRunProgramId: 'prog-route',
+  });
   assert.deepEqual(finished.done, [true, true, true, true, true]);
   assert.equal(finished.completed, 5);
   assert.equal(finished.next, null);
   assert.equal(finished.allDone, true);
+  assert.equal(missionProgress('plan', withRoute, { plan: routeSaved, routeDryRun: true }).allDone, true);
 
   // Route code needs the user to set drive roles.
   const noRoles = missionProgress('plan', matchRobot({ roles: false }), { plan: routeSaved });
@@ -722,14 +771,42 @@ test('fix mission checks a robot, a fixed program, and a dry run', () => {
   assert.deepEqual(afterFix.done, [true, true, true, false]);
   assert.equal(afterFix.current, 3);
 
-  const finished = missionProgress('fix', fixed, { dryRunDone: true });
+  const finished = missionProgress('fix', fixed, { dryRunDone: true, dryRunProgramId: 'prog-example' });
   assert.deepEqual(finished.done, [true, true, true, true]);
   assert.equal(finished.completed, 4);
   assert.equal(finished.next, null);
   assert.equal(finished.allDone, true);
 
-  // A manual fix in this session counts too, even without an undo record.
-  assert.equal(missionProgress('fix', robot, { fixDone: true }).done[2], true);
+  // A dry run of another program does not finish the fix dry run step.
+  const mixed = mkRobot('Fix bot', robot.parts.map((part) => ({ ...part })));
+  mixed.programs = [program('plain', SIGNAL_CODE), fixedProgram];
+  assert.deepEqual(missionProgress('fix', mixed, { dryRunDone: true, dryRunProgramId: 'prog-plain' }).done, [
+    true,
+    true,
+    true,
+    false,
+  ]);
+  assert.equal(missionProgress('fix', mixed, { dryRunDone: true, dryRunProgramId: 'prog-example' }).allDone, true);
+
+  // A manual fix in this session counts too, even without an undo record, while the program stays clean.
+  const manualProgram: SavedProgram = program('manual', fixedCode + '\n# note\n');
+  const manualRobot = mkRobot('Fix bot', robot.parts.map((part) => ({ ...part })));
+  manualRobot.programs = [manualProgram];
+  assert.equal(guideFacts(manualRobot).fixedPrograms, 0, 'without the session fix the manual program is not fixed');
+  assert.equal(missionProgress('fix', manualRobot, { fixedProgramId: 'prog-manual' }).done[2], true);
+  assert.equal(guideFacts(manualRobot, 'prog-manual').fixedPrograms, 1);
+  assert.equal(programIsFixed(manualRobot, manualProgram, 'prog-manual'), true, 'a clean edit keeps the fix');
+  assert.equal(
+    missionProgress('fix', manualRobot, { fixedProgramId: 'prog-manual', dryRunDone: true, dryRunProgramId: 'prog-manual' }).allDone,
+    true,
+  );
+
+  // Deleting the fixed program, or breaking it again, removes the fix step.
+  const deleted = mkRobot('Fix bot', robot.parts.map((part) => ({ ...part })));
+  assert.equal(missionProgress('fix', deleted, { fixedProgramId: 'prog-manual' }).done[2], false);
+  const brokenAgain = mkRobot('Fix bot', robot.parts.map((part) => ({ ...part })));
+  brokenAgain.programs = [program('manual', example)];
+  assert.equal(missionProgress('fix', brokenAgain, { fixedProgramId: 'prog-manual' }).done[2], false);
 
   // A fix record with problems left over is not a fixed program.
   const halfFixed: SavedProgram = { ...program('half', example), undoFix: { before: 'old', fixed: example } };
@@ -745,4 +822,73 @@ test('fix mission checks a robot, a fixed program, and a dry run', () => {
   const iqFix = localFixCode(iq, iqExample);
   assert.equal(iqFix.ok, true);
   assert.equal(iqFix.ok && checkCode(iq, iqFix.code).warnings.length, 0);
+});
+
+test('guideDryRunProgram picks the saved program that fits each mission', () => {
+  const fixRobot = matchRobot();
+  const fixExample = brokenExampleProgram(fixRobot);
+  assert.ok(fixExample);
+  const fixResult = localFixCode(fixRobot, fixExample);
+  assert.ok(fixResult.ok);
+  const fixedCode = fixResult.ok ? fixResult.code : '';
+  assert.equal(checkCode(fixRobot, fixedCode).warnings.length, 0);
+
+  const plain = program('plain', SIGNAL_CODE);
+  const stop = program('sensor', SENSOR_STOP_CODE);
+  const route: SavedProgram = {
+    ...program('route', AUTO_ONLY_CODE, 'v5'),
+    request: `${PATH_PROGRAM_REQUEST_PREFIX} (2 waypoints, 0 turns, 30 in).`,
+  };
+  const match = program('match', MATCH_CODE);
+  const iqCode = program('iq', AUTO_ONLY_CODE, 'iq');
+  const fixed: SavedProgram = {
+    ...program('fixed', fixedCode),
+    undoFix: { before: fixExample, fixed: fixedCode },
+  };
+  const picker = mkRobot('Picker bot', fixRobot.parts.map((part) => ({ ...part })));
+  picker.programs = [plain, stop, route, match, iqCode, fixed];
+  assert.equal(guideDryRunProgram(picker, 'fix')?.id, 'prog-fixed');
+  assert.equal(guideDryRunProgram(picker, 'distance')?.id, 'prog-sensor');
+  assert.equal(guideDryRunProgram(picker, 'sensor')?.id, 'prog-sensor');
+  assert.equal(guideDryRunProgram(picker, 'plan')?.id, 'prog-route');
+  assert.equal(guideDryRunProgram(picker, 'match')?.id, 'prog-match');
+  assert.equal(guideDryRunProgram(picker, 'iq')?.id, 'prog-iq');
+  assert.equal(guideDryRunProgram(picker, 'first')?.id, 'prog-plain');
+
+  // A hand-fixed program is picked by its session id even when it is not first in the list.
+  const manual = program('manual', fixedCode);
+  const manualRobot = mkRobot('Picker bot', fixRobot.parts.map((part) => ({ ...part })));
+  manualRobot.programs = [plain, manual];
+  assert.equal(guideDryRunProgram(manualRobot, 'fix'), null, 'no undo record and no session fix yet');
+  assert.equal(guideDryRunProgram(manualRobot, 'fix', { fixedProgramId: 'prog-manual' })?.id, 'prog-manual');
+  assert.equal(guideDryRunProgram(mkRobot('Empty', []), 'fix'), null);
+});
+
+test('IQ robots only accept IQ Brain ports for sensors and motors', () => {
+  // A V5 Distance Sensor on an IQ Brain: Ports 13 to 21 are not IQ smart ports.
+  const iq = iqMissionRobot({ roles: true });
+  iq.parts = iq.parts.map((part) => (part.id === 'iqdistance' ? { ...part, partId: 'v5-distance', port: '15' } : part));
+  const facts = guideFacts(iq);
+  assert.equal(facts.distanceSensors, 1);
+  assert.equal(facts.distancePorts, 0, 'Port 15 is not an IQ smart port');
+  assert.equal(missionProgress('distance', iq).done[2], false);
+
+  // Port 12 is the last IQ smart port and counts.
+  iq.parts = iq.parts.map((part) => (part.id === 'iqdistance' ? { ...part, port: '12' } : part));
+  assert.equal(guideFacts(iq).distancePorts, 1);
+  assert.equal(missionProgress('distance', iq).done[2], true);
+
+  // V5 motors on an IQ Brain must use Ports 1 to 12 for the drive pair and auto setup.
+  const highPorts = mkRobot('IQ brain', [
+    mkPart('iq-brain', { id: 'brain' }),
+    mkPart('v5-motor', { id: 'm1', port: '20', role: 'left' }),
+    mkPart('v5-motor', { id: 'm2', port: '21', role: 'right' }),
+    mkPart('wheel', { id: 'w1' }),
+    mkPart('wheel', { id: 'w2' }),
+  ]);
+  assert.equal(missionProgress('fix', highPorts).done[1], false, 'Ports 20 and 21 are not IQ smart ports');
+  const setup = autoSetupDriveRobot(highPorts);
+  assert.equal(setup.changed, true);
+  assert.equal(setup.robot.parts.find((part) => part.id === 'm1')?.port, '1');
+  assert.equal(setup.robot.parts.find((part) => part.id === 'm2')?.port, '2');
 });

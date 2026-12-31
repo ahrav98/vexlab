@@ -29,8 +29,12 @@ export interface FirstRobotGuideProps {
   hasChat?: boolean;
   /** True after a dry run has started for this robot in this session. */
   dryRunDone?: boolean;
-  /** True after a broken program was fixed in this session so the code check is clean. */
-  fixDone?: boolean;
+  /** Id of the saved program that was dry run in this session for this robot. */
+  dryRunProgramId?: string | null;
+  /** Id of the saved program fixed in this session for this robot, by a hand edit or by a fix. */
+  fixedProgramId?: string | null;
+  /** True after a route dry run started in Path planner for this robot in this session. */
+  routeDryRun?: boolean;
   /** Add a part to the grid (first free spot). */
   onPlacePart: (partId: string) => void;
   /** Set the first two motors to free Brain ports and the Left/Right drive roles. */
@@ -45,8 +49,8 @@ export interface FirstRobotGuideProps {
   onOpenPlan?: () => void;
   /** Optional shortcut to save the broken example program for the Fix a program mission. */
   onAddExampleProgram?: () => void;
-  /** Optional shortcut to start a dry run for a saved program. */
-  onDryRun?: () => void;
+  /** Optional shortcut to start a dry run for the saved program that fits the mission. */
+  onDryRun?: (mission: MissionId) => void;
   /** Optional shortcut to start a robot from a template (Match program mission). */
   onUseTemplate?: (templateId: string) => void;
   /** Close the panel for now. */
@@ -75,7 +79,9 @@ export function FirstRobotGuide({
   open,
   hasChat = false,
   dryRunDone = false,
-  fixDone = false,
+  dryRunProgramId = null,
+  fixedProgramId = null,
+  routeDryRun = false,
   onPlacePart,
   onAutoSetupDrive,
   onSelectPart,
@@ -93,17 +99,29 @@ export function FirstRobotGuide({
   const mission = getGuideMission(missionId);
   // Re-read saved routes when the panel opens, after the Path planner was used.
   const planFacts = useMemo(() => guidePlanFacts(robot), [robot, open]);
+  // Scan the robot parts and programs once, then share the facts across all mission checks.
+  const facts = useMemo(() => guideFacts(robot, fixedProgramId), [robot, fixedProgramId]);
   const progress = useMemo(
-    () => missionProgress(missionId, robot, { hasChat, dryRunDone, fixDone, plan: planFacts }),
-    [missionId, robot, hasChat, dryRunDone, fixDone, planFacts],
+    () =>
+      missionProgress(missionId, robot, {
+        hasChat,
+        dryRunDone,
+        dryRunProgramId,
+        fixedProgramId,
+        routeDryRun,
+        plan: planFacts,
+        facts,
+      }),
+    [missionId, robot, hasChat, dryRunDone, dryRunProgramId, fixedProgramId, routeDryRun, planFacts, facts],
   );
   const missionDone = useMemo(() => {
+    const opts = { hasChat, dryRunDone, dryRunProgramId, fixedProgramId, routeDryRun, plan: planFacts, facts };
     const out: Partial<Record<MissionId, boolean>> = {};
     for (const item of GUIDE_MISSIONS) {
-      out[item.id] = missionProgress(item.id, robot, { hasChat, dryRunDone, fixDone, plan: planFacts }).allDone;
+      out[item.id] = missionProgress(item.id, robot, opts).allDone;
     }
     return out;
-  }, [robot, hasChat, dryRunDone, fixDone, planFacts]);
+  }, [robot, hasChat, dryRunDone, dryRunProgramId, fixedProgramId, routeDryRun, planFacts, facts]);
 
   // Start at the first unfinished step whenever the panel opens, the robot changes, or the mission changes.
   useEffect(() => {
@@ -129,7 +147,6 @@ export function FirstRobotGuide({
   const kit = guideKit(robot);
   const kitName = kit === 'iq' ? 'IQ' : 'V5';
   const motorPartId = kit === 'iq' ? 'iq-motor' : 'v5-motor';
-  const facts = guideFacts(robot);
   const sensorChoices = guideStopSensors(kit);
   const distanceChoices = guideDistanceSensors(kit);
   const exampleCode = brokenExampleProgram(robot);
@@ -209,7 +226,7 @@ export function FirstRobotGuide({
   const dryRunActions = (
     <div className="guide-actions">
       {onDryRun && (
-        <button type="button" className="btn primary" onClick={onDryRun} disabled={programCount === 0}>
+        <button type="button" className="btn primary" onClick={() => onDryRun?.(missionId)} disabled={programCount === 0}>
           Dry run a saved program
         </button>
       )}
@@ -1028,7 +1045,7 @@ export function FirstRobotGuide({
                 </button>
               )}
               {onDryRun && (
-                <button type="button" className="btn" onClick={onDryRun} disabled={programCount === 0}>
+                <button type="button" className="btn" onClick={() => onDryRun?.(missionId)} disabled={programCount === 0}>
                   Dry run a saved program
                 </button>
               )}

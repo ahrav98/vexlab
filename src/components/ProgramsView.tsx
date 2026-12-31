@@ -25,7 +25,7 @@ interface Props {
   robot: Robot;
   onRename: (programId: string, name: string) => void;
   onDelete: (programId: string) => void;
-  onPreview: (code: string) => void;
+  onPreview: (code: string, programId?: string) => void;
   onGoAi: () => void;
   onApplyProgramFix: (programId: string, fixed: string, fix: AppliedAiFix) => void;
   onUndoProgramFix: (programId: string, fix: AppliedAiFix) => void;
@@ -35,8 +35,17 @@ interface Props {
   onDuplicate?: (programId: string) => string | void;
   /** Save pasted or loaded code as a new program. Return the new program id, or null when it was not saved. */
   onImportProgram?: (name: string, code: string) => string | null;
-  /** Called after a manual edit is saved and the code check finds no problems in the program. */
-  onCodeFixed?: () => void;
+  /**
+   * Called after a manual edit is saved and the program counts as fixed with a clean code check:
+   * it had problems and is now clean, or it was already fixed and stays clean after the edit.
+   */
+  onCodeFixed?: (programId: string) => void;
+  /** Id of the program fixed by hand in this session for this robot. */
+  fixedProgramId?: string | null;
+  /** Select this saved program when it exists, such as a new broken example from the guide. */
+  focusProgramId?: string | null;
+  /** Called after a focus request has been handled. */
+  onFocusApplied?: () => void;
 }
 
 function when(ts: number): string {
@@ -59,6 +68,9 @@ export function ProgramsView({
   onDuplicate,
   onImportProgram,
   onCodeFixed,
+  fixedProgramId = null,
+  focusProgramId = null,
+  onFocusApplied,
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(() => loadSelectedProgram(robot.id));
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -108,6 +120,18 @@ export function ProgramsView({
     setImportError(null);
     setImportNotice(null);
   }, [robot.id]);
+
+  // A guide shortcut asks for one saved program to be selected (for example, a new broken example).
+  useEffect(() => {
+    if (!focusProgramId) return;
+    if (programs.some((p) => p.id === focusProgramId)) {
+      setSelectedId(focusProgramId);
+      saveSelectedProgram(robot.id, focusProgramId);
+    }
+    onFocusApplied?.();
+    // Only a new focus request should change the selection.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusProgramId]);
 
   // Switching programs or changing the saved code closes the editor and holds fresh code.
   useEffect(() => {
@@ -245,7 +269,10 @@ export function ProgramsView({
     }
     // The saved code is not checked by `check` while the editor is open, so check it here.
     const before = checkCode(robot, active.code);
-    const hadProblems = before.applicable && before.warnings.length > 0;
+    const after = checkCode(robot, draft);
+    const beforeBroken = before.applicable && before.warnings.length > 0;
+    const afterClean = after.applicable && after.warnings.length === 0;
+    const wasFixed = Boolean(active.undoFix && active.undoFix.fixed === active.code) || fixedProgramId === active.id;
     const ok = onSaveCode(active.id, draft);
     if (ok === false) {
       setEditError('The program could not be saved. Try again.');
@@ -253,10 +280,8 @@ export function ProgramsView({
     }
     setEditError(null);
     setEditing(false);
-    if (hadProblems && onCodeFixed) {
-      const after = checkCode(robot, draft);
-      if (after.applicable && after.warnings.length === 0) onCodeFixed();
-    }
+    // A broken program that is now clean counts as fixed, and a fixed program stays fixed after a later clean edit.
+    if (onCodeFixed && afterClean && (beforeBroken || wasFixed)) onCodeFixed(active.id);
   }
 
   const draftCheckText = !draft.trim()
@@ -492,7 +517,7 @@ export function ProgramsView({
                   </>
                 ) : (
                   <>
-                    <button type="button" className="btn accent" onClick={() => onPreview(active.code)}>
+                    <button type="button" className="btn accent" onClick={() => onPreview(active.code, active.id)}>
                       Dry run on grid
                     </button>
                     <button

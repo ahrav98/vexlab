@@ -130,18 +130,19 @@ export function useRobotCommands({
 
   // ----- Programs -----
 
-  function saveProgram(code: string, request: string, undoFix?: AppliedAiFix): boolean {
+  /** Save code as a new program. Returns the new program id, or null when it was not saved. */
+  function saveProgram(code: string, request: string, undoFix?: AppliedAiFix): string | null {
     const cur = robotRef.current;
     const programs = cur.programs ?? [];
     const clean = code.trim();
-    if (!clean) return false;
+    if (!clean) return null;
     if (programs.some((p) => p.code.trim() === clean)) {
       showToast('This code is already in Programs.');
-      return false;
+      return null;
     }
     if (programs.length >= 30) {
       showToast('Programs is full (30). Delete one in Programs first.');
-      return false;
+      return null;
     }
     const names = new Set(programs.map((p) => p.name.trim().toLowerCase()));
     let n = 1;
@@ -158,7 +159,7 @@ export function useRobotCommands({
     };
     changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
     showToast(`Saved to Programs as "${program.name}".`);
-    return true;
+    return program.id;
   }
 
   /** Save pasted or imported code as a new program under the given name. Returns the new program id. */
