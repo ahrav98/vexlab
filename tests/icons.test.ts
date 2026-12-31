@@ -53,7 +53,7 @@ test('browser tab icons are versioned SVG and PNG links', () => {
 
 test('service worker precaches the new icons and drops old caches', () => {
   const sw = readText('public/sw.js');
-  assert.match(sw, /const CACHE = 'vexlab-v4';/);
+  assert.match(sw, /const CACHE = 'vexlab-v5';/);
   for (const url of [
     '/icons/vex-icon.svg?v=3',
     '/icons/apple-touch-icon.png?v=3',

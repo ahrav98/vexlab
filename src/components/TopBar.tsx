@@ -30,6 +30,8 @@ interface Props {
   onOpenView: (view: AppView) => void;
   onShare: () => void;
   onNewRobot: () => void;
+  /** Open the install window with the install button, iPhone steps, and offline note. */
+  onInstall: () => void;
   /** Optional actions for the guided mission, restore points, and trash. */
   onGuide?: () => void;
   onVersions?: () => void;
@@ -56,6 +58,7 @@ export function TopBar({
   onOpenView,
   onShare,
   onNewRobot,
+  onInstall,
   onGuide,
   onVersions,
   onTrash,
@@ -94,6 +97,16 @@ export function TopBar({
           <span className="saved-dot" aria-hidden="true" />
           {readOnly ? 'Read-only' : storageOk ? savedLabel : 'Not saved · storage full'}
         </span>
+        {/* On phones the Install button shares the robot-name row, so the top bar keeps the same height. */}
+        <button
+          type="button"
+          className="btn install-btn install-btn-mid"
+          onClick={onInstall}
+          aria-label="Install app"
+          title="Install VEX Lab on this device and use it offline"
+        >
+          Install
+        </button>
       </div>
 
       <div className="topbar-actions">
@@ -130,6 +143,15 @@ export function TopBar({
             aria-hidden="true"
           />
           Sync
+        </button>
+        <button
+          type="button"
+          className="btn install-btn install-btn-action"
+          onClick={onInstall}
+          aria-label="Install app"
+          title="Install VEX Lab on this device and use it offline"
+        >
+          Install
         </button>
         <button type="button" className="btn" onClick={onShare} title="Make a link that opens a copy of this robot">
           Share

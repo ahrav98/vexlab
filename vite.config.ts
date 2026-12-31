@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { defineConfig, loadEnv } from 'vite';
@@ -109,6 +109,39 @@ function vexVersionPlugin(buildId: string): Plugin {
   };
 }
 
+/**
+ * Writes dist/precache.json with every built file under assets/ (scripts, styles,
+ * and part photos). The service worker saves that list so the app works offline
+ * after the first visit.
+ */
+function vexPrecachePlugin(): Plugin {
+  let outDir = resolve(process.cwd(), 'dist');
+  let isBuild = false;
+  return {
+    name: 'vexlab-precache',
+    configResolved(config) {
+      outDir = resolve(config.root, config.build.outDir);
+      isBuild = config.command === 'build';
+    },
+    closeBundle() {
+      if (!isBuild) return;
+      try {
+        const assetsDir = resolve(outDir, 'assets');
+        const assets = existsSync(assetsDir)
+          ? readdirSync(assetsDir, { withFileTypes: true })
+              .filter((entry) => entry.isFile())
+              .map((entry) => `/assets/${entry.name}`)
+              .sort()
+          : [];
+        mkdirSync(outDir, { recursive: true });
+        writeFileSync(resolve(outDir, 'precache.json'), JSON.stringify({ assets }, null, 2) + '\n');
+      } catch {
+        // The service worker falls back to the files named in index.html.
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const fileEnv = loadEnv(mode, process.cwd(), '');
   // Process env wins over file values, but an empty process env value does not hide a real key in the file.
@@ -117,7 +150,7 @@ export default defineConfig(({ mode }) => {
   const buildId = (process.env.VEXLAB_BUILD_ID || '').trim() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   return {
     define: { __APP_BUILD_ID__: JSON.stringify(buildId) },
-    plugins: [react(), vexAiPlugin(getEnv), vexSyncPlugin(), vexVersionPlugin(buildId)],
+    plugins: [react(), vexAiPlugin(getEnv), vexSyncPlugin(), vexPrecachePlugin(), vexVersionPlugin(buildId)],
     // Keep one known port so the preview panel always points at this server.
     server: { host: '0.0.0.0', port: 3000, strictPort: true },
     preview: { host: '0.0.0.0', port: 3000, strictPort: true },

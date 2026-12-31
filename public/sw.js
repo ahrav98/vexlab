@@ -1,9 +1,10 @@
 /* VEX Lab service worker: caches the app shell so the builder works offline. */
-const CACHE = 'vexlab-v4';
+const CACHE = 'vexlab-v5';
 const CORE = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/vex-logo.svg',
   '/icons/vex-icon.svg?v=3',
   '/icons/apple-touch-icon.png?v=3',
   '/icons/icon-192.png?v=3',
@@ -11,17 +12,65 @@ const CORE = [
   '/icons/icon-512-maskable.png?v=3',
 ];
 
+/** Same-origin files the page loads to start, such as the built script and styles. */
+function pageAssets(html) {
+  const urls = new Set();
+  const re = /(?:src|href)="(\/[^"#]+)"/g;
+  let match;
+  while ((match = re.exec(html))) {
+    const url = match[1];
+    if (url === '/manifest.webmanifest') continue;
+    urls.add(url);
+  }
+  return [...urls];
+}
+
+/** Save each file in the cache. One missing file must not stop the install. */
+async function saveAll(cache, urls) {
+  await Promise.all(
+    urls.map((url) =>
+      cache.add(url).catch(() => {
+        // Skip this file and keep going.
+      }),
+    ),
+  );
+}
+
+/** Every built file from dist/precache.json, such as scripts, styles, part photos, and the 3D view. */
+async function builtAssets() {
+  const urls = new Set();
+  try {
+    const res = await fetch('/precache.json', { cache: 'no-store' });
+    if (res && res.ok) {
+      const data = await res.json();
+      if (data && Array.isArray(data.assets)) {
+        for (const url of data.assets) {
+          if (typeof url === 'string' && url.startsWith('/assets/') && !url.includes('..')) urls.add(url);
+        }
+      }
+    }
+  } catch {
+    // Older builds have no precache list. Fall back to the files named in index.html.
+  }
+  return [...urls];
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(CACHE);
-      await Promise.all(
-        CORE.map((url) =>
-          cache.add(url).catch(() => {
-            // One missing file must not stop the install.
-          }),
-        ),
-      );
+      await saveAll(cache, CORE);
+      // Cache the built files too, so the app opens offline after the first visit.
+      try {
+        let assets = await builtAssets();
+        if (assets.length === 0) {
+          const page = await cache.match('/index.html');
+          if (page) assets = pageAssets(await page.text());
+        }
+        await saveAll(cache, assets);
+      } catch {
+        // The app still works online when a file cannot be cached.
+      }
       await self.skipWaiting();
     })(),
   );

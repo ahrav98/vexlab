@@ -8,6 +8,7 @@ import { robotContext } from '../codegen';
 import { CATEGORY_META, getPart, robotCounts } from '../parts';
 import { motorRoleLabel } from '../robotCheck';
 import type { Robot } from '../types';
+import { OFFLINE_NOTE } from '../offline';
 import { DesignPreview } from './DesignPreview';
 import { PartArt } from './PartArt';
 
@@ -15,6 +16,8 @@ interface Props {
   robot: Robot;
   status: AiStatus | null;
   statusChecked: boolean;
+  /** True when the device has no internet connection. */
+  offline: boolean;
   onRefreshStatus: () => void;
   onApply: (layout: DesignLayout) => void;
 }
@@ -54,7 +57,7 @@ function hasLlm(status: AiStatus | null): boolean {
   return Boolean(status && (status.providers.gemini || status.providers.groq || status.providers.openrouter));
 }
 
-export function DesignView({ robot, status, statusChecked, onRefreshStatus, onApply }: Props) {
+export function DesignView({ robot, status, statusChecked, offline, onRefreshStatus, onApply }: Props) {
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<DesignResult | null>(null);
@@ -71,11 +74,13 @@ export function DesignView({ robot, status, statusChecked, onRefreshStatus, onAp
   }, []);
 
   const llmReady = hasLlm(status);
-  const pill = !statusChecked
-    ? { text: 'Checking AI', tone: 'muted' as const }
-    : llmReady
-      ? { text: 'AI ready', tone: 'ok' as const }
-      : { text: 'Built-in design partner', tone: 'ok' as const };
+  const pill = offline
+    ? { text: OFFLINE_NOTE, tone: 'warn' as const }
+    : !statusChecked
+      ? { text: 'Checking AI', tone: 'muted' as const }
+      : llmReady
+        ? { text: 'AI ready', tone: 'ok' as const }
+        : { text: 'Built-in design partner', tone: 'ok' as const };
 
   async function generate(textOverride?: string) {
     const text = (textOverride ?? input).trim();
@@ -84,12 +89,16 @@ export function DesignView({ robot, status, statusChecked, onRefreshStatus, onAp
     setBusy(true);
     let next: DesignResult;
 
-    if (!llmReady && statusChecked) {
-      // No key or no AI server: the built-in partner needs no network.
+    if (offline || (!llmReady && statusChecked)) {
+      // No connection, no key, or no AI server: the built-in partner needs no network.
       next = {
         layout: localDesignLayout(text),
         source: 'builtin',
-        ...(status ? {} : { note: 'The AI server is not reachable, so the built-in design partner made this layout.' }),
+        ...(offline
+          ? { note: 'You are offline, so AI needs internet. The built-in design partner made this layout.' }
+          : status
+            ? {}
+            : { note: 'The AI server is not reachable, so the built-in design partner made this layout.' }),
       };
     } else {
       const controller = new AbortController();
@@ -337,7 +346,12 @@ export function DesignView({ robot, status, statusChecked, onRefreshStatus, onAp
                 <li>Apply puts the parts on the grid in one click. Undo brings the old grid back.</li>
               </ul>
             </div>
-            {statusChecked && !status && (
+            {offline && (
+              <p className="design-setup-note">
+                {OFFLINE_NOTE}. The built-in design partner still works, with no connection.
+              </p>
+            )}
+            {!offline && statusChecked && !status && (
               <p className="design-setup-note">
                 The AI server is not reachable. The built-in design partner still works.
                 <button type="button" className="link-btn" onClick={onRefreshStatus}>
@@ -345,7 +359,7 @@ export function DesignView({ robot, status, statusChecked, onRefreshStatus, onAp
                 </button>
               </p>
             )}
-            {statusChecked && status && !llmReady && (
+            {!offline && statusChecked && status && !llmReady && (
               <p className="design-setup-note">
                 No AI key is set, so the built-in design partner makes the layouts. Add a key on the server (like{' '}
                 <code className="inline-code">GEMINI_API_KEY</code>) to let the AI write them.

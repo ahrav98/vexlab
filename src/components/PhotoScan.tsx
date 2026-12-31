@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties } from 'react';
 import type { AiStatus, ScanItem } from '../api';
 import { aiScan } from '../api';
+import { OFFLINE_NOTE } from '../offline';
 import { CATEGORY_META, PARTS, getPart } from '../parts';
 import { PartArt } from './PartArt';
 
@@ -9,6 +10,8 @@ interface Props {
   robotName: string;
   status: AiStatus | null;
   statusChecked: boolean;
+  /** True when the device has no internet connection. */
+  offline: boolean;
   onRefreshStatus: () => void;
   onBuild: (items: { partId: string; count: number; region?: [number, number, number, number] }[], replace: boolean) => void;
 }
@@ -110,7 +113,7 @@ function cropRegion(img: HTMLImageElement, region: Region): string | null {
 
 const CATALOG = PARTS.map((p) => ({ id: p.id, name: p.name, kit: p.kit, note: p.note }));
 
-export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, onBuild }: Props) {
+export function PhotoScan({ robotName, status, statusChecked, offline, onRefreshStatus, onBuild }: Props) {
   const [image, setImage] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -122,7 +125,7 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
 
-  const canScan = Boolean(status && status.modes.scan);
+  const canScan = Boolean(status && status.modes.scan) && !offline;
   const total = (results ?? []).reduce((sum, r) => sum + r.count, 0);
 
   // Only recompute crops when the parts or their photo boxes change, not when a count changes.
@@ -186,9 +189,11 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
     if (!image || busy) return;
     if (!canScan) {
       setError(
-        status
-          ? 'Photo scan needs a vision AI key. Add GEMINI_API_KEY or GROQ_API_KEY on the server, then press Refresh.'
-          : 'The AI server is not reachable. Check that the dev server is running, then press Refresh status.',
+        offline
+          ? `${OFFLINE_NOTE}. Photo scan needs a connection. Reconnect, then press Scan with AI again.`
+          : status
+            ? 'Photo scan needs a vision AI key. Add GEMINI_API_KEY or GROQ_API_KEY on the server, then press Refresh.'
+            : 'The AI server is not reachable. Check that the dev server is running, then press Refresh status.',
       );
       return;
     }
@@ -320,7 +325,12 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
           onChange={(e) => void onPick(e)}
         />
 
-        {statusChecked && !status && (
+        {offline && (
+          <div className="notice warn">
+            <strong>{OFFLINE_NOTE}.</strong> Photo scan needs a connection. Reconnect to scan a photo.
+          </div>
+        )}
+        {!offline && statusChecked && !status && (
           <div className="notice warn">
             <strong>AI server offline.</strong> The app could not reach its AI server. Check that the dev server is running,
             then press Refresh status.
@@ -329,7 +339,7 @@ export function PhotoScan({ robotName, status, statusChecked, onRefreshStatus, o
             </button>
           </div>
         )}
-        {statusChecked && status && !canScan && (
+        {!offline && statusChecked && status && !canScan && (
           <div className="notice warn">
             <strong>Photo scan needs a vision AI key.</strong> Add <code className="inline-code">GEMINI_API_KEY</code> or{' '}
             <code className="inline-code">GROQ_API_KEY</code> on the server, then restart the dev server.

@@ -17,7 +17,16 @@ import { FirstRobotGuide } from './components/FirstRobotGuide';
 import { TrashDialog } from './components/TrashDialog';
 import { VersionsDialog } from './components/VersionsDialog';
 import { UpdateNotice } from './components/UpdateNotice';
+import { InstallDialog } from './components/InstallDialog';
 import { useUpdateNotice } from './useUpdateNotice';
+import { useOnlineStatus } from './useOnlineStatus';
+import {
+  OFFLINE_BANNER_NO_STORAGE,
+  OFFLINE_BANNER_READ_ONLY,
+  OFFLINE_BANNER_SAVED,
+  OFFLINE_BANNER_WORKS,
+  OFFLINE_NOTE,
+} from './offline';
 import { useBuilder } from './builder/useBuilder';
 import { useRobotEditor } from './useRobotEditor';
 import { useRobotCommands } from './useRobotCommands';
@@ -62,7 +71,9 @@ export default function App() {
     showToast,
   });
   const updateNotice = useUpdateNotice();
+  const online = useOnlineStatus();
   const [syncOpen, setSyncOpen] = useState(false);
+  const [installOpen, setInstallOpen] = useState(false);
   const [view, setViewState] = useState<AppView>(() =>
     typeof window === 'undefined' ? 'builder' : viewFromHash(window.location.hash),
   );
@@ -87,7 +98,7 @@ export default function App() {
     canUndo,
     canRedo,
     showToast,
-    shortcutsEnabled: view === 'builder' && !shareUrl && !syncOpen && !versionsOpen && !trashOpen,
+    shortcutsEnabled: view === 'builder' && !shareUrl && !syncOpen && !versionsOpen && !trashOpen && !installOpen,
   });
 
   const commands = useRobotCommands({
@@ -255,6 +266,7 @@ export default function App() {
     teamViewer && sync.workspace
       ? `View only: you are viewing ${sync.workspace.ownerName}'s team workspace. Changes here do not save to it.`
       : undefined;
+  const offlineSaveNote = readOnly ? OFFLINE_BANNER_READ_ONLY : !storageOk ? OFFLINE_BANNER_NO_STORAGE : OFFLINE_BANNER_SAVED;
 
   return (
     <div className="app">
@@ -277,6 +289,7 @@ export default function App() {
           commands.openShare(false);
         }}
         onNewRobot={commands.newRobot}
+        onInstall={() => setInstallOpen(true)}
         onGuide={openGuide}
         onVersions={openVersions}
         onTrash={openTrash}
@@ -306,6 +319,12 @@ export default function App() {
         </div>
       )}
 
+      {!online && (
+        <div className="offline-banner" role="status">
+          <strong>{OFFLINE_NOTE}.</strong> {OFFLINE_BANNER_WORKS} {offlineSaveNote}
+        </div>
+      )}
+
       {updateNotice.updateReady && <UpdateNotice onReload={updateNotice.reload} onDismiss={updateNotice.dismiss} />}
 
       {view === 'builder' && (
@@ -327,6 +346,7 @@ export default function App() {
           robotName={robot.name}
           status={aiStatus}
           statusChecked={aiChecked}
+          offline={!online}
           onRefreshStatus={() => void refreshAi()}
           onBuild={commands.buildFromPhoto}
         />
@@ -338,6 +358,7 @@ export default function App() {
           robot={robot}
           status={aiStatus}
           statusChecked={aiChecked}
+          offline={!online}
           onRefreshStatus={() => void refreshAi()}
           onApply={commands.applyDesign}
         />
@@ -348,6 +369,7 @@ export default function App() {
           robot={robot}
           status={aiStatus}
           statusChecked={aiChecked}
+          offline={!online}
           onRefreshStatus={() => {
             void refreshAi();
             showToast('AI status refreshed.');
@@ -399,6 +421,8 @@ export default function App() {
       )}
 
       {syncOpen && <SyncDialog sync={sync} onClose={() => setSyncOpen(false)} onBackup={commands.saveBackup} />}
+
+      {installOpen && <InstallDialog onClose={() => setInstallOpen(false)} />}
 
       {versionsOpen && (
         <VersionsDialog

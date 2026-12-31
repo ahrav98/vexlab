@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { RecoveryBoundary } from './components/RecoveryBoundary';
+import { startInstallWatch } from './install';
 import './styles.css';
 
 /** Tells the page load guard when the app has started, so the static recovery screen stays hidden. */
@@ -21,6 +22,9 @@ function Root() {
     </RecoveryBoundary>
   );
 }
+
+// Listen for the browser install events before the first render, so none are missed.
+startInstallWatch();
 
 createRoot(document.getElementById('root')!).render(<Root />);
 

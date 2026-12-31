@@ -5,6 +5,7 @@ import type { ChatMsg } from '../clipboard';
 import { splitCodeBlocks } from '../clipboard';
 import { localGenerateCode, platformName, robotContext, robotPlatform } from '../codegen';
 import { newId } from '../storage';
+import { OFFLINE_AI_CODE_NOTE, OFFLINE_NOTE } from '../offline';
 import type { AppliedAiFix, Robot } from '../types';
 import { CodeBlock } from './CodeBlock';
 
@@ -12,6 +13,8 @@ interface Props {
   robot: Robot;
   status: AiStatus | null;
   statusChecked: boolean;
+  /** True when the device has no internet connection. */
+  offline: boolean;
   onRefreshStatus: () => void;
   messages: ChatMsg[];
   setMessages: (updater: (prev: ChatMsg[]) => ChatMsg[]) => void;
@@ -128,7 +131,13 @@ function providerLabel(provider?: string): string {
     .join(' + ');
 }
 
-function modeStatus(mode: AiMode, status: AiStatus | null, checked: boolean): { text: string; tone: 'ok' | 'warn' | 'muted' } {
+function modeStatus(
+  mode: AiMode,
+  status: AiStatus | null,
+  checked: boolean,
+  offline: boolean,
+): { text: string; tone: 'ok' | 'warn' | 'muted' } {
+  if (offline) return { text: OFFLINE_NOTE, tone: 'warn' };
   if (!checked) return { text: 'Checking AI', tone: 'muted' };
   const llm = hasLlm(status);
   if (mode === 'code' || mode === 'blend') {
@@ -150,7 +159,17 @@ function modeStatus(mode: AiMode, status: AiStatus | null, checked: boolean): { 
   return { text: status ? 'Needs a key' : 'AI server offline', tone: 'warn' };
 }
 
-function helpText(mode: AiMode, err: string | undefined, code: string | undefined, status: AiStatus | null): string {
+function helpText(
+  mode: AiMode,
+  err: string | undefined,
+  code: string | undefined,
+  status: AiStatus | null,
+  offline: boolean,
+): string {
+  if (offline) {
+    const modeName = mode === 'search' ? 'Search Mode' : 'VEX Chat';
+    return `**${OFFLINE_NOTE}**\nYou are offline. Reconnect to use ${modeName}. Code Mode and Blend still make code with the built-in generator.`;
+  }
   if (!status || code === 'network') {
     return `**AI server not reachable**\nThe app could not reach its AI server. Check that the dev server is still running, then try again.${
       err ? `\n\nDetails: ${err}` : ''
@@ -309,6 +328,7 @@ export function AiView({
   robot,
   status,
   statusChecked,
+  offline,
   onRefreshStatus,
   messages,
   setMessages,
@@ -373,13 +393,31 @@ export function AiView({
     if (modeAtSend === 'code' || modeAtSend === 'blend') {
       // Built-in replies need no network. Try the AI server when a key is configured,
       // or while the status is still loading (the server falls back cleanly if it has no key).
-      const aiExpected = hasLlm(status) || !statusChecked;
+      const aiExpected = !offline && (hasLlm(status) || !statusChecked);
       if (!aiExpected) {
-        setMessages((prev) => [...prev, localAssistantReply(modeAtSend, text, undefined, matchAtSend)]);
+        setMessages((prev) => [
+          ...prev,
+          localAssistantReply(modeAtSend, text, offline ? OFFLINE_AI_CODE_NOTE : undefined, matchAtSend),
+        ]);
         setBusy(false);
         inputRef.current?.focus();
         return;
       }
+    }
+    if (offline) {
+      // VEX Chat and Search need the AI server. Tell the user why right away.
+      const note: ChatMsg = {
+        id: newId(),
+        role: 'assistant',
+        mode: modeAtSend,
+        content: helpText(modeAtSend, undefined, 'network', status, true),
+        ts: Date.now(),
+        error: true,
+      };
+      setMessages((prev) => [...prev, note]);
+      setBusy(false);
+      inputRef.current?.focus();
+      return;
     }
     const turns: ChatTurn[] = history.slice(-12).map((m) => ({ role: m.role, content: m.content }));
     const controller = new AbortController();
@@ -421,7 +459,7 @@ export function AiView({
         id: newId(),
         role: 'assistant',
         mode: modeAtSend,
-        content: helpText(modeAtSend, res.error, res.code, status),
+        content: helpText(modeAtSend, res.error, res.code, status, false),
         ts: Date.now(),
         error: true,
       };
@@ -449,7 +487,7 @@ export function AiView({
   }
 
   const info = MODE[mode];
-  const chip = modeStatus(mode, status, statusChecked);
+  const chip = modeStatus(mode, status, statusChecked, offline);
 
   return (
     <main className="ai-view">
@@ -619,11 +657,13 @@ export function AiView({
           })}
         </ul>
         <p className="side-note">
-          {status
-            ? hasLlm(status)
-              ? 'AI keys are connected. Free daily limits can run out; Code Mode then falls back to the built-in generator.'
-              : 'No AI key yet. Code Mode and Blend still make VEXcode code with the built-in generator.'
-            : 'The AI server is not answering. Code Mode still works with the built-in generator.'}
+          {offline
+            ? 'You are offline. AI needs internet. Code Mode and Blend still make code with the built-in generator.'
+            : status
+              ? hasLlm(status)
+                ? 'AI keys are connected. Free daily limits can run out; Code Mode then falls back to the built-in generator.'
+                : 'No AI key yet. Code Mode and Blend still make VEXcode code with the built-in generator.'
+              : 'The AI server is not answering. Code Mode still works with the built-in generator.'}
         </p>
         <div className="side-actions">
           <button type="button" className="btn" onClick={onRefreshStatus}>

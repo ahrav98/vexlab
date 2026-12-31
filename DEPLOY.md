@@ -124,8 +124,8 @@ Then open http://localhost:3000. The named volume keeps live sync data (see **Ke
 ## Phone app and offline use
 
 - The production server sends a web app manifest and a service worker.
-- On a phone, open the site in the browser menu and choose **Add to Home screen** or **Install app**.
-- After the first visit, the builder opens offline. AI answers need a network connection.
+- Press **Install** in the top bar for the install button, the short iPhone and iPad steps, and the offline note. In Chrome and Edge, **Install app** opens the browser install prompt. On iPhone and iPad, use Share > Add to Home Screen.
+- After the first visit, the service worker saves the page, script, styles, icons, part photos, and 3D view files, so the Builder opens offline. AI chat, Photo scan, AI design, Sync, and web search need a network connection. While offline, a note under the top bar says **Offline — AI needs internet**, and Code Mode falls back to the built-in generator.
 - If an app file fails to load, or a part such as the 3D view cannot load in an old tab after a new version is deployed, a recovery screen opens with a **Reload** button. Your work stays in this browser.
 - Offline mode and install need HTTPS (or localhost). Render and most hosts give you HTTPS for free.
 - The service worker only runs in production builds, not in `npm run dev`.
