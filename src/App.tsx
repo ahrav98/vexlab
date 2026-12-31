@@ -343,6 +343,8 @@ export default function App() {
 
       {view === 'photo' && (
         <PhotoScan
+          key={robot.id}
+          robotId={robot.id}
           robotName={robot.name}
           status={aiStatus}
           statusChecked={aiChecked}

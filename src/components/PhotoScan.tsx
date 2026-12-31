@@ -4,9 +4,23 @@ import type { AiStatus, ScanItem } from '../api';
 import { aiScan } from '../api';
 import { OFFLINE_NOTE } from '../offline';
 import { CATEGORY_META, PARTS, getPart } from '../parts';
+import {
+  READ_PHOTO_TEXT,
+  SCAN_PHOTO_KEPT_NOTE,
+  SCAN_PROGRESS_TICK_MS,
+  SCAN_RETRY_TEXT,
+  SCAN_TRIES,
+  runScanWithRetry,
+  scanErrorMessage,
+  scanProgressText,
+  shouldRetryScan,
+} from '../photoScan';
+import { clearScanPhoto, loadScanPhoto, saveScanPhoto } from '../photoStore';
 import { PartArt } from './PartArt';
 
 interface Props {
+  /** The robot that owns the kept photo. */
+  robotId: string;
   robotName: string;
   status: AiStatus | null;
   statusChecked: boolean;
@@ -113,9 +127,15 @@ function cropRegion(img: HTMLImageElement, region: Region): string | null {
 
 const CATALOG = PARTS.map((p) => ({ id: p.id, name: p.name, kit: p.kit, note: p.note }));
 
-export function PhotoScan({ robotName, status, statusChecked, offline, onRefreshStatus, onBuild }: Props) {
-  const [image, setImage] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+type BusyPhase = 'idle' | 'reading' | 'scanning';
+
+export function PhotoScan({ robotId, robotName, status, statusChecked, offline, onRefreshStatus, onBuild }: Props) {
+  // Keep the last photo for this robot in this tab so a retry, a view change, or a reload needs no new upload.
+  const [image, setImage] = useState<string | null>(() => loadScanPhoto(robotId));
+  const [phase, setPhase] = useState<BusyPhase>('idle');
+  const [progress, setProgress] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [provider, setProvider] = useState<string | null>(null);
@@ -124,9 +144,39 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
   const [addId, setAddId] = useState('');
   const cameraRef = useRef<HTMLInputElement | null>(null);
   const uploadRef = useRef<HTMLInputElement | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
+  const attemptStartRef = useRef(0);
+  const retryingRef = useRef(false);
+  const offlineRef = useRef(offline);
 
+  const busy = phase !== 'idle';
   const canScan = Boolean(status && status.modes.scan) && !offline;
   const total = (results ?? []).reduce((sum, r) => sum + r.count, 0);
+
+  useEffect(() => {
+    offlineRef.current = offline;
+  }, [offline]);
+
+  // Leaving the Photo scan view stops the open request. The photo stays saved for the next visit.
+  useEffect(
+    () => () => {
+      scanAbortRef.current?.abort();
+    },
+    [],
+  );
+
+  // Move the progress line along while a try runs. The retry pause keeps its own text.
+  useEffect(() => {
+    if (phase !== 'scanning') return;
+    const tick = () => {
+      if (retryingRef.current) return;
+      const text = scanProgressText(Date.now() - attemptStartRef.current);
+      setProgress((prev) => (prev === text ? prev : text));
+    };
+    tick();
+    const id = window.setInterval(tick, SCAN_PROGRESS_TICK_MS);
+    return () => window.clearInterval(id);
+  }, [phase]);
 
   // Only recompute crops when the parts or their photo boxes change, not when a count changes.
   const regionKey = (results ?? [])
@@ -167,22 +217,40 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
   async function onPick(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || busy) return;
     if (!file.type.startsWith('image/')) {
       setError('That file is not an image. Choose a JPEG, PNG, or WebP photo.');
       return;
     }
     setError(null);
-    setNote(null);
-    setProvider(null);
-    setResults(null);
+    setPhase('reading');
+    setProgress(READ_PHOTO_TEXT);
     try {
       const dataUrl = await readPhoto(file);
       setImage(dataUrl);
+      saveScanPhoto(robotId, dataUrl);
+      setResults(null);
+      setNote(null);
+      setProvider(null);
+      setFailed(false);
     } catch {
-      setImage(null);
+      // Keep the photo that was already here, so a bad new pick does not lose it.
       setError('This browser could not read that photo. Use a JPEG or PNG photo, or take a new photo with your device camera.');
+    } finally {
+      setPhase('idle');
+      setProgress('');
     }
+  }
+
+  function removePhoto() {
+    if (busy) return;
+    setImage(null);
+    setResults(null);
+    setNote(null);
+    setProvider(null);
+    setError(null);
+    setFailed(false);
+    clearScanPhoto(robotId);
   }
 
   async function scan() {
@@ -197,17 +265,45 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
       );
       return;
     }
-    setBusy(true);
+    const controller = new AbortController();
+    scanAbortRef.current = controller;
+    setPhase('scanning');
+    setAttempt(0);
     setError(null);
     setNote(null);
     setProvider(null);
-    const res = await aiScan({ image, catalog: CATALOG });
-    setBusy(false);
+    const outcome = await runScanWithRetry({
+      scan: (signal) => aiScan({ image, catalog: CATALOG }, signal),
+      signal: controller.signal,
+      canRetry: (reply) => !offlineRef.current && shouldRetryScan(reply),
+      onAttempt: (n) => {
+        retryingRef.current = false;
+        attemptStartRef.current = Date.now();
+        setAttempt(n);
+        setProgress(scanProgressText(0));
+      },
+      onRetry: () => {
+        retryingRef.current = true;
+        setProgress(SCAN_RETRY_TEXT);
+      },
+    });
+    if (scanAbortRef.current === controller) scanAbortRef.current = null;
+    if (controller.signal.aborted) return; // The user left the view. The photo stays saved.
+    retryingRef.current = false;
+    setPhase('idle');
+    setProgress('');
+    setAttempt(0);
+    const res = outcome.result;
     if (!res.ok) {
-      setError(res.error || 'The photo scan failed. Try again.');
-      setResults(null);
+      setFailed(true);
+      setError(
+        offlineRef.current
+          ? `${OFFLINE_NOTE}. Photo scan needs a connection. Reconnect, then try again.`
+          : scanErrorMessage(res),
+      );
       return;
     }
+    setFailed(false);
     setResults(res.parts ?? []);
     setProvider(res.provider || null);
     setNote(res.note || (res.parts && res.parts.length === 0 ? 'No VEX parts were recognized in this photo. Try a closer, brighter photo.' : null));
@@ -291,7 +387,14 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
           {busy && (
             <div className="photo-busy" role="status">
               <span className="spinner" aria-hidden="true" />
-              Looking for VEX parts…
+              <span className="photo-busy-text">
+                <strong>{progress || (phase === 'reading' ? READ_PHOTO_TEXT : scanProgressText(0))}</strong>
+                {phase === 'scanning' && attempt > 1 && (
+                  <span className="photo-busy-sub">
+                    Try {attempt} of {SCAN_TRIES}
+                  </span>
+                )}
+              </span>
             </div>
           )}
         </div>
@@ -304,9 +407,14 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
             Upload image
           </button>
           <button type="button" className="btn accent" onClick={() => void scan()} disabled={!image || busy || !canScan}>
-            {busy ? 'Scanning…' : 'Scan with AI'}
+            {busy ? (phase === 'reading' ? 'Reading photo…' : 'Scanning…') : failed && image ? 'Try again' : 'Scan with AI'}
           </button>
         </div>
+        {image && !busy && (
+          <button type="button" className="link-btn photo-remove" onClick={removePhoto}>
+            Remove photo
+          </button>
+        )}
         <input
           ref={cameraRef}
           className="visually-hidden"
@@ -351,6 +459,7 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
         {error && (
           <div className="notice error" role="alert">
             {error}
+            {failed && image && canScan ? ` ${SCAN_PHOTO_KEPT_NOTE}` : ''}
           </div>
         )}
         {!image && (
@@ -368,7 +477,9 @@ export function PhotoScan({ robotName, status, statusChecked, offline, onRefresh
           <h2>Recognized parts</h2>
           <p>
             {results === null
-              ? 'Scan a photo to see the parts the AI finds. You can fix counts or add a missed part.'
+              ? image
+                ? 'Your photo is still here. Scan it to see the parts the AI finds. You can fix counts or add a missed part.'
+                : 'Scan a photo to see the parts the AI finds. You can fix counts or add a missed part.'
               : results.length === 0
                 ? 'Nothing matched yet. Fix the photo or add parts by hand below.'
                 : 'Check each part and count. Then build it on the grid near the photo positions.'}

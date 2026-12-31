@@ -24,7 +24,7 @@ export interface ScanItem {
   region?: [number, number, number, number];
 }
 
-interface ScanReply {
+export interface ScanReply {
   ok: boolean;
   parts?: ScanItem[];
   provider?: string;
@@ -149,14 +149,18 @@ export function aiDesign(
   );
 }
 
-export function aiScan(payload: {
-  image: string;
-  catalog: { id: string; name: string; kit: string; note: string }[];
-}): Promise<ScanReply> {
+export function aiScan(
+  payload: {
+    image: string;
+    catalog: { id: string; name: string; kit: string; note: string }[];
+  },
+  signal?: AbortSignal,
+): Promise<ScanReply> {
   return postJson<ScanReply>(
     '/api/ai/scan',
     payload,
     { ok: false, code: 'network', error: NETWORK_ERROR },
     { ok: false, code: 'aborted', error: 'The request was stopped.' },
+    signal,
   );
 }

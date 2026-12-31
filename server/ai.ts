@@ -273,7 +273,34 @@ export async function handleChat(env: AiEnv, body: any) {
   }
 }
 
-async function handleScan(env: AiEnv, body: any) {
+/**
+ * Total time handleScan waits for vision AI providers before it gives up.
+ * Keep this below SCAN_ATTEMPT_TIMEOUT_MS (45 s) in src/photoScan.ts, so the browser gets the
+ * server's answer before its own retry timer fires.
+ */
+export const SCAN_DEADLINE_MS = 40_000;
+
+/** Error text when no vision provider answered before the scan deadline. */
+export const SCAN_TIMEOUT_MESSAGE = 'The AI took too long to answer.';
+
+/** Settle with the promise, or fail with message when ms runs out first. */
+function withDeadline<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), Math.max(1, ms));
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
+export async function handleScan(env: AiEnv, body: any, deadlineMs = SCAN_DEADLINE_MS) {
   const image = parseImage(String(body?.image || ''));
   if (!image) return { ok: false, code: 'bad_request', error: 'That photo could not be read. Try a JPEG or PNG photo.' };
   if (image.data.length > 8_000_000) return { ok: false, code: 'bad_request', error: 'That photo is too large. Use a smaller photo.' };
@@ -307,12 +334,16 @@ async function handleScan(env: AiEnv, body: any) {
 
   const errors: string[] = [];
   const order: ProviderName[] = env.gemini ? ['gemini', 'groq', 'openrouter'] : ['groq', 'gemini', 'openrouter'];
+  const deadline = Date.now() + deadlineMs;
   let parsed: any = null;
   let used = '';
   for (const name of order) {
     if (!env[name]) continue;
+    const left = deadline - Date.now();
+    if (left <= 0) break;
     try {
-      const res = await callProvider(name, env, req);
+      // One slow provider must not hold the whole scan past the deadline.
+      const res = await withDeadline(callProvider(name, env, req), left, SCAN_TIMEOUT_MESSAGE);
       const json = extractJson(res.text);
       if (json && Array.isArray(json.parts)) {
         parsed = json;
@@ -326,7 +357,9 @@ async function handleScan(env: AiEnv, body: any) {
   }
 
   if (!parsed) {
-    return { ok: false, code: 'provider_error', error: errors[errors.length - 1] || 'The photo scan failed.' };
+    const ranOut = Date.now() >= deadline || errors.includes(SCAN_TIMEOUT_MESSAGE);
+    const error = ranOut ? SCAN_TIMEOUT_MESSAGE : errors[errors.length - 1] || 'The photo scan failed.';
+    return { ok: false, code: 'provider_error', error };
   }
 
   const allowed = new Set(catalog.map((c) => c.id));

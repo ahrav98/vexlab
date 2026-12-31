@@ -1937,10 +1937,29 @@ p {
   align-items: center;
   justify-content: center;
   gap: 10px;
+  padding: 14px;
   background: rgba(7, 12, 22, 0.78);
   font-size: 13.5px;
   font-weight: 650;
   color: #dff1ff;
+}
+
+.photo-busy .spinner {
+  flex: none;
+}
+
+.photo-busy-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+  line-height: 1.35;
+}
+
+.photo-busy-sub {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
 }
 
 .spinner {
@@ -2027,6 +2046,12 @@ p {
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.5;
+}
+
+.photo-remove {
+  align-self: flex-start;
+  margin: 0 16px;
+  font-size: 12.5px;
 }
 
 .scan-list {
@@ -3219,6 +3244,12 @@ button.check-btn:hover {
 @media (max-width: 760px), (pointer: coarse) {
   .photo-actions .btn {
     flex: 1 1 140px;
+    min-height: 44px;
+  }
+
+  .photo-remove {
+    display: inline-flex;
+    align-items: center;
     min-height: 44px;
   }
 

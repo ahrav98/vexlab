@@ -12,7 +12,9 @@ import {
   handleChat,
   handleDesign,
   handleFix,
+  handleScan,
   isUsableDesignLayout,
+  SCAN_TIMEOUT_MESSAGE,
   mergeScanParts,
   parseScanBox,
   readAiEnv,
@@ -230,6 +232,81 @@ test('mergeScanParts keeps the best confidence and caps the count', () => {
   assert.equal(gear.confidence, 'high');
   assert.deepEqual(gear.region, [100, 100, 100, 100]);
   assert.equal(parts.find((p) => p.partId === 'wheel')!.confidence, 'medium');
+});
+
+const scanBody = {
+  image: `data:image/jpeg;base64,${'A'.repeat(120)}`,
+  catalog: [{ id: 'gear', name: 'Gear', kit: 'V5', note: 'Changes speed and force.' }],
+};
+
+test('handleScan returns parts from a vision provider and merges them', async () => {
+  const realFetch = globalThis.fetch;
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  globalThis.fetch = (async (input: unknown) => {
+    const url = String(input);
+    if (url.endsWith('/models')) return reply({ data: [{ id: 'meta-llama/llama-4-scout-17b-16e-instruct' }] });
+    if (url.includes('/chat/completions')) {
+      return reply({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                parts: [
+                  { partId: 'gear', count: 2, confidence: 'high', box: [100, 100, 100, 100] },
+                  { partId: 'not-a-part', count: 1 },
+                ],
+              }),
+            },
+          },
+        ],
+      });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  }) as unknown as typeof fetch;
+  try {
+    const res = (await handleScan({ groq: 'test-key' }, scanBody, 2000)) as {
+      ok: boolean;
+      parts?: { partId: string; count: number; region?: number[] }[];
+      provider?: string;
+    };
+    assert.equal(res.ok, true);
+    assert.equal(res.parts?.length, 1);
+    assert.equal(res.parts?.[0].partId, 'gear');
+    assert.equal(res.parts?.[0].count, 2);
+    assert.deepEqual(res.parts?.[0].region, [100, 100, 100, 100]);
+    assert.match(res.provider || '', /groq/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('handleScan stops waiting for a stuck vision provider at its deadline', async () => {
+  const realFetch = globalThis.fetch;
+  const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } });
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    const url = String(input);
+    calls.push(url);
+    if (url.endsWith('/models')) return reply({ data: [{ id: 'meta-llama/llama-4-scout-17b-16e-instruct' }] });
+    if (url.includes('/chat/completions')) {
+      // A provider that never answers. The hanging fetch stops later when its own signal aborts.
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+      });
+    }
+    throw new Error(`unexpected fetch ${url}`);
+  }) as unknown as typeof fetch;
+  try {
+    const started = Date.now();
+    const res = (await handleScan({ groq: 'test-key' }, scanBody, 40)) as { ok: boolean; code?: string; error?: string };
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 'provider_error');
+    assert.equal(res.error, SCAN_TIMEOUT_MESSAGE);
+    assert.ok(Date.now() - started < 1000, 'the scan gives up at its deadline, not at the provider timeout');
+    assert.ok(calls.some((url) => url.includes('/chat/completions')));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });
 
 test('handleChat needs at least one non-empty user message', async () => {
