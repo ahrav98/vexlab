@@ -500,7 +500,7 @@ export function useRobotCommands({
     return true;
   }
 
-  /** Set Ports 1 and 2 and Left/Right drive roles for the first two motors. */
+  /** Set free ports and Left/Right drive roles for the first two motors. */
   function autoSetupDrive() {
     const result = autoSetupDriveRobot(robotRef.current);
     if (!result.changed) {
@@ -508,7 +508,12 @@ export function useRobotCommands({
       return;
     }
     changeCurrent(() => result.robot);
-    showToast('Set the first two motors to Ports 1 and 2 with Left/Right drive roles.');
+    const ports = result.robot.parts
+      .filter((part) => part.role === 'left' || part.role === 'right')
+      .map((part) => part.port.trim())
+      .filter(Boolean);
+    const where = ports.length === 2 ? `Ports ${ports[0]} and ${ports[1]}` : 'free Brain ports';
+    showToast(`Set the drive motors to ${where} with Left/Right drive roles.`);
   }
 
   // ----- Backup and share -----

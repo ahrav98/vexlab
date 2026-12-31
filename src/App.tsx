@@ -36,7 +36,7 @@ import { WiringSheetButton } from './components/WiringSheetButton';
 import { SyncDialog } from './components/SyncDialog';
 import { useWorkspaceSync } from './useWorkspaceSync';
 import { canSharePrograms } from './backup';
-import { dismissGuide, shouldAutoOpenGuide } from './guide';
+import { GUIDE_EXAMPLE_REQUEST, brokenExampleProgram, dismissGuide, shouldAutoOpenGuide } from './guide';
 import { isShareHash, viewFromHash, viewUrlFor } from './viewUrl';
 import { addAutoVersion, addVersion, forgetVersions, listVersions, removeVersion, restoreFromVersion } from './versionStore';
 import type { RobotVersion } from './versionStore';
@@ -88,6 +88,7 @@ export default function App() {
   const [trashEntries, setTrashEntries] = useState<TrashEntry[]>([]);
   const [guideOpen, setGuideOpen] = useState(false);
   const [guideDryRunRobotId, setGuideDryRunRobotId] = useState<string | null>(null);
+  const [guideFixRobotId, setGuideFixRobotId] = useState<string | null>(null);
   const guideChecked = useRef(false);
 
   const builder = useBuilder({
@@ -338,6 +339,7 @@ export default function App() {
           onSaveProgram={commands.saveProgram}
           onOpenBuilder={() => openView('builder')}
           onNotify={showToast}
+          onRouteDryRun={() => setGuideDryRunRobotId(robotRef.current.id)}
         />
       )}
 
@@ -400,6 +402,7 @@ export default function App() {
           onImportProgram={commands.importProgram}
           onApplyProgramFix={commands.applyProgramFix}
           onUndoProgramFix={commands.undoProgramFix}
+          onCodeFixed={() => setGuideFixRobotId(robotRef.current.id)}
         />
       )}
 
@@ -473,6 +476,7 @@ export default function App() {
         open={guideOpen}
         hasChat={robotChats.some((message) => message.mode === 'code')}
         dryRunDone={guideDryRunRobotId === robot.id}
+        fixDone={guideFixRobotId === robot.id}
         onPlacePart={(partId) => {
           openView('builder');
           builder.placeFromLibrary(partId);
@@ -485,6 +489,17 @@ export default function App() {
         }}
         onOpenView={(next) => openView(next)}
         onOpenPrograms={() => openView('programs')}
+        onOpenPlan={() => openView('plan')}
+        onAddExampleProgram={() => {
+          const code = brokenExampleProgram(robotRef.current);
+          if (!code) {
+            showToast('Set the drive ports and roles first.');
+            return;
+          }
+          if (!commands.saveProgram(code, GUIDE_EXAMPLE_REQUEST)) return;
+          openView('programs');
+          setGuideOpen(false);
+        }}
         onDryRun={() => {
           const program = robotRef.current.programs?.[0];
           if (!program) {

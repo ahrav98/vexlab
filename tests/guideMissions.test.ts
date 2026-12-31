@@ -2,22 +2,35 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   GUIDE_DEFAULT_MISSION,
+  GUIDE_DISTANCE_SENSOR_IDS,
+  GUIDE_EXAMPLE_REQUEST,
   GUIDE_MISSIONS,
   GUIDE_MISSION_KEY,
   GUIDE_STEPS,
+  PATH_PROGRAM_REQUEST_PREFIX,
   autoSetupDriveRobot,
+  brokenExampleProgram,
   getGuideMission,
+  guideDistanceSensors,
   guideFacts,
+  guidePlanFacts,
   guideProgress,
   guideStopSensors,
   isMissionId,
   loadGuideMission,
   missionProgress,
+  programHasCodeProblems,
+  programHasDistanceStop,
   programHasMatchShape,
   programHasSensorStop,
+  programIsFixed,
   saveGuideMission,
 } from '../src/guide.ts';
 import type { GuideStorage, MissionId } from '../src/guide.ts';
+import { checkCode } from '../src/codeCheck.ts';
+import { localFixCode } from '../src/localFix.ts';
+import { defaultPathPlan } from '../src/pathPlan.ts';
+import { savePathBook } from '../src/pathStore.ts';
 import { getPart } from '../src/parts.ts';
 import type { Robot, SavedProgram } from '../src/types.ts';
 import { iqRobot, mkPart, mkRobot } from './helpers.ts';
@@ -49,6 +62,17 @@ const SENSOR_STOP_CODE = [
 const WAIT_SENSOR_CODE = ['from vex import *', 'bumper = Bumper(Ports.PORT2)', 'while not bumper.pressing():', '    wait(20, MSEC)'].join(
   '\n',
 );
+
+const BUMPER_STOP_CODE = [
+  'from vex import *',
+  'brain = Brain()',
+  'bumper = Bumper(brain.three_wire_port.a)',
+  'drivetrain = DriveTrain(left_motor, right_motor)',
+  'drivetrain.drive(FORWARD)',
+  'while not bumper.pressing():',
+  '    wait(20, MSEC)',
+  'drivetrain.stop()',
+].join('\n');
 
 const MATCH_CODE = [
   'from vex import *',
@@ -129,10 +153,10 @@ function iqMissionRobot(opts: { roles?: boolean; leftPort?: string; rightPort?: 
   ]);
 }
 
-test('GUIDE_MISSIONS has four missions with unique ids, real steps, and valid next missions', () => {
+test('GUIDE_MISSIONS has seven missions with unique ids, real steps, and valid next missions', () => {
   assert.deepEqual(
     GUIDE_MISSIONS.map((mission) => mission.id),
-    ['first', 'sensor', 'iq', 'match'],
+    ['first', 'sensor', 'distance', 'iq', 'match', 'plan', 'fix'],
   );
   assert.equal(GUIDE_DEFAULT_MISSION, 'first');
   const first = getGuideMission('first');
@@ -141,6 +165,18 @@ test('GUIDE_MISSIONS has four missions with unique ids, real steps, and valid ne
     ['brain', 'drive', 'ports', 'code', 'dryrun'],
   );
   assert.equal(first.steps, GUIDE_STEPS, 'first robot mission keeps the original steps');
+  assert.deepEqual(
+    getGuideMission('distance').steps.map((step) => step.id),
+    ['distance-add', 'distance-drive', 'distance-ports', 'distance-code', 'distance-dryrun'],
+  );
+  assert.deepEqual(
+    getGuideMission('plan').steps.map((step) => step.id),
+    ['plan-robot', 'plan-ports', 'plan-route', 'plan-code', 'plan-dryrun'],
+  );
+  assert.deepEqual(
+    getGuideMission('fix').steps.map((step) => step.id),
+    ['fix-robot', 'fix-ports', 'fix-code', 'fix-dryrun'],
+  );
 
   for (const mission of GUIDE_MISSIONS) {
     assert.ok(mission.title.length > 2, `${mission.id} needs a short title`);
@@ -162,13 +198,19 @@ test('GUIDE_MISSIONS has four missions with unique ids, real steps, and valid ne
 
 test('getGuideMission and isMissionId handle known and unknown ids', () => {
   assert.equal(isMissionId('sensor'), true);
+  assert.equal(isMissionId('distance'), true);
   assert.equal(isMissionId('iq'), true);
   assert.equal(isMissionId('match'), true);
+  assert.equal(isMissionId('plan'), true);
+  assert.equal(isMissionId('fix'), true);
   assert.equal(isMissionId('first'), true);
   assert.equal(isMissionId('nope'), false);
   assert.equal(isMissionId(''), false);
   assert.equal(isMissionId(null), false);
   assert.equal(getGuideMission('match').title, 'Match program');
+  assert.equal(getGuideMission('distance').title, 'Distance stop');
+  assert.equal(getGuideMission('plan').title, 'Path planner');
+  assert.equal(getGuideMission('fix').title, 'Fix a program');
   assert.equal(getGuideMission('unknown' as MissionId).id, 'first');
 });
 
@@ -214,6 +256,18 @@ test('guideStopSensors offers real parts for V5 and IQ', () => {
     iq.map((sensor) => sensor.partId),
     ['iq-distance', 'iq-optical', 'iq-bumper'],
   );
+  for (const sensor of [...v5, ...iq]) {
+    assert.ok(getPart(sensor.partId), `${sensor.partId} must exist in the part library`);
+    assert.ok(sensor.label.length > 3);
+  }
+});
+
+test('guideDistanceSensors offers the Distance Sensor for the robot kit first', () => {
+  assert.deepEqual(GUIDE_DISTANCE_SENSOR_IDS, ['v5-distance', 'iq-distance']);
+  const v5 = guideDistanceSensors('v5');
+  const iq = guideDistanceSensors('iq');
+  assert.deepEqual(v5.map((sensor) => sensor.partId), ['v5-distance', 'iq-distance']);
+  assert.deepEqual(iq.map((sensor) => sensor.partId), ['iq-distance', 'v5-distance']);
   for (const sensor of [...v5, ...iq]) {
     assert.ok(getPart(sensor.partId), `${sensor.partId} must exist in the part library`);
     assert.ok(sensor.label.length > 3);
@@ -277,6 +331,16 @@ test('program shape helpers read sensor stops and match programs', () => {
   assert.equal(programHasMatchShape(JOYSTICK_ONLY_CODE), false, 'needs an autonomous move');
   assert.equal(programHasMatchShape(SENSOR_STOP_CODE), false);
   assert.equal(programHasMatchShape(''), false);
+});
+
+test('program shape helpers tell a Distance Sensor stop from other sensor stops', () => {
+  assert.equal(programHasDistanceStop(SENSOR_STOP_CODE), true);
+  assert.equal(programHasSensorStop(BUMPER_STOP_CODE), true);
+  assert.equal(programHasDistanceStop(BUMPER_STOP_CODE), false, 'a Bumper Switch is not a Distance Sensor');
+  assert.equal(programHasDistanceStop(WAIT_SENSOR_CODE), false, 'a wait loop does not drive');
+  assert.equal(programHasDistanceStop(AUTO_ONLY_CODE), false);
+  assert.equal(programHasDistanceStop(SIGNAL_CODE), false);
+  assert.equal(programHasDistanceStop(''), false);
 });
 
 test('sensor stop mission checks a sensor, drive base, ports, a sensor program, and a dry run', () => {
@@ -444,4 +508,241 @@ test('first mission progress matches guideProgress and ignores unknown missions'
   const fallback = missionProgress('unknown' as MissionId, robot);
   assert.equal(fallback.mission, 'first');
   assert.equal(fallback.total, GUIDE_STEPS.length);
+});
+
+test('distance stop mission needs a Distance Sensor, its port, a distance program, and a dry run', () => {
+  const empty = missionProgress('distance', mkRobot('My First Robot', []));
+  assert.equal(empty.mission, 'distance');
+  assert.equal(empty.total, 5);
+  assert.deepEqual(empty.done, [false, false, false, false, false]);
+
+  const base = missionProgress('distance', sensorStopRobot());
+  assert.deepEqual(base.done, [true, true, true, false, false]);
+  assert.equal(base.current, 3);
+
+  // The Distance Sensor needs a real Brain port.
+  const unplugged = missionProgress('distance', sensorStopRobot({ sensorPort: '' }));
+  assert.equal(unplugged.done[0], true);
+  assert.equal(unplugged.done[2], false);
+
+  // A port shared with a drive motor is not ready.
+  const shared = missionProgress('distance', sensorStopRobot({ sensorPort: '1' }));
+  assert.equal(shared.done[2], false);
+  assert.equal(guideFacts(sensorStopRobot({ sensorPort: '1' })).distancePorts, 0);
+
+  // A Bumper Switch can stop a robot, but it does not finish the Distance stop mission.
+  const bumperOnly = missionProgress('distance', sensorStopRobot({ sensor: 'bumper', sensorPort: '' }));
+  assert.equal(bumperOnly.done[0], false);
+  assert.equal(bumperOnly.done[2], false);
+
+  // An IQ robot can do the mission with IQ parts.
+  assert.deepEqual(missionProgress('distance', iqMissionRobot({ roles: true })).done, [true, true, true, false, false]);
+
+  // A plain program, a Bumper Switch stop, or a wait loop does not count as a distance stop.
+  const plain = sensorStopRobot();
+  plain.programs = [
+    program('plain', SIGNAL_CODE),
+    program('bumper', BUMPER_STOP_CODE),
+    program('wait', WAIT_SENSOR_CODE),
+  ];
+  assert.equal(missionProgress('distance', plain).done[3], false);
+
+  const coded = sensorStopRobot();
+  coded.programs = [program('stop', SENSOR_STOP_CODE)];
+  const afterCode = missionProgress('distance', coded);
+  assert.deepEqual(afterCode.done, [true, true, true, true, false]);
+  assert.equal(afterCode.current, 4);
+
+  const finished = missionProgress('distance', coded, { dryRunDone: true });
+  assert.deepEqual(finished.done, [true, true, true, true, true]);
+  assert.equal(finished.completed, 5);
+  assert.equal(finished.next, null);
+  assert.equal(finished.allDone, true);
+});
+
+test('auto setup keeps the Brain port of a sensor that is already on the robot', () => {
+  const robot = mkRobot('Sensor first', [
+    mkPart('v5-brain', { id: 'brain' }),
+    mkPart('v5-distance', { id: 'sensor', port: '1' }),
+    mkPart('v5-motor', { id: 'left', port: '2' }),
+    mkPart('v5-motor', { id: 'right', port: '3' }),
+    mkPart('wheel', { id: 'w1' }),
+    mkPart('wheel', { id: 'w2' }),
+  ]);
+  const setup = autoSetupDriveRobot(robot);
+  assert.equal(setup.changed, true);
+  const left = setup.robot.parts.find((part) => part.id === 'left');
+  const right = setup.robot.parts.find((part) => part.id === 'right');
+  const sensor = setup.robot.parts.find((part) => part.id === 'sensor');
+  assert.equal(left?.port, '2');
+  assert.equal(right?.port, '3');
+  assert.equal(left?.role, 'left');
+  assert.equal(right?.role, 'right');
+  assert.equal(sensor?.port, '1', 'the Distance Sensor keeps Port 1');
+  assert.deepEqual(missionProgress('distance', setup.robot).done, [true, true, true, false, false]);
+});
+
+test('plan mission needs a drive robot, a saved route, route code, and a dry run', () => {
+  const empty = missionProgress('plan', mkRobot('My First Robot', []), {
+    plan: { routes: 0, waypoints: 0, hasRoute: false },
+  });
+  assert.equal(empty.mission, 'plan');
+  assert.equal(empty.total, 5);
+  assert.deepEqual(empty.done, [false, false, false, false, false]);
+
+  const robot = matchRobot();
+  const started = missionProgress('plan', robot, { plan: { routes: 1, waypoints: 1, hasRoute: false } });
+  assert.deepEqual(started.done, [true, true, false, false, false]);
+  assert.equal(started.current, 2);
+
+  const routeSaved = { routes: 1, waypoints: 2, hasRoute: true };
+  const routed = missionProgress('plan', robot, { plan: routeSaved });
+  assert.deepEqual(routed.done, [true, true, true, false, false]);
+  assert.equal(routed.current, 3);
+
+  // Only a program saved from Path planner finishes the code step.
+  const plain = matchRobot();
+  plain.programs = [program('plain', AUTO_ONLY_CODE, 'v5')];
+  assert.equal(missionProgress('plan', plain, { plan: routeSaved }).done[3], false);
+
+  const withRoute = matchRobot();
+  withRoute.programs = [
+    { ...program('route', AUTO_ONLY_CODE, 'v5'), request: `${PATH_PROGRAM_REQUEST_PREFIX} (1 waypoint, 0 turns, 30 in).` },
+  ];
+  assert.equal(guideFacts(withRoute).pathPrograms, 1);
+  const afterCode = missionProgress('plan', withRoute, { plan: routeSaved });
+  assert.deepEqual(afterCode.done, [true, true, true, true, false]);
+  assert.equal(afterCode.current, 4);
+
+  const finished = missionProgress('plan', withRoute, { plan: routeSaved, dryRunDone: true });
+  assert.deepEqual(finished.done, [true, true, true, true, true]);
+  assert.equal(finished.completed, 5);
+  assert.equal(finished.next, null);
+  assert.equal(finished.allDone, true);
+
+  // Route code needs the user to set drive roles.
+  const noRoles = missionProgress('plan', matchRobot({ roles: false }), { plan: routeSaved });
+  assert.equal(noRoles.done[1], false);
+  assert.equal(noRoles.done[2], true);
+});
+
+test('guidePlanFacts reads saved routes and field marks from the route book', () => {
+  const g = globalThis as unknown as { localStorage?: unknown };
+  const prior = g.localStorage;
+  g.localStorage = memoryStorage();
+  try {
+    const robot = matchRobot();
+    const fresh = guidePlanFacts(robot);
+    assert.equal(fresh.routes, 1, 'a robot with no saved book starts from the default route');
+    assert.equal(fresh.waypoints, 1);
+    assert.equal(fresh.hasRoute, false);
+    assert.equal(missionProgress('plan', robot).done[2], false);
+
+    const plan = defaultPathPlan();
+    plan.waypoints.push({ id: 'wp-2', x: 40, y: 40 });
+    assert.equal(
+      savePathBook(robot.id, { activeId: 'r1', routes: [{ id: 'r1', name: 'Route 1', plan }] }),
+      true,
+    );
+    const routed = guidePlanFacts(robot);
+    assert.equal(routed.routes, 1);
+    assert.equal(routed.waypoints, 2);
+    assert.equal(routed.hasRoute, true);
+    // missionProgress reads the saved routes when no plan facts are passed.
+    assert.equal(missionProgress('plan', robot).done[2], true);
+
+    // A field mark alone also counts as a route.
+    const marked = defaultPathPlan();
+    marked.marks.push({ id: 'm1', kind: 'obstacle', x: 50, y: 50, w: 24, h: 24 });
+    savePathBook(robot.id, { activeId: 'r1', routes: [{ id: 'r1', name: 'Route 1', plan: marked }] });
+    const marks = guidePlanFacts(robot);
+    assert.equal(marks.waypoints, 1);
+    assert.equal(marks.hasRoute, true);
+  } finally {
+    if (prior === undefined) delete g.localStorage;
+    else g.localStorage = prior;
+  }
+});
+
+test('fix mission checks a robot, a fixed program, and a dry run', () => {
+  const empty = missionProgress('fix', mkRobot('My First Robot', []));
+  assert.equal(empty.mission, 'fix');
+  assert.equal(empty.total, 4);
+  assert.deepEqual(empty.done, [false, false, false, false]);
+
+  const robot = mkRobot('Fix bot', [
+    mkPart('v5-brain', { id: 'brain' }),
+    mkPart('v5-motor', { id: 'left', port: '1', role: 'left', label: 'Left drive' }),
+    mkPart('v5-motor', { id: 'right', port: '2', role: 'right', label: 'Right drive' }),
+  ]);
+  const ready = missionProgress('fix', robot);
+  assert.deepEqual(ready.done, [true, true, false, false]);
+  assert.equal(ready.current, 2);
+
+  // Without drive roles the example is not ready, because its ports are not known.
+  const noRoles = mkRobot('Fix bot', [
+    mkPart('v5-brain', { id: 'brain' }),
+    mkPart('v5-motor', { id: 'left', port: '1' }),
+    mkPart('v5-motor', { id: 'right', port: '2' }),
+  ]);
+  assert.equal(missionProgress('fix', noRoles).done[1], false);
+  assert.equal(brokenExampleProgram(noRoles), null);
+
+  // The broken example has clear problems that Quick fix repairs completely.
+  const example = brokenExampleProgram(robot);
+  assert.ok(example);
+  assert.ok(example.includes('Gyro(Ports.PORT1)'));
+  const before = checkCode(robot, example);
+  assert.equal(before.applicable, true);
+  assert.ok(before.warnings.length >= 3, 'missing import, missing Brain, and a wrong device class');
+  assert.equal(programHasCodeProblems(robot, example), true);
+  const fix = localFixCode(robot, example);
+  assert.equal(fix.ok, true);
+  const fixedCode = fix.ok ? fix.code : '';
+  assert.equal(checkCode(robot, fixedCode).applicable, true);
+  assert.equal(checkCode(robot, fixedCode).warnings.length, 0);
+
+  // A saved program with a fix record and a clean code check finishes the fix step.
+  robot.programs = [{ ...program('example', example), request: GUIDE_EXAMPLE_REQUEST }];
+  assert.equal(missionProgress('fix', robot).done[2], false);
+  assert.equal(guideFacts(robot).brokenPrograms, 1);
+  assert.equal(guideFacts(robot).fixedPrograms, 0);
+
+  const fixedProgram: SavedProgram = {
+    ...program('example', fixedCode),
+    request: GUIDE_EXAMPLE_REQUEST,
+    undoFix: { before: example, fixed: fixedCode },
+  };
+  const fixed = mkRobot('Fix bot', robot.parts.map((part) => ({ ...part })));
+  fixed.programs = [fixedProgram];
+  assert.equal(programIsFixed(fixed, fixedProgram), true);
+  assert.equal(guideFacts(fixed).fixedPrograms, 1);
+  assert.equal(guideFacts(fixed).brokenPrograms, 0);
+  const afterFix = missionProgress('fix', fixed);
+  assert.deepEqual(afterFix.done, [true, true, true, false]);
+  assert.equal(afterFix.current, 3);
+
+  const finished = missionProgress('fix', fixed, { dryRunDone: true });
+  assert.deepEqual(finished.done, [true, true, true, true]);
+  assert.equal(finished.completed, 4);
+  assert.equal(finished.next, null);
+  assert.equal(finished.allDone, true);
+
+  // A manual fix in this session counts too, even without an undo record.
+  assert.equal(missionProgress('fix', robot, { fixDone: true }).done[2], true);
+
+  // A fix record with problems left over is not a fixed program.
+  const halfFixed: SavedProgram = { ...program('half', example), undoFix: { before: 'old', fixed: example } };
+  assert.equal(programIsFixed(robot, halfFixed), false);
+  // A fix record for different code is stale.
+  const stale: SavedProgram = { ...program('stale', fixedCode), undoFix: { before: example, fixed: example } };
+  assert.equal(programIsFixed(robot, stale), false);
+
+  // IQ robots can use the same broken example and Quick fix.
+  const iq = iqMissionRobot({ roles: true });
+  const iqExample = brokenExampleProgram(iq);
+  assert.ok(iqExample);
+  const iqFix = localFixCode(iq, iqExample);
+  assert.equal(iqFix.ok, true);
+  assert.equal(iqFix.ok && checkCode(iq, iqFix.code).warnings.length, 0);
 });

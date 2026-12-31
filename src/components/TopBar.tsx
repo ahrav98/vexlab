@@ -157,7 +157,7 @@ export function TopBar({
           Share
         </button>
         {onGuide && (
-          <button type="button" className="btn" onClick={onGuide} title="Open the guided first-robot mission">
+          <button type="button" className="btn" onClick={onGuide} title="Open the guided missions">
             Guide
           </button>
         )}

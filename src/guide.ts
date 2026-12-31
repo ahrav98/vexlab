@@ -1,9 +1,11 @@
+import { checkCode } from './codeCheck';
 import { getPart, maxPorts, partPlatform } from './parts';
 import { robotPlatform } from './codegen';
 import { portNumber, resolveMotorRoles } from './robotCheck';
 import { parseProgramPlan } from './simulator';
+import { loadPathBook, pathFieldForRobot } from './pathStore';
 import type { MotorAssignment } from './robotCheck';
-import type { Part, Platform, PlacedPart, Robot } from './types';
+import type { Part, Platform, PlacedPart, Robot, SavedProgram } from './types';
 
 export type GuideStepId = 'brain' | 'drive' | 'ports' | 'code' | 'dryrun';
 
@@ -50,6 +52,10 @@ export interface GuideOptions {
   hasChat?: boolean;
   /** True after the user has started a dry run for this robot in this session. */
   dryRunDone?: boolean;
+  /** True after the user fixed a broken program in this session so the code check is clean. */
+  fixDone?: boolean;
+  /** Saved Path planner route facts. When missing, the saved routes for the robot are read. */
+  plan?: GuidePlanFacts;
 }
 
 export interface GuideProgress {
@@ -109,7 +115,7 @@ export function guideProgress(robot: Robot, opts: GuideOptions = {}): GuideProgr
 }
 
 /**
- * Set the first two motors to distinct Brain ports (Ports 1 and 2 by default) and give them
+ * Set the first two motors to distinct free Brain ports (Ports 1 and 2 when free) and give them
  * the Left drive and Right drive roles. Existing different ports are kept when they are valid.
  */
 export function autoSetupDriveRobot(
@@ -143,14 +149,15 @@ export function autoSetupDriveRobot(
     return { robot, changed: false, message: 'Add two motors first.' };
   }
 
-  // Pick Ports 1 and 2 when they are free, then the next free Brain port.
+  // Pick Ports 1 and 2 when they are free, then the next free Brain port. Avoid every part on the robot, not only motors, so a sensor on Port 1 keeps its port.
   const limit = Math.min(maxPorts(left.part), maxPorts(right.part));
   const used = new Set<number>();
-  for (const motor of motors) {
-    if (motor.placed.id !== left.placed.id && motor.placed.id !== right.placed.id) {
-      const n = portNumber(motor.placed.port);
-      if (n > 0) used.add(n);
-    }
+  for (const placed of robot.parts) {
+    if (placed.id === left.placed.id || placed.id === right.placed.id) continue;
+    const part = getPart(placed.partId);
+    if (!part?.port) continue;
+    const n = portNumber(placed.port);
+    if (n > 0) used.add(n);
   }
   const pickPort = (preferred: number): number => {
     if (preferred <= limit && !used.has(preferred)) {
@@ -270,7 +277,7 @@ export function shouldAutoOpenGuide(state: { robots: Robot[] }, storage?: GuideS
 
 // ----- Guided missions -----
 
-export type MissionId = 'first' | 'sensor' | 'iq' | 'match';
+export type MissionId = 'first' | 'sensor' | 'distance' | 'iq' | 'match' | 'plan' | 'fix';
 
 export interface MissionStep {
   id: string;
@@ -331,11 +338,47 @@ export const GUIDE_MISSIONS: readonly GuideMission[] = [
       {
         id: 'sensor-dryrun',
         title: 'Dry run the program and watch it stop',
-        summary:
-          'The dry run shows a rough move for the sensor loop and stops the marker at the sensor step. Check that the step list has your sensor stop.',
+        summary: 'The dry run shows a rough move for the sensor loop and stops the marker at the sensor step. Check that the step list has your sensor stop.',
       },
     ],
-    next: 'match',
+    next: 'distance',
+  },
+  {
+    id: 'distance',
+    title: 'Distance stop',
+    goal: 'Drive until the Distance Sensor sees an object, then stop.',
+    steps: [
+      {
+        id: 'distance-add',
+        title: 'Add a Distance Sensor',
+        summary:
+          'The Distance Sensor measures how far away an object is. The robot drives until an object comes closer than your stop distance.',
+      },
+      {
+        id: 'distance-drive',
+        title: 'Add a Brain, two motors, and two wheels',
+        summary: 'The robot needs a Brain, two drive motors, and two wheels before it can drive toward an object.',
+      },
+      {
+        id: 'distance-ports',
+        title: 'Set drive ports, roles, and the Distance Sensor port',
+        summary:
+          'Give each drive motor its own Brain port and a Left or Right drive role. Give the Distance Sensor a free Brain port with no other part on it. V5 has ports 1 to 21; IQ has ports 1 to 12.',
+      },
+      {
+        id: 'distance-code',
+        title: 'Save a program that stops at a set distance',
+        summary:
+          'Open AI, choose Code Mode, and ask: “Drive forward until the distance sensor sees an object closer than 100 mm, then stop.” Change 100 mm to your own stop distance. Then press Save on the code.',
+      },
+      {
+        id: 'distance-dryrun',
+        title: 'Dry run the program and watch it stop',
+        summary:
+          'The dry run makes a rough move for the distance loop and stops the marker at the sensor step. Check that the step list shows the distance stop.',
+      },
+    ],
+    next: 'plan',
   },
   {
     id: 'iq',
@@ -401,11 +444,73 @@ export const GUIDE_MISSIONS: readonly GuideMission[] = [
         summary: 'The dry run plays the autonomous steps, then shows where the driver-control loop starts.',
       },
     ],
-    next: 'sensor',
+    next: 'plan',
+  },
+  {
+    id: 'plan',
+    title: 'Path planner',
+    goal: 'Draw a driving route, save it, and get the route code.',
+    steps: [
+      {
+        id: 'plan-robot',
+        title: 'Build a drive robot',
+        summary: 'Route code drives two motors and two wheels. Add a Brain, two motors, and two wheels first.',
+      },
+      {
+        id: 'plan-ports',
+        title: 'Set Brain ports and drive roles',
+        summary: 'The route code needs a Left drive motor and a Right drive motor, each on its own Brain port.',
+      },
+      {
+        id: 'plan-route',
+        title: 'Draw and save a route in Path planner',
+        summary: 'Open Path planner, press + Add waypoint or tap the field, move the points, then press Save route.',
+      },
+      {
+        id: 'plan-code',
+        title: 'Save the route code to Programs',
+        summary: 'In Path planner, scroll to VEXcode Python and press Save. The route code is saved to Programs for this robot.',
+      },
+      {
+        id: 'plan-dryrun',
+        title: 'Dry run the route',
+        summary: 'Press Dry run route in Path planner, or open the saved program in Programs and press Dry run on grid.',
+      },
+    ],
+    next: 'fix',
+  },
+  {
+    id: 'fix',
+    title: 'Fix a program',
+    goal: 'Find code check problems in a program, fix them, and dry run the fixed code.',
+    steps: [
+      {
+        id: 'fix-robot',
+        title: 'Add a Brain and two motors',
+        summary: 'The code check compares a program with the parts on this robot. Add a Brain and two motors first.',
+      },
+      {
+        id: 'fix-ports',
+        title: 'Set Brain ports and drive roles',
+        summary:
+          'Give each drive motor its own Brain port and a Left or Right drive role. The broken example uses these ports, and Quick fix repairs code to match them.',
+      },
+      {
+        id: 'fix-code',
+        title: 'Find and fix a program with code problems',
+        summary:
+          'Open Programs. Pick a program with problems, or press Add broken example. Read the Code check list, press Quick fix (no AI needed) or Fix with AI and press Use this fix, or press Edit code and fix it by hand. Code check should say no problems found.',
+      },
+      {
+        id: 'fix-dryrun',
+        title: 'Dry run the fixed program',
+        summary: 'Open Programs, pick the fixed program, and press Dry run on grid. The marker shows each move the repaired code makes.',
+      },
+    ],
   },
 ];
 
-const MISSION_IDS: readonly MissionId[] = ['first', 'sensor', 'iq', 'match'];
+const MISSION_IDS: readonly MissionId[] = ['first', 'sensor', 'distance', 'iq', 'match', 'plan', 'fix'];
 
 /** True when the text is a known guided mission id. */
 export function isMissionId(value: unknown): value is MissionId {
@@ -426,6 +531,22 @@ export const GUIDE_STOP_SENSOR_IDS: readonly string[] = [
   'v5-optical',
   'iq-optical',
 ];
+
+/** Distance Sensors used by the Distance stop mission. */
+export const GUIDE_DISTANCE_SENSOR_IDS: readonly string[] = ['v5-distance', 'iq-distance'];
+
+/** Request text saved with route code from Path planner. */
+export const PATH_PROGRAM_REQUEST_PREFIX = 'Path planner route';
+
+/** Note saved with the broken example program for the Fix a program mission. */
+export const GUIDE_EXAMPLE_REQUEST = 'Guide example: Fix a program';
+
+/** Distance Sensor buttons for the Distance stop mission, chosen for the kit. */
+export function guideDistanceSensors(kit: 'v5' | 'iq'): GuideStopSensor[] {
+  const v5 = { partId: 'v5-distance', label: 'V5 Distance Sensor' };
+  const iq = { partId: 'iq-distance', label: 'IQ Distance Sensor' };
+  return kit === 'iq' ? [iq, v5] : [v5, iq];
+}
 
 export interface GuideStopSensor {
   partId: string;
@@ -452,6 +573,16 @@ export function programHasSensorStop(code: string): boolean {
   return parseProgramPlan(code).some((step) => step.kind === 'until' && step.direction !== null);
 }
 
+/** True when a saved program drives until a Distance Sensor condition stops it. */
+export function programHasDistanceStop(code: string): boolean {
+  return parseProgramPlan(code).some(
+    (step) =>
+      step.kind === 'until' &&
+      step.direction !== null &&
+      /(closer than|farther than|distance sensor|path is clear)/i.test(step.label),
+  );
+}
+
 /** True when a program has both an autonomous move and a driver-control loop. */
 export function programHasMatchShape(code: string): boolean {
   const steps = parseProgramPlan(code);
@@ -475,10 +606,21 @@ export interface GuideFacts {
   stopSensors: number;
   /** Stop sensors that are ready to use: a valid smart port, or the V5 Bumper Switch on 3-wire port A. */
   sensorPorts: number;
+  /** Distance Sensors on the grid. */
+  distanceSensors: number;
+  /** Distance Sensors on a valid Brain port that no other part uses. */
+  distancePorts: number;
   programs: number;
   iqPrograms: number;
   sensorPrograms: number;
+  distancePrograms: number;
   matchPrograms: number;
+  /** Saved programs made from a Path planner route. */
+  pathPrograms: number;
+  /** Saved programs with code check problems for this robot. */
+  brokenPrograms: number;
+  /** Saved programs with a fix record that now pass the code check. */
+  fixedPrograms: number;
 }
 
 function entriesOf(robot: Robot): { placed: PlacedPart; part: Part }[] {
@@ -490,11 +632,57 @@ function entriesOf(robot: Robot): { placed: PlacedPart; part: Part }[] {
   return out;
 }
 
-/** True when a stop sensor is ready for code: a valid smart port, or a 3-wire Bumper Switch (port A by default). */
-function stopSensorConnected(placed: PlacedPart, part: Part): boolean {
+/** True when another part on the robot uses the same Brain port number. */
+function portTakenByOther(robot: Robot, placed: PlacedPart, port: number): boolean {
+  return robot.parts.some((other) => other.id !== placed.id && portNumber(other.port) === port);
+}
+
+/** True when a stop sensor is ready for code: a valid smart port not used by another part, or a 3-wire Bumper Switch (port A by default). */
+function stopSensorConnected(robot: Robot, placed: PlacedPart, part: Part): boolean {
   if (!part.port) return true;
   const n = portNumber(placed.port);
-  return n > 0 && n <= maxPorts(part);
+  return n > 0 && n <= maxPorts(part) && !portTakenByOther(robot, placed, n);
+}
+
+/** True when a VEXcode Python program has code check problems for this robot. */
+export function programHasCodeProblems(robot: Robot, code: string): boolean {
+  const check = checkCode(robot, code);
+  return check.applicable && check.warnings.length > 0;
+}
+
+/** True when a saved program has a fix record and now passes the code check. */
+export function programIsFixed(robot: Robot, program: SavedProgram): boolean {
+  if (!program.undoFix || program.undoFix.fixed !== program.code) return false;
+  const check = checkCode(robot, program.code);
+  return check.applicable && check.warnings.length === 0;
+}
+
+/** Saved Path planner route facts for one robot. */
+export interface GuidePlanFacts {
+  /** Number of saved routes for the robot. */
+  routes: number;
+  /** Most waypoints on any saved route. The starter route has 1 waypoint. */
+  waypoints: number;
+  /** True when a saved route has at least 2 waypoints or at least 1 field mark. */
+  hasRoute: boolean;
+}
+
+/** Read the saved Path planner routes for a robot. */
+export function guidePlanFacts(robot: Robot): GuidePlanFacts {
+  let routes = 0;
+  let waypoints = 0;
+  let hasRoute = false;
+  try {
+    const book = loadPathBook(robot.id, pathFieldForRobot(robot));
+    for (const route of book.routes) {
+      routes += 1;
+      waypoints = Math.max(waypoints, route.plan.waypoints.length);
+      if (route.plan.waypoints.length >= 2 || route.plan.marks.length > 0) hasRoute = true;
+    }
+  } catch {
+    return { routes: 0, waypoints: 0, hasRoute: false };
+  }
+  return { routes, waypoints, hasRoute };
 }
 
 /** Read the part and program counts the guided missions use. */
@@ -502,6 +690,7 @@ export function guideFacts(robot: Robot): GuideFacts {
   const entries = entriesOf(robot);
   const motors = entries.filter((entry) => entry.part.category === 'motor');
   const stop = entries.filter((entry) => GUIDE_STOP_SENSOR_IDS.includes(entry.placed.partId));
+  const distance = entries.filter((entry) => GUIDE_DISTANCE_SENSOR_IDS.includes(entry.placed.partId));
   const programs = robot.programs ?? [];
   return {
     kit: guideKit(robot),
@@ -514,12 +703,36 @@ export function guideFacts(robot: Robot): GuideFacts {
     v5Motors: motors.filter((entry) => partPlatform(entry.part) === 'v5').length,
     wheels: entries.filter((entry) => GUIDE_WHEEL_IDS.includes(entry.placed.partId)).length,
     stopSensors: stop.length,
-    sensorPorts: stop.filter((entry) => stopSensorConnected(entry.placed, entry.part)).length,
+    sensorPorts: stop.filter((entry) => stopSensorConnected(robot, entry.placed, entry.part)).length,
+    distanceSensors: distance.length,
+    distancePorts: distance.filter((entry) => stopSensorConnected(robot, entry.placed, entry.part)).length,
     programs: programs.length,
     iqPrograms: programs.filter((program) => program.platform === 'iq').length,
     sensorPrograms: programs.filter((program) => programHasSensorStop(program.code)).length,
+    distancePrograms: programs.filter((program) => programHasDistanceStop(program.code)).length,
     matchPrograms: programs.filter((program) => programHasMatchShape(program.code)).length,
+    pathPrograms: programs.filter((program) => program.request.startsWith(PATH_PROGRAM_REQUEST_PREFIX)).length,
+    brokenPrograms: programs.filter((program) => programHasCodeProblems(robot, program.code)).length,
+    fixedPrograms: programs.filter((program) => programIsFixed(robot, program)).length,
   };
+}
+
+/**
+ * A short program with clear mistakes for the Fix a program mission, built for the robot's
+ * Left and Right drive motor ports. Quick fix can repair it completely.
+ */
+export function brokenExampleProgram(robot: Robot): string | null {
+  const drive = explicitDrivePair(robot);
+  if (!drive.ready || !drive.left || !drive.right) return null;
+  const leftPort = portNumber(drive.left.placed.port);
+  const rightPort = portNumber(drive.right.placed.port);
+  if (leftPort <= 0 || rightPort <= 0) return null;
+  return [
+    `left_motor = Gyro(Ports.PORT${leftPort})`,
+    `right_motor = Motor(Ports.PORT${rightPort})`,
+    'left_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+    'right_motor.spin_for(FORWARD, 360, DEGREES, 50, PERCENT)',
+  ].join('\n');
 }
 
 interface DrivePair {
@@ -541,7 +754,9 @@ function explicitDrivePair(robot: Robot, keep: (assignment: MotorAssignment) => 
     rightPort > 0 &&
     leftPort !== rightPort &&
     leftPort <= maxPorts(left.part) &&
-    rightPort <= maxPorts(right.part);
+    rightPort <= maxPorts(right.part) &&
+    !portTakenByOther(robot, left.placed, leftPort) &&
+    !portTakenByOther(robot, right.placed, rightPort);
   return { left, right, ready: portsOk };
 }
 
@@ -568,6 +783,15 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         facts.sensorPrograms > 0,
         dryRun,
       ];
+    } else if (id === 'distance') {
+      const drive = explicitDrivePair(robot);
+      done = [
+        facts.distanceSensors > 0,
+        facts.hasBrain && facts.motors >= 2 && facts.wheels >= 2,
+        drive.ready && facts.distancePorts > 0,
+        facts.distancePrograms > 0,
+        dryRun,
+      ];
     } else if (id === 'iq') {
       const iqDrive = explicitDrivePair(robot, (assignment) => assignment.placed.partId === 'iq-motor');
       done = [
@@ -577,7 +801,7 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         facts.iqPrograms > 0 || Boolean(opts.hasChat),
         dryRun,
       ];
-    } else {
+    } else if (id === 'match') {
       const v5Drive = explicitDrivePair(robot, (assignment) => partPlatform(assignment.part) === 'v5');
       const isV5 = facts.platform === 'v5';
       done = [
@@ -586,6 +810,19 @@ export function missionProgress(missionId: MissionId, robot: Robot, opts: GuideO
         facts.matchPrograms > 0,
         dryRun,
       ];
+    } else if (id === 'plan') {
+      const plan = opts.plan ?? guidePlanFacts(robot);
+      const drive = explicitDrivePair(robot);
+      done = [
+        facts.hasBrain && facts.motors >= 2 && facts.wheels >= 2,
+        drive.ready,
+        plan.hasRoute,
+        facts.pathPrograms > 0,
+        dryRun,
+      ];
+    } else {
+      const drive = explicitDrivePair(robot);
+      done = [facts.hasBrain && facts.motors >= 2, drive.ready, facts.fixedPrograms > 0 || Boolean(opts.fixDone), dryRun];
     }
   }
   // Always return one done flag per step, even if a definition and a check drift apart.

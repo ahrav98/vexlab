@@ -35,6 +35,8 @@ interface Props {
   onDuplicate?: (programId: string) => string | void;
   /** Save pasted or loaded code as a new program. Return the new program id, or null when it was not saved. */
   onImportProgram?: (name: string, code: string) => string | null;
+  /** Called after a manual edit is saved and the code check finds no problems in the program. */
+  onCodeFixed?: () => void;
 }
 
 function when(ts: number): string {
@@ -56,6 +58,7 @@ export function ProgramsView({
   onSaveCode,
   onDuplicate,
   onImportProgram,
+  onCodeFixed,
 }: Props) {
   const [selectedId, setSelectedId] = useState<string | null>(() => loadSelectedProgram(robot.id));
   const [confirmId, setConfirmId] = useState<string | null>(null);
@@ -240,6 +243,9 @@ export function ProgramsView({
       setEditError('That program is too long. Keep it under 30,000 characters.');
       return;
     }
+    // The saved code is not checked by `check` while the editor is open, so check it here.
+    const before = checkCode(robot, active.code);
+    const hadProblems = before.applicable && before.warnings.length > 0;
     const ok = onSaveCode(active.id, draft);
     if (ok === false) {
       setEditError('The program could not be saved. Try again.');
@@ -247,6 +253,10 @@ export function ProgramsView({
     }
     setEditError(null);
     setEditing(false);
+    if (hadProblems && onCodeFixed) {
+      const after = checkCode(robot, draft);
+      if (after.applicable && after.warnings.length === 0) onCodeFixed();
+    }
   }
 
   const draftCheckText = !draft.trim()

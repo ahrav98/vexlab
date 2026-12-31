@@ -3,10 +3,13 @@ import {
   GUIDE_MISSIONS,
   GUIDE_STOP_SENSOR_IDS,
   GUIDE_WHEEL_IDS,
+  brokenExampleProgram,
   dismissGuide,
   getGuideMission,
+  guideDistanceSensors,
   guideFacts,
   guideKit,
+  guidePlanFacts,
   guideStopSensors,
   loadGuideMission,
   missionProgress,
@@ -26,9 +29,11 @@ export interface FirstRobotGuideProps {
   hasChat?: boolean;
   /** True after a dry run has started for this robot in this session. */
   dryRunDone?: boolean;
+  /** True after a broken program was fixed in this session so the code check is clean. */
+  fixDone?: boolean;
   /** Add a part to the grid (first free spot). */
   onPlacePart: (partId: string) => void;
-  /** Set the first two motors to Ports 1 and 2 and the Left/Right drive roles. */
+  /** Set the first two motors to free Brain ports and the Left/Right drive roles. */
   onAutoSetupDrive: () => void;
   /** Select a placed part in the Builder. */
   onSelectPart: (id: string | null) => void;
@@ -36,6 +41,10 @@ export interface FirstRobotGuideProps {
   onOpenView: (view: 'ai' | 'builder') => void;
   /** Optional shortcut to open the Programs view for the dry run step. */
   onOpenPrograms?: () => void;
+  /** Optional shortcut to open the Path planner view. */
+  onOpenPlan?: () => void;
+  /** Optional shortcut to save the broken example program for the Fix a program mission. */
+  onAddExampleProgram?: () => void;
   /** Optional shortcut to start a dry run for a saved program. */
   onDryRun?: () => void;
   /** Optional shortcut to start a robot from a template (Match program mission). */
@@ -49,8 +58,11 @@ export interface FirstRobotGuideProps {
 const MISSION_DONE_TEXT: Record<MissionId, string> = {
   first: 'Mission complete! You built a robot, asked for code, and tried a dry run.',
   sensor: 'Mission complete! Your robot drives until its sensor triggers.',
+  distance: 'Mission complete! Your robot drives until the Distance Sensor sees an object.',
   iq: 'Mission complete! You built an IQ robot and dry ran IQ code.',
   match: 'Mission complete! Your match program has auto and driver control.',
+  plan: 'Mission complete! You drew a route, saved its code, and tried a dry run.',
+  fix: 'Mission complete! You found code problems, fixed them, and dry ran the fixed program.',
 };
 
 /**
@@ -63,11 +75,14 @@ export function FirstRobotGuide({
   open,
   hasChat = false,
   dryRunDone = false,
+  fixDone = false,
   onPlacePart,
   onAutoSetupDrive,
   onSelectPart,
   onOpenView,
   onOpenPrograms,
+  onOpenPlan,
+  onAddExampleProgram,
   onDryRun,
   onUseTemplate,
   onClose,
@@ -76,17 +91,19 @@ export function FirstRobotGuide({
   const [missionId, setMissionId] = useState<MissionId>(() => loadGuideMission());
   const [step, setStep] = useState(0);
   const mission = getGuideMission(missionId);
+  // Re-read saved routes when the panel opens, after the Path planner was used.
+  const planFacts = useMemo(() => guidePlanFacts(robot), [robot, open]);
   const progress = useMemo(
-    () => missionProgress(missionId, robot, { hasChat, dryRunDone }),
-    [missionId, robot, hasChat, dryRunDone],
+    () => missionProgress(missionId, robot, { hasChat, dryRunDone, fixDone, plan: planFacts }),
+    [missionId, robot, hasChat, dryRunDone, fixDone, planFacts],
   );
   const missionDone = useMemo(() => {
     const out: Partial<Record<MissionId, boolean>> = {};
     for (const item of GUIDE_MISSIONS) {
-      out[item.id] = missionProgress(item.id, robot, { hasChat, dryRunDone }).allDone;
+      out[item.id] = missionProgress(item.id, robot, { hasChat, dryRunDone, fixDone, plan: planFacts }).allDone;
     }
     return out;
-  }, [robot, hasChat, dryRunDone]);
+  }, [robot, hasChat, dryRunDone, fixDone, planFacts]);
 
   // Start at the first unfinished step whenever the panel opens, the robot changes, or the mission changes.
   useEffect(() => {
@@ -114,6 +131,8 @@ export function FirstRobotGuide({
   const motorPartId = kit === 'iq' ? 'iq-motor' : 'v5-motor';
   const facts = guideFacts(robot);
   const sensorChoices = guideStopSensors(kit);
+  const distanceChoices = guideDistanceSensors(kit);
+  const exampleCode = brokenExampleProgram(robot);
 
   const motors = robot.parts
     .map((placed) => ({ placed, part: getPart(placed.partId) }))
@@ -337,7 +356,7 @@ export function FirstRobotGuide({
           </>
         )}
 
-        {info.id === 'ports' && (
+        {(info.id === 'ports' || info.id === 'plan-ports' || info.id === 'fix-ports') && (
           <>
             {motorRolesList}
             {stepDone ? (
@@ -349,9 +368,9 @@ export function FirstRobotGuide({
                   className="btn primary"
                   onClick={onAutoSetupDrive}
                   disabled={motors.length < 2}
-                  title={motors.length < 2 ? 'Add two motors first.' : 'Set Ports 1 and 2 and Left/Right drive roles'}
+                  title={motors.length < 2 ? 'Add two motors first.' : 'Set free motor ports and Left/Right drive roles'}
                 >
-                  Set Ports 1 &amp; 2 and Left/Right roles
+                  Set drive ports and Left/Right roles
                 </button>
                 <button type="button" className="btn" onClick={() => onOpenView('builder')}>
                   Show Builder
@@ -434,7 +453,7 @@ export function FirstRobotGuide({
           </>
         )}
 
-        {info.id === 'sensor-drive' && (
+        {(info.id === 'sensor-drive' || info.id === 'distance-drive' || info.id === 'plan-robot') && (
           <>
             <p className="guide-counts">
               Brain: <strong>{facts.hasBrain ? 'added' : 'missing'}</strong> · Motors:{' '}
@@ -492,9 +511,9 @@ export function FirstRobotGuide({
                     className="btn primary"
                     onClick={onAutoSetupDrive}
                     disabled={motors.length < 2}
-                    title={motors.length < 2 ? 'Add two motors first.' : 'Set Ports 1 and 2 and Left/Right drive roles'}
+                    title={motors.length < 2 ? 'Add two motors first.' : 'Set free motor ports and Left/Right drive roles'}
                   >
-                    Set Ports 1 &amp; 2 and Left/Right roles
+                    Set drive ports and Left/Right roles
                   </button>
                   <button type="button" className="btn" onClick={() => onOpenView('builder')}>
                     Show Builder
@@ -641,9 +660,9 @@ export function FirstRobotGuide({
                   className="btn primary"
                   onClick={onAutoSetupDrive}
                   disabled={iqMotors.length < 2}
-                  title={iqMotors.length < 2 ? 'Add two IQ motors first.' : 'Set Ports 1 and 2 and Left/Right drive roles'}
+                  title={iqMotors.length < 2 ? 'Add two IQ motors first.' : 'Set free IQ smart ports and Left/Right drive roles'}
                 >
-                  Set Ports 1 &amp; 2 and Left/Right roles
+                  Set drive ports and Left/Right roles
                 </button>
                 <button type="button" className="btn" onClick={() => onOpenView('builder')}>
                   Show Builder
@@ -763,9 +782,9 @@ export function FirstRobotGuide({
                   className="btn primary"
                   onClick={onAutoSetupDrive}
                   disabled={motors.length < 2}
-                  title={motors.length < 2 ? 'Add two motors first.' : 'Set Ports 1 and 2 and Left/Right drive roles'}
+                  title={motors.length < 2 ? 'Add two motors first.' : 'Set free motor ports and Left/Right drive roles'}
                 >
-                  Set Ports 1 &amp; 2 and Left/Right roles
+                  Set drive ports and Left/Right roles
                 </button>
                 <button type="button" className="btn" onClick={() => onOpenView('builder')}>
                   Show Builder
@@ -813,6 +832,298 @@ export function FirstRobotGuide({
               <p className="guide-tip">
                 Open Programs, pick the match program, and press Dry run. The dry run plays the autonomous steps, then
                 shows where the driver-control loop starts.
+              </p>
+            )}
+            {dryRunActions}
+          </>
+        )}
+
+        {info.id === 'distance-add' && (
+          <>
+            <p className="guide-counts">
+              Distance sensors: <strong>{facts.distanceSensors}</strong>
+              {facts.distanceSensors > 0 && (
+                <>
+                  {' '}
+                  · Sensor port: <strong>{facts.distancePorts > 0 ? 'ready' : 'not set'}</strong>
+                </>
+              )}
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Distance Sensor added. Next, build the drive base.</p>
+            ) : (
+              <>
+                <p className="guide-tip">
+                  Pick the Distance Sensor for your kit. A smart port on the Brain connects it, and the program reads that
+                  port to measure the distance.
+                </p>
+                <div className="guide-actions">
+                  {distanceChoices.map((sensor, index) => (
+                    <button
+                      key={sensor.partId}
+                      type="button"
+                      className={index === 0 ? 'btn primary' : 'btn'}
+                      onClick={() => onPlacePart(sensor.partId)}
+                    >
+                      Add {sensor.label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {info.id === 'distance-ports' && (
+          <>
+            {motorRolesList}
+            <p className="guide-counts">
+              Distance sensors: <strong>{facts.distanceSensors || 'none'}</strong> · Sensor port:{' '}
+              <strong>{facts.distancePorts > 0 ? 'ready' : 'not set'}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Drive ports, drive roles, and the Distance Sensor port are ready.</p>
+            ) : (
+              <>
+                {facts.distancePorts === 0 && (
+                  <p className="guide-tip">
+                    Select the Distance Sensor in the Builder and pick a free Brain port. No other part can use the same
+                    port.
+                  </p>
+                )}
+                <div className="guide-actions">
+                  <button
+                    type="button"
+                    className="btn primary"
+                    onClick={onAutoSetupDrive}
+                    disabled={motors.length < 2}
+                    title={motors.length < 2 ? 'Add two motors first.' : 'Set free motor ports and Left/Right drive roles'}
+                  >
+                    Set drive ports and Left/Right roles
+                  </button>
+                  <button type="button" className="btn" onClick={() => onOpenView('builder')}>
+                    Show Builder
+                  </button>
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {info.id === 'distance-code' && (
+          <>
+            <p className="guide-counts">
+              Saved programs: <strong>{programCount}</strong> · Distance stops: <strong>{facts.distancePrograms}</strong>
+              {hasChat ? ' · Chat started' : ''}
+            </p>
+            {stepDone ? (
+              <p className="guide-done">You have a distance stop program. Next, dry run it.</p>
+            ) : (
+              <p className="guide-tip">
+                In Code Mode, try: “Drive forward until the distance sensor sees an object closer than 100 mm, then
+                stop.” Change 100 mm to your own stop distance, then press Save on the code block.
+              </p>
+            )}
+            <div className="guide-actions">
+              <button type="button" className={stepDone ? 'btn' : 'btn primary'} onClick={() => onOpenView('ai')}>
+                Open AI
+              </button>
+              {programCount > 0 && onOpenPrograms && (
+                <button type="button" className="btn" onClick={onOpenPrograms}>
+                  Open Programs
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {info.id === 'distance-dryrun' && (
+          <>
+            <p className="guide-counts">
+              Distance stops: <strong>{facts.distancePrograms}</strong> · Dry run:{' '}
+              <strong>{stepDone ? 'done' : 'not yet'}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Dry run done. The marker stopped at the distance step.</p>
+            ) : (
+              <p className="guide-tip">
+                Open Programs, pick the distance stop program, and press Dry run. The marker makes a rough move for the
+                distance loop, and the step list shows where it stops.
+              </p>
+            )}
+            {dryRunActions}
+          </>
+        )}
+
+        {info.id === 'plan-route' && (
+          <>
+            <p className="guide-counts">
+              Saved routes: <strong>{planFacts.routes}</strong> · Waypoints on a route:{' '}
+              <strong>{planFacts.waypoints}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Route saved. Next, save its code to Programs.</p>
+            ) : (
+              <p className="guide-tip">
+                Open Path planner, press + Add waypoint or tap the field, then press Save route. A field mark with no new
+                waypoint also counts.
+              </p>
+            )}
+            <div className="guide-actions">
+              {onOpenPlan && (
+                <button type="button" className={stepDone ? 'btn' : 'btn primary'} onClick={onOpenPlan}>
+                  Open Path planner
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {info.id === 'plan-code' && (
+          <>
+            <p className="guide-counts">
+              Saved programs: <strong>{programCount}</strong> · Route programs: <strong>{facts.pathPrograms}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Route code is saved to Programs. Next, dry run it.</p>
+            ) : (
+              <p className="guide-tip">
+                Open Path planner, scroll to VEXcode Python, and press Save. Fix any route issues first, then the code is
+                saved to Programs for this robot.
+              </p>
+            )}
+            <div className="guide-actions">
+              {onOpenPlan && (
+                <button type="button" className={stepDone ? 'btn' : 'btn primary'} onClick={onOpenPlan}>
+                  Open Path planner
+                </button>
+              )}
+              {programCount > 0 && onOpenPrograms && (
+                <button type="button" className="btn" onClick={onOpenPrograms}>
+                  Open Programs
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {info.id === 'plan-dryrun' && (
+          <>
+            <p className="guide-counts">
+              Route programs: <strong>{facts.pathPrograms}</strong> · Dry run:{' '}
+              <strong>{stepDone ? 'done' : 'not yet'}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Dry run done. You can run the route again any time.</p>
+            ) : (
+              <p className="guide-tip">
+                Open Path planner and press Dry run route, or open the route program in Programs and press Dry run on
+                grid. The marker follows the route on the field.
+              </p>
+            )}
+            <div className="guide-actions">
+              {onOpenPlan && (
+                <button type="button" className="btn primary" onClick={onOpenPlan}>
+                  Open Path planner
+                </button>
+              )}
+              {onDryRun && (
+                <button type="button" className="btn" onClick={onDryRun} disabled={programCount === 0}>
+                  Dry run a saved program
+                </button>
+              )}
+              {onOpenPrograms && (
+                <button type="button" className="btn" onClick={onOpenPrograms}>
+                  Open Programs
+                </button>
+              )}
+            </div>
+          </>
+        )}
+
+        {info.id === 'fix-robot' && (
+          <>
+            <p className="guide-counts">
+              Brain: <strong>{facts.hasBrain ? 'added' : 'missing'}</strong> · Motors:{' '}
+              <strong>{Math.min(facts.motors, 2)}</strong> of 2
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Brain and two motors are on the grid.</p>
+            ) : (
+              <div className="guide-actions">
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => onPlacePart(kit === 'iq' ? 'iq-brain' : 'v5-brain')}
+                  disabled={facts.hasBrain}
+                >
+                  Add {kitName} Brain
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => onPlacePart(motorPartId)}
+                  disabled={facts.motors >= 2}
+                >
+                  Add {kitName} motor
+                </button>
+              </div>
+            )}
+          </>
+        )}
+
+        {info.id === 'fix-code' && (
+          <>
+            <p className="guide-counts">
+              Saved programs: <strong>{programCount}</strong> · With problems:{' '}
+              <strong>{facts.brokenPrograms}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Code fixed. The code check finds no problems in the fixed program.</p>
+            ) : (
+              <>
+                <p className="guide-tip">
+                  Open Programs and pick a program with code check problems, or press Add broken example. Press Quick fix
+                  (no AI needed) or Fix with AI, then press Use this fix. You can also edit the code by hand and save it.
+                </p>
+                <div className="guide-actions">
+                  {onOpenPrograms && (
+                    <button type="button" className="btn primary" onClick={onOpenPrograms}>
+                      Open Programs
+                    </button>
+                  )}
+                  {onAddExampleProgram && (
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={onAddExampleProgram}
+                      disabled={!exampleCode}
+                      title={
+                        exampleCode
+                          ? 'Save a small broken program so you can fix it'
+                          : 'Set the drive ports and roles first.'
+                      }
+                    >
+                      Add broken example
+                    </button>
+                  )}
+                </div>
+              </>
+            )}
+          </>
+        )}
+
+        {info.id === 'fix-dryrun' && (
+          <>
+            <p className="guide-counts">
+              Programs: <strong>{programCount}</strong> · Dry run: <strong>{stepDone ? 'done' : 'not yet'}</strong>
+            </p>
+            {stepDone ? (
+              <p className="guide-done">Dry run done. The fixed program is ready to try on the robot.</p>
+            ) : (
+              <p className="guide-tip">
+                Open Programs, pick the fixed program, and press Dry run on grid. The marker shows each move the repaired
+                code makes.
               </p>
             )}
             {dryRunActions}

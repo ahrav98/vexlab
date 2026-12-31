@@ -80,6 +80,8 @@ interface Props {
   onSaveProgram: (code: string, request: string) => boolean;
   onOpenBuilder: () => void;
   onNotify?: (text: string) => void;
+  /** Called when a route dry run starts, so the guide can mark its dry run step done. */
+  onRouteDryRun?: () => void;
 }
 
 type DragTarget =
@@ -213,7 +215,7 @@ function LegSpeedInput({ speed, label, onChange }: { speed: number; label: strin
   );
 }
 
-export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: Props) {
+export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify, onRouteDryRun }: Props) {
   const platform = robotPlatform(robot);
   const field = fieldForPlatform(platform);
   const fieldViewW = field.width + FIELD_PAD * 2;
@@ -1042,6 +1044,7 @@ export function PathPlanner({ robot, onSaveProgram, onOpenBuilder, onNotify }: P
     const frames = buildRouteTimeline(plan, { hardware: robot.hardware, platform });
     if (frames.length === 0) return;
     dryRun.start(frames, `${hardwareNote(hardware, platform)} · route in inches · field view`);
+    onRouteDryRun?.();
   }
 
   function nudgeTurn(waypointId: string, delta: number) {
