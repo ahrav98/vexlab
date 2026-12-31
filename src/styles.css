@@ -1024,7 +1024,8 @@ p {
 
   .topbar-actions .btn {
     order: 1;
-    min-height: 34px;
+    /* 44px high so every top bar button is easy to tap on a phone. */
+    min-height: 44px;
     padding: 6px 10px;
     font-size: 13px;
   }
@@ -5277,7 +5278,7 @@ button.check-btn:hover {
   .install-btn-mid {
     display: inline-flex;
     flex: none;
-    min-height: 40px;
+    min-height: 44px;
     padding: 8px 9px;
     font-size: 13px;
   }
@@ -5717,9 +5718,9 @@ button,
     padding-right: calc(12px + env(safe-area-inset-right));
   }
 
-  /* A little more height for fingers on a phone. */
+  /* 44px high for fingers on a phone. */
   .topbar-actions .btn {
-    min-height: 40px;
+    min-height: 44px;
     padding: 8px 10px;
   }
 

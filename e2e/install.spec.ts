@@ -124,7 +124,8 @@ test('on a phone the Install button shares the name row and the Install window f
     };
   });
   expect(layout.buttonRows).toBe(2);
-  expect(layout.topbarHeight).toBeLessThan(265);
+  // 44px buttons make the top bar 265px high; keep a guard against it growing more.
+  expect(layout.topbarHeight).toBeLessThan(270);
   expect(layout.installInNameRow).toBe(true);
   expect(layout.overflow).toBeLessThanOrEqual(0);
 
@@ -185,6 +186,55 @@ test('on a phone every top bar tab is at least 44px high and wide and the tabs f
     const nav = page.getByRole('navigation', { name: 'Views' });
     await nav.getByRole('link', { name: 'Photo', exact: true }).tap();
     await expect(page.locator('.photo-view')).toBeVisible();
+    await context.close();
+  }
+});
+
+test('on a phone every top bar action button is at least 44px high and wide', async ({ browser }) => {
+  // Check an upright phone and a sideways phone.
+  const phones = [
+    { layout: 'upright', width: 390, height: 844 },
+    { layout: 'sideways', width: 844, height: 390 },
+  ];
+  for (const phone of phones) {
+    const context = await browser.newContext({
+      viewport: { width: phone.width, height: phone.height },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    await openApp(page);
+
+    // Add a part so the Design sheet button also shows in the top bar.
+    const search = page.getByRole('searchbox', { name: 'Search parts' });
+    await search.fill('motor');
+    const first = page.locator('.lib-item').first();
+    await expect(first).toBeVisible();
+    await first.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('.placed-art')).toHaveCount(1);
+
+    const layout = await page.evaluate(() => {
+      const visible = (el: HTMLElement) => el.offsetParent !== null && getComputedStyle(el).visibility !== 'hidden';
+      const actions = [...document.querySelectorAll<HTMLElement>('.topbar-actions .btn')].filter(visible);
+      const install = document.querySelector<HTMLElement>('.install-btn-mid');
+      const buttons = [...actions, ...(install && visible(install) ? [install] : [])];
+      const rects = buttons.map((el) => el.getBoundingClientRect());
+      return {
+        labels: buttons.map((el) => (el.textContent ?? '').trim()),
+        minHeight: Math.min(...rects.map((r) => r.height)),
+        minWidth: Math.min(...rects.map((r) => r.width)),
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    for (const label of ['Sync', 'Share', 'Guide', 'Restore points', 'Trash', '+ New robot', 'Install']) {
+      expect(layout.labels, `${phone.layout}: ${label}`).toContain(label);
+    }
+    // The Design sheet button is hidden on small phones (width 480px or less) and shown on a sideways phone.
+    if (phone.layout === 'sideways') expect(layout.labels).toContain('Design sheet');
+    expect(layout.minHeight, phone.layout).toBeGreaterThanOrEqual(44);
+    expect(layout.minWidth, phone.layout).toBeGreaterThanOrEqual(44);
+    expect(layout.overflow, phone.layout).toBeLessThanOrEqual(0);
     await context.close();
   }
 });
