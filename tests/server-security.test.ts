@@ -19,7 +19,18 @@ function fakeReq(headers: Record<string, string | string[] | undefined>, remoteA
   return { headers, socket: { remoteAddress } } as unknown as IncomingMessage;
 }
 
-test('clientAddress prefers the last X-Forwarded-For entry, which the proxy adds', () => {
+test('clientAddress uses Cloudflare or the proxy address, never a forged first entry', () => {
+  // Cloudflare's visitor address header wins.
+  assert.equal(
+    clientAddress(fakeReq({ 'cf-connecting-ip': '198.51.100.60', 'x-forwarded-for': '192.0.2.1, 203.0.113.9' })),
+    '198.51.100.60',
+  );
+  assert.equal(clientAddress(fakeReq({ 'cf-connecting-ip': '203.0.113.5, 10.0.0.1' })), '203.0.113.5');
+  // A bad Cloudflare value falls back to the last X-Forwarded-For entry, which the proxy adds.
+  assert.equal(
+    clientAddress(fakeReq({ 'cf-connecting-ip': 'not-an-ip', 'x-forwarded-for': '198.51.100.61' })),
+    '198.51.100.61',
+  );
   assert.equal(clientAddress(fakeReq({ 'x-forwarded-for': '203.0.113.7, 198.51.100.20' })), '198.51.100.20');
   assert.equal(clientAddress(fakeReq({ 'x-forwarded-for': '198.51.100.20 , ' })), '198.51.100.20');
   assert.equal(clientAddress(fakeReq({ 'x-forwarded-for': ['1.1.1.1', '198.51.100.30'] })), '198.51.100.30');
@@ -33,9 +44,14 @@ test('isCrossSiteRequest blocks foreign origins and Sec-Fetch-Site cross-site', 
   assert.equal(isCrossSiteRequest(fakeReq({ 'sec-fetch-site': 'same-origin', host: 'vex.example' })), false);
   assert.equal(isCrossSiteRequest(fakeReq({ host: 'vex.example', origin: 'https://evil.example' })), true);
   assert.equal(isCrossSiteRequest(fakeReq({ host: 'vex.example', origin: 'https://vex.example' })), false);
+  // A client-supplied X-Forwarded-Host must not make a foreign Origin look local.
+  assert.equal(
+    isCrossSiteRequest(fakeReq({ host: 'vex.example', 'x-forwarded-host': 'evil.example', origin: 'https://evil.example' })),
+    true,
+  );
   assert.equal(
     isCrossSiteRequest(fakeReq({ host: 'internal:3000', 'x-forwarded-host': 'vex.example', origin: 'https://vex.example' })),
-    false,
+    true,
   );
   assert.equal(isCrossSiteRequest(fakeReq({ host: 'vex.example', origin: 'http://vex.example:8080' })), true);
   assert.equal(isCrossSiteRequest(fakeReq({ host: 'vex.example', origin: 'null' })), true);
@@ -266,20 +282,31 @@ test('the production server adds security headers and blocks abuse', async (t) =
   expectHeaders(syncGood);
 
   // The rate limit uses the last X-Forwarded-For entry, so a forged first entry cannot reset it.
-  const probe = (forwardedFor: string): Promise<any> =>
+  const probe = (headers: Record<string, string>): Promise<any> =>
     fetch(base + '/api/ai/chat', {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-forwarded-for': forwardedFor },
+      headers: { 'content-type': 'application/json', ...headers },
       body: JSON.stringify({}),
     }).then((res) => res.json());
 
   for (let i = 0; i < 20; i += 1) {
-    const json = await probe(`203.0.113.${i + 1}, 198.51.100.50`);
+    const json = await probe({ 'x-forwarded-for': `203.0.113.${i + 1}, 198.51.100.50` });
     assert.notEqual(json.code, 'rate_limited', `request ${i + 1} should be under the limit`);
   }
   // A new forged first entry with the same real address is still blocked.
-  assert.equal((await probe('192.0.2.99, 198.51.100.50')).code, 'rate_limited');
+  assert.equal((await probe({ 'x-forwarded-for': '192.0.2.99, 198.51.100.50' })).code, 'rate_limited');
   // A different real address is not blocked, even when the forged first entry names the limited address.
-  const other = await probe('198.51.100.50, 198.51.100.51');
+  const other = await probe({ 'x-forwarded-for': '198.51.100.50, 198.51.100.51' });
   assert.notEqual(other.code, 'rate_limited');
+
+  // Cloudflare's visitor address header wins over X-Forwarded-For when present.
+  for (let i = 0; i < 20; i += 1) {
+    const json = await probe({ 'cf-connecting-ip': '203.0.113.77', 'x-forwarded-for': `10.0.0.${i + 1}, 198.51.100.200` });
+    assert.notEqual(json.code, 'rate_limited', `Cloudflare request ${i + 1} should be under the limit`);
+  }
+  assert.equal(
+    (await probe({ 'cf-connecting-ip': '203.0.113.77', 'x-forwarded-for': '192.0.2.5, 198.51.100.201' })).code,
+    'rate_limited',
+  );
+  assert.notEqual((await probe({ 'cf-connecting-ip': '203.0.113.78' })).code, 'rate_limited');
 });

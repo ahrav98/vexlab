@@ -70,7 +70,7 @@ Keys stay on the server and are never sent to the browser. To check which keys t
 
 ## Security
 
-The production server sends security headers on every response: a strict Content-Security-Policy (script hashes for the one inline load-guard script), no framing, no MIME sniffing, HSTS on HTTPS, and a limited permissions policy. AI and sync changes refuse requests from other sites, rate limits use the proxy-added address, and live sync streams are kept per account. Keys stay on the server. See [SECURITY.md](SECURITY.md) for details and limits.
+The production server sends security headers on every response: a strict Content-Security-Policy (script hashes for the one inline load-guard script), no framing, no MIME sniffing, HSTS on HTTPS, and a limited permissions policy. AI and sync changes refuse requests from other sites, rate limits use the visitor address, and live sync streams are kept per account. Keys stay on the server. See [SECURITY.md](SECURITY.md) for details and limits.
 
 ## Live sync
 

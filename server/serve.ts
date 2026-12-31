@@ -20,16 +20,26 @@ const DIST = resolve(fileURLToPath(new URL('../dist', import.meta.url)));
 const VERSION_FILE = resolve(DIST, 'version.json');
 const DEFAULT_SYNC_DATA_DIR = resolve(fileURLToPath(new URL('../.data/sync', import.meta.url)));
 
-/** Hashes of inline scripts in the built page, so the CSP allows only those inline scripts. */
+/**
+ * Hashes of inline scripts in the built page, so the CSP allows only those inline scripts.
+ * Cached by file time and size, so a rebuild is picked up without a restart.
+ */
+let scriptHashCache = { stamp: '', hashes: [] as string[] };
 function builtScriptHashes(): string[] {
   try {
-    return cspScriptHashes(readFileSync(resolve(DIST, 'index.html'), 'utf8'));
+    const index = resolve(DIST, 'index.html');
+    const info = statSync(index);
+    const stamp = `${info.mtimeMs}:${info.size}`;
+    if (scriptHashCache.stamp !== stamp) {
+      scriptHashCache = { stamp, hashes: cspScriptHashes(readFileSync(index, 'utf8')) };
+    }
+    return scriptHashCache.hashes;
   } catch {
     // No built page yet: the CSP falls back to 'unsafe-inline' for scripts.
+    scriptHashCache = { stamp: '', hashes: [] };
     return [];
   }
 }
-const SCRIPT_HASHES = builtScriptHashes();
 
 /** Folder that holds live sync accounts and workspaces. */
 function syncDataDir(): string {
@@ -180,7 +190,7 @@ const syncHandler = createSyncHandler();
 
 const server = createServer((req, res) => {
   // Security headers go on every response: pages, assets, API routes, and errors.
-  applySecurityHeaders(req, res, SCRIPT_HASHES);
+  applySecurityHeaders(req, res, builtScriptHashes());
   const rawUrl = req.url || '/';
   let pathname: string;
   try {

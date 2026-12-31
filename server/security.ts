@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
 
 /**
  * Security helpers shared by the production server and the API handlers.
@@ -15,11 +16,24 @@ export function isHttpsRequest(req: IncomingMessage): boolean {
   return proto === 'https' || Boolean((req.socket as { encrypted?: boolean }).encrypted);
 }
 
+/** An IP address from a header, or empty text when it is missing or not an IP. */
+function cleanIp(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const first = value.split(',')[0].trim();
+  return first.length > 0 && first.length <= 64 && isIP(first) ? first : '';
+}
+
 /**
- * Address used for rate limits. A proxy adds the address it saw to the end of X-Forwarded-For.
- * The first entry is written by the caller and can be forged, so use the last entry.
+ * Address used for rate limits.
+ * 1. CF-Connecting-IP: Cloudflare sets it to the visitor address (Render runs behind Cloudflare).
+ * 2. Otherwise the last X-Forwarded-For entry, which the nearest proxy adds.
+ * 3. Otherwise the socket address.
+ * A forged first X-Forwarded-For entry is not used.
  */
 export function clientAddress(req: IncomingMessage): string {
+  const cfHeader = req.headers['cf-connecting-ip'];
+  const cloudflare = cleanIp(Array.isArray(cfHeader) ? cfHeader[0] : cfHeader);
+  if (cloudflare) return cloudflare;
   const forwarded = req.headers['x-forwarded-for'];
   const raw = Array.isArray(forwarded) ? forwarded.join(',') : typeof forwarded === 'string' ? forwarded : '';
   const parts = raw
@@ -44,10 +58,8 @@ export function isCrossSiteRequest(req: IncomingMessage): boolean {
   if (!origin) return false;
   try {
     const originHost = new URL(origin).host.toLowerCase();
-    const forwardedHost = String(req.headers['x-forwarded-host'] || '')
-      .split(',')[0]
-      .trim();
-    const host = (forwardedHost || String(req.headers.host || '')).trim().toLowerCase();
+    // Compare with Host only. A client can send its own X-Forwarded-Host, so do not trust it.
+    const host = String(req.headers.host || '').trim().toLowerCase();
     return !host || originHost !== host;
   } catch {
     // "null" and other origins that are not URLs are never trusted.

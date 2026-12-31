@@ -34,11 +34,12 @@ jobs:
       - name: Type check
         run: npm run typecheck
 
-      - name: Unit and server tests
-        run: npm test
-
       - name: Production build
         run: npm run build
+
+      # Runs after the build so the security tests can check the built page's CSP hash.
+      - name: Unit and server tests
+        run: npm test
 
       - name: Install Chromium and its system libraries
         run: npx playwright install --with-deps chromium
