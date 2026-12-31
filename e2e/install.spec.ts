@@ -142,6 +142,53 @@ test('on a phone the Install button shares the name row and the Install window f
   await context.close();
 });
 
+test('on a phone every top bar tab is at least 44px high and wide and the tabs fit in two rows', async ({ browser }) => {
+  // Check an upright phone and a sideways phone.
+  const phones = [
+    { layout: 'upright', width: 390, height: 844, maxRows: 2 },
+    { layout: 'sideways', width: 844, height: 390, maxRows: 1 },
+  ];
+  for (const phone of phones) {
+    const context = await browser.newContext({
+      viewport: { width: phone.width, height: phone.height },
+      isMobile: true,
+      hasTouch: true,
+    });
+    const page = await context.newPage();
+    await openApp(page);
+
+    const layout = await page.evaluate(() => {
+      const tabs = [...document.querySelectorAll<HTMLElement>('nav.tabs .tab')];
+      const rects = tabs.map((el) => el.getBoundingClientRect());
+      return {
+        count: tabs.length,
+        labels: tabs.map((el) => el.querySelector('.tab-short')?.textContent?.trim() ?? ''),
+        minHeight: Math.min(...rects.map((r) => r.height)),
+        minWidth: Math.min(...rects.map((r) => r.width)),
+        rows: new Set(rects.map((r) => Math.round(r.top))).size,
+        longHidden: tabs.every((el) => getComputedStyle(el.querySelector('.tab-long') as HTMLElement).display === 'none'),
+        right: Math.max(...rects.map((r) => r.right)),
+        width: window.innerWidth,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+    expect(layout.count, phone.layout).toBe(7);
+    expect(layout.labels, phone.layout).toEqual(['Builder', 'Planner', 'Photo', 'Design', 'AI', 'Programs', 'Robots']);
+    expect(layout.minHeight, phone.layout).toBeGreaterThanOrEqual(44);
+    expect(layout.minWidth, phone.layout).toBeGreaterThanOrEqual(44);
+    expect(layout.rows, phone.layout).toBeLessThanOrEqual(phone.maxRows);
+    expect(layout.longHidden, phone.layout).toBe(true);
+    expect(layout.right, phone.layout).toBeLessThanOrEqual(layout.width);
+    expect(layout.overflow, phone.layout).toBeLessThanOrEqual(0);
+
+    // A tap on a short label still opens its view.
+    const nav = page.getByRole('navigation', { name: 'Views' });
+    await nav.getByRole('link', { name: 'Photo', exact: true }).tap();
+    await expect(page.locator('.photo-view')).toBeVisible();
+    await context.close();
+  }
+});
+
 test('offline mode shows the offline note, keeps Code Mode working, and turns off AI photo scan', async ({ page, context }) => {
   await openApp(page);
   const banner = page.locator('.offline-banner');
