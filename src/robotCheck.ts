@@ -216,9 +216,14 @@ export function checkRobot(robot: Robot): RobotCheckItem[] {
 
   // Motor roles.
   const motors = resolveMotorRoles(robot);
+  const explicitLeft = motors.filter((m) => m.role === 'left' && !m.auto).length;
+  const explicitRight = motors.filter((m) => m.role === 'right' && !m.auto).length;
+  const multiDrive = explicitLeft >= 2 && explicitRight >= 2;
   for (const role of ['left', 'right', 'arm', 'intake'] as MotorRole[]) {
     const explicit = motors.filter((m) => m.role === role && !m.auto);
     if (explicit.length > 1) {
+      // Two or more drive motors on each side is a normal multi-motor drivetrain, such as a VEXcode MotorGroup.
+      if (multiDrive && (role === 'left' || role === 'right')) continue;
       items.push({
         id: `role-dupe-${role}`,
         level: 'error',

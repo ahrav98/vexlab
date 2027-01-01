@@ -446,7 +446,7 @@ test('Programs downloads a ready VEXcode project file for VEXcode V5 and VEXcode
   expect(iq.textContent).toContain('drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)');
 });
 
-test('Programs loads a VEXcode V5 project file and explains a Blocks file', async ({ page }) => {
+test('Programs loads a VEXcode V5 project file, rebuilds the robot, and explains a Blocks file', async ({ page }) => {
   await openApp(page);
 
   // Use the V5 test drive template, then open the import panel.
@@ -479,10 +479,21 @@ test('Programs loads a VEXcode V5 project file and explains a Blocks file', asyn
   await expect(panel.locator('textarea')).toHaveValue('');
 
   // A VEXcode V5 Python project fills the code box and the name box.
+  const projectCode = [
+    'from vex import *',
+    '',
+    'brain = Brain()',
+    'left_motor = Motor(Ports.PORT1, GearSetting.RATIO_18_1, True)',
+    'right_motor = Motor(Ports.PORT2, GearSetting.RATIO_18_1, False)',
+    'gyro = Inertial(Ports.PORT3)',
+    'bumper = Bumper(brain.three_wire_port.b)',
+    'drivetrain = SmartDrive(left_motor, right_motor, gyro, 319.19, 295, 40, MM, 1)',
+    'print("from VEXcode")',
+  ].join('\n');
   const project = JSON.stringify({
     mode: 'Text',
     hardwareTarget: 'brain',
-    textContent: 'from vex import *\n\nbrain = Brain()\nprint("from VEXcode")\n',
+    textContent: `${projectCode}\n`,
     textLanguage: 'python',
     robotConfig: [],
     slot: 0,
@@ -502,9 +513,56 @@ test('Programs loads a VEXcode V5 project file and explains a Blocks file', asyn
   await expect(panel.getByPlaceholder('Imported program')).toHaveValue('Square-Drive');
   await expect(panel.locator('.program-import-notice')).toContainText('Loaded "Square-Drive.v5python"');
   await expect(panel.locator('.program-import-error')).toHaveCount(0);
+
+  // The preview says what saving will do to the Builder robot.
+  const robotPreview = panel.locator('.program-import-robot');
+  await expect(robotPreview).toContainText(
+    'Save to rebuild the Builder robot: 2 motors, 2 sensors, and a SmartDrive drivetrain.',
+  );
+  await expect(robotPreview).toContainText('Parts use Ports 1, 2, 3 and 3-wire port B.');
+
   await panel.getByRole('button', { name: 'Save to Programs' }).click();
-  await expect(page.locator('.toast')).toContainText('Saved to Programs as "Square-Drive"');
+  await expect(page.locator('.toast')).toContainText(
+    'Saved to Programs as "Square-Drive" and rebuilt the robot: 2 motors, 2 sensors, and a SmartDrive drivetrain.',
+  );
   await expect(page.locator('.program-detail')).toContainText('from VEXcode');
+
+  // The Builder robot now has the Brain, Battery, two wheels, two motors, gyro, and bumper.
+  await openView(page, 'Builder');
+  await expect(page.locator('.placed')).toHaveCount(8);
+  await expect(page.locator('.placed-port')).toHaveText(['P1', 'P2', 'P3']);
+  await expect
+    .poll(async () =>
+      page.evaluate(() => {
+        const state = JSON.parse(localStorage.getItem('vexlab.v1') || 'null') as {
+          robots?: { id: string; parts?: { partId: string; port: string; role?: string; threeWirePort?: string }[] }[];
+          currentId?: string;
+        } | null;
+        const robot = state?.robots?.find((r) => r.id === state.currentId);
+        const motors = (robot?.parts ?? [])
+          .filter((p) => p.partId === 'v5-motor')
+          .map((p) => `${p.port}:${p.role ?? ''}`)
+          .join(',');
+        const bumper = (robot?.parts ?? []).find((p) => p.partId === 'bumper')?.threeWirePort ?? '';
+        return `${motors}|${bumper}`;
+      }),
+    )
+    .toBe('1:left,2:right|b');
+  const hardware = await page.evaluate(() => {
+    const state = JSON.parse(localStorage.getItem('vexlab.v1') || 'null') as {
+      robots?: { id: string; hardware?: Record<string, unknown> }[];
+      currentId?: string;
+    } | null;
+    return state?.robots?.find((r) => r.id === state.currentId)?.hardware;
+  });
+  expect(hardware).toMatchObject({
+    wheelSize: 319.19,
+    trackWidth: 295,
+    gearRatio: 1,
+    cartridge: 'green',
+    reverseLeft: true,
+    reverseRight: false,
+  });
 });
 
 test('Programs asks before it downloads a VEXcode project with code check problems', async ({ page }) => {

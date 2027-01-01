@@ -1,6 +1,6 @@
 import { robotPlatform } from './codegen';
 import { MOTOR_CARTRIDGES, resolveHardware, reversedLabel } from './hardware';
-import { CATEGORY_META, COLS, PARTS, PORT_COUNT, ROWS, V5_PORT_COUNT, dims, getPart, robotCounts, threeWirePortLetter } from './parts';
+import { CATEGORY_META, COLS, PARTS, PORT_COUNT, ROWS, V5_PORT_COUNT, dims, getPart, isThreeWirePart, robotCounts, threeWirePortLetter } from './parts';
 import { checkRobot, motorRoleLabel, portNumber, resolveMotorRoles } from './robotCheck';
 import type { MotorAssignment } from './robotCheck';
 import type { MotorRole, Part, PlacedPart, Platform, Robot, Rotation } from './types';
@@ -229,7 +229,7 @@ function buildSteps(
       if (entry.part.port) {
         const n = portNumber(entry.placed.port);
         details.push(n ? `Port ${n}` : 'no Brain port set');
-      } else if (entry.part.id === 'bumper') {
+      } else if (isThreeWirePart(entry.part)) {
         if (v5) {
           const wire = threeWirePortLetter(entry.placed.threeWirePort);
           details.push(wire ? `3-wire port ${wire.toUpperCase()}` : '3-wire port A (default)');
@@ -307,7 +307,7 @@ export function buildWiringSheet(robot: Robot): WiringSheet {
     .filter((entry) => !entry.part.port)
     .map((entry) => {
       let wireLabel = '';
-      if (entry.part.id === 'bumper') {
+      if (isThreeWirePart(entry.part)) {
         if (platform === 'v5') {
           const wire = threeWirePortLetter(entry.placed.threeWirePort);
           wireLabel = wire ? `Port ${wire.toUpperCase()}` : 'Port A (default)';
@@ -355,7 +355,7 @@ export function buildWiringSheet(robot: Robot): WiringSheet {
     const meta = CATEGORY_META[entry.part.category];
     const assignment = assignmentById.get(entry.placed.id);
     let wireLabel = '';
-    if (entry.part.id === 'bumper' && platform === 'v5') {
+    if (isThreeWirePart(entry.part) && platform === 'v5') {
       const wire = threeWirePortLetter(entry.placed.threeWirePort);
       wireLabel = `3W ${wire ? wire.toUpperCase() : 'A'}`;
     }

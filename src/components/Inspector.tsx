@@ -1,6 +1,6 @@
 import type { CSSProperties } from 'react';
 import type { MotorRole, PlacedPart, Robot, RobotHardware, ThreeWirePort } from '../types';
-import { CATEGORY_META, V5_THREE_WIRE_PORTS, bumperWirePort, getPart, maxPorts, robotCounts, threeWirePortLabel } from '../parts';
+import { CATEGORY_META, V5_THREE_WIRE_PORTS, bumperWirePort, getPart, isThreeWirePart, maxPorts, robotCounts, threeWirePortLabel } from '../parts';
 import { robotPlatform } from '../codegen';
 import { MOTOR_ROLES, motorRoleLabel, resolveMotorRoles } from '../robotCheck';
 import { PartArt } from './PartArt';
@@ -73,7 +73,7 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onWireP
           </label>
         )}
 
-        {part.id === 'bumper' && robotPlatform(robot) === 'v5' && (
+        {isThreeWirePart(part) && robotPlatform(robot) === 'v5' && (
           <label className="field">
             <span className="field-label">3-wire port</span>
             <select
@@ -88,8 +88,9 @@ export function Inspector({ robot, selected, onSelect, onRename, onPort, onWireP
               ))}
             </select>
             <span className="field-hint">
-              VEXcode uses this port in Bumper(brain.three_wire_port.{bumperWirePort(selected)}). Plug the Bumper Switch
-              into the same 3-wire port on the V5 Brain.
+              {part.id === 'bumper'
+                ? `VEXcode uses this port in Bumper(brain.three_wire_port.${bumperWirePort(selected)}). Plug the Bumper Switch into the same 3-wire port on the V5 Brain.`
+                : `VEXcode uses this port as brain.three_wire_port.${bumperWirePort(selected)}. Plug the ${part.name} into the same 3-wire port on the V5 Brain.`}
             </span>
           </label>
         )}

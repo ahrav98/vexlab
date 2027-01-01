@@ -25,7 +25,16 @@ export function threeWirePortLetter(value: unknown): ThreeWirePort | null {
   return (V5_THREE_WIRE_PORTS as string[]).includes(letter) ? (letter as ThreeWirePort) : null;
 }
 
-/** V5 3-wire port for a Bumper Switch. Unset ports use port A, like older robots. */
+/** Parts that plug into a V5 Brain 3-wire port instead of a smart port. */
+export const THREE_WIRE_PART_IDS = ['bumper', 'v5-potentiometer', 'v5-line-tracker', 'v5-limit-switch'] as const;
+
+/** True when a part or part id uses a V5 Brain 3-wire port (A to H). */
+export function isThreeWirePart(part: string | { id: string } | null | undefined): boolean {
+  const id = typeof part === 'string' ? part : part?.id;
+  return Boolean(id && (THREE_WIRE_PART_IDS as readonly string[]).includes(id));
+}
+
+/** V5 3-wire port for a Bumper Switch or other 3-wire sensor. Unset ports use port A, like older robots. */
 export function bumperWirePort(placed: Pick<PlacedPart, 'threeWirePort'>): ThreeWirePort {
   return threeWirePortLetter(placed.threeWirePort) ?? 'a';
 }

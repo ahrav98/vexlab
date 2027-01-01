@@ -46,3 +46,19 @@ test('normalizeRobot keeps a valid Bumper Switch 3-wire port and drops bad value
   assert.equal(wire('motor'), undefined);
   assert.equal(robot!.parts.find((p) => p.id === 'motor')?.port, '1');
 });
+
+test('normalizeRobot keeps the 3-wire port of other V5 3-wire sensors', () => {
+  const robot = normalizeRobot({
+    name: 'Wire sensors',
+    parts: [
+      { id: 'pot', partId: 'v5-potentiometer', x: 0, y: 0, threeWirePort: 'C' },
+      { id: 'line', partId: 'v5-line-tracker', x: 2, y: 0, threeWirePort: 'd' },
+      { id: 'limit', partId: 'v5-limit-switch', x: 4, y: 0, threeWirePort: 'z' },
+    ],
+  });
+  assert.ok(robot);
+  const wire = (id: string) => robot!.parts.find((p) => p.id === id)?.threeWirePort;
+  assert.equal(wire('pot'), 'c');
+  assert.equal(wire('line'), 'd');
+  assert.equal(wire('limit'), undefined);
+});

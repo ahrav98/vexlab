@@ -338,8 +338,14 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
     canonical: string;
     line: number;
     port: number | null;
+    /** Motor ports when the variable is a MotorGroup. */
+    ports?: number[];
   }
   const decls = new Map<string, Decl>();
+  const isMotorSide = (d: Decl | undefined): d is Decl =>
+    Boolean(d && (d.canonical === 'Motor' || (d.canonical === 'MotorGroup' && (d.ports?.length ?? 0) > 0)));
+  const declPorts = (d: Decl): number[] =>
+    (d.ports && d.ports.length > 0 ? d.ports : d.port ? [d.port] : []).slice().sort((a, b) => a - b);
   const portFirst = new Map<number, number>();
   for (const call of scanCalls(cleanText, DEVICE_NAMES, starts)) {
     if (!call.closed) continue;
@@ -464,6 +470,21 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
     }
   }
 
+  // Motor groups hold several motors and stand in for one side of a drivetrain.
+  for (const call of scanCalls(cleanText, 'MotorGroup', starts)) {
+    if (!call.closed || !call.varName) continue;
+    const ports: number[] = [];
+    for (const member of splitArgs(call.args)) {
+      if (!isIdentifier(member)) continue;
+      const memberDecl = decls.get(member);
+      if (!memberDecl) continue;
+      if (memberDecl.canonical === 'Motor' && memberDecl.port) ports.push(memberDecl.port);
+      else if (memberDecl.canonical === 'MotorGroup' && memberDecl.ports) ports.push(...memberDecl.ports);
+    }
+    decls.set(call.varName, { canonical: 'MotorGroup', line: call.line, port: ports[0] ?? null, ports });
+    noteCreation(call.varName, call.line);
+  }
+
   // Competition template and IQ limits.
   for (const call of scanCalls(cleanText, 'Competition', starts)) {
     if (!isV5) add(call.line, 'error', "This robot uses VEX IQ. VEX IQ has no 'Competition' class; write a normal IQ program.");
@@ -523,7 +544,7 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
     }
     const d1 = isIdentifier(first) ? decls.get(first) : undefined;
     const d2 = isIdentifier(second) ? decls.get(second) : undefined;
-    if (!d1 || !d2 || d1.canonical !== 'Motor' || d2.canonical !== 'Motor') {
+    if (!isMotorSide(d1) || !isMotorSide(d2)) {
       add(
         call.line,
         'error',
@@ -537,7 +558,14 @@ export function checkCode(robot: Robot, code: string): CodeCheckResult {
       } else {
         const lp = portNumber(left.placed.port);
         const rp = portNumber(right.placed.port);
-        if (lp && rp && (d1.port !== lp || d2.port !== rp)) {
+        const sidePorts = (role: MotorRole): number[] =>
+          assignments
+            .filter((a) => a.role === role)
+            .map((a) => portNumber(a.placed.port))
+            .filter(Boolean)
+            .sort((a, b) => a - b);
+        const samePorts = (a: number[], b: number[]) => a.length === b.length && a.every((p, i) => p === b[i]);
+        if (lp && rp && (!samePorts(declPorts(d1), sidePorts('left')) || !samePorts(declPorts(d2), sidePorts('right')))) {
           add(
             call.line,
             'warn',

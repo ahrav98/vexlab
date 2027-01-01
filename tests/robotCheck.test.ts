@@ -211,6 +211,21 @@ test('checkRobot reports two motors set to the same role', () => {
   assert.ok(!items.some((i) => i.id === 'drive-roles'), 'a right motor exists via auto fill');
 });
 
+test('checkRobot accepts a four-motor drive with two motors on each side', () => {
+  const robot = mkRobot('Four motor drive', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-battery', { id: 'bat', label: 'Battery' }),
+    mkPart('v5-motor', { id: 'm1', port: '1', label: 'L1', role: 'left' }),
+    mkPart('v5-motor', { id: 'm2', port: '2', label: 'L2', role: 'left' }),
+    mkPart('v5-motor', { id: 'm3', port: '3', label: 'R1', role: 'right' }),
+    mkPart('v5-motor', { id: 'm4', port: '4', label: 'R2', role: 'right' }),
+  ]);
+  const items = checkRobot(robot);
+  assert.equal(items.some((i) => i.id.startsWith('role-dupe')), false);
+  assert.equal(items.some((i) => i.id === 'drive-roles'), false);
+  assert.deepEqual(items, []);
+});
+
 test('checkRobot reports an incomplete drive pair', () => {
   const robot = mkRobot('No drive pair', [
     mkPart('v5-brain', { id: 'brain', label: 'Brain' }),

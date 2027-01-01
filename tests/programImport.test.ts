@@ -109,6 +109,7 @@ test('readProgramFile loads valid files and reports bad files without throwing',
   if (ok.ok) {
     assert.equal(ok.name, 'skills auto');
     assert.equal(ok.code, 'from vex import *\n\nbrain = Brain()');
+    assert.equal(ok.projectPlatform, undefined);
   }
 
   const empty = await readProgramFile(programFile('empty.py', '\n  \n'));
@@ -142,10 +143,14 @@ test('readProgramFile reads VEXcode V5 and IQ Python project files', async () =>
   if (v5.ok) {
     assert.equal(v5.name, 'skills auto');
     assert.equal(v5.code, 'from vex import *\n\nbrain = Brain()\nprint("hello")');
+    assert.equal(v5.projectPlatform, 'v5');
   }
   const iq = await readProgramFile(programFile('IQ Drive.iqpython', buildVexcodeProject(code, 'iq')), { platform: 'iq' });
   assert.equal(iq.ok, true);
-  if (iq.ok) assert.equal(iq.name, 'IQ Drive');
+  if (iq.ok) {
+    assert.equal(iq.name, 'IQ Drive');
+    assert.equal(iq.projectPlatform, 'iq');
+  }
 });
 
 test('readProgramFile accepts older VEXcode projects and projects with another extension', async () => {
@@ -155,6 +160,8 @@ test('readProgramFile accepts older VEXcode projects and projects with another e
   if (res.ok) {
     assert.equal(res.name, 'Old Project');
     assert.equal(res.code, 'from vex import *\n\nbrain = Brain()');
+    // A .v5python file with no platform field still counts as a V5 project.
+    assert.equal(res.projectPlatform, 'v5');
   }
   // A VEXcode project saved with a .txt name still loads its Python text.
   const renamed = await readProgramFile(programFile('Saved copy.txt', buildVexcodeProject('print("hi")', 'v5')));
@@ -162,6 +169,7 @@ test('readProgramFile accepts older VEXcode projects and projects with another e
   if (renamed.ok) {
     assert.equal(renamed.name, 'Saved copy');
     assert.equal(renamed.code, 'print("hi")');
+    assert.equal(renamed.projectPlatform, 'v5');
   }
 });
 

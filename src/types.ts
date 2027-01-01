@@ -56,7 +56,7 @@ export interface PlacedPart {
   port: string;
   /** Motor role. Missing means auto (first motors by port become left, right, arm, intake). */
   role?: MotorRole;
-  /** V5 3-wire port for the Bumper Switch. Missing means port A. */
+  /** V5 3-wire port for the Bumper Switch and other 3-wire sensors. Missing means port A. */
   threeWirePort?: ThreeWirePort;
 }
 

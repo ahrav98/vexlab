@@ -111,7 +111,7 @@ export interface ReadProgramOptions {
 }
 
 export type ProgramFileResult =
-  | { ok: true; name: string; code: string }
+  | { ok: true; name: string; code: string; projectPlatform?: Platform }
   | { ok: false; error: string };
 
 /** Read one program file for the import panel. Never throws. */
@@ -146,7 +146,12 @@ export async function readProgramFile(file: ProgramFileLike, options: ReadProgra
         error: `That is a ${name} project. Use ${article} ${robot} robot, or open the file in VEXcode.`,
       };
     }
-    return { ok: true, name: programNameFromFile(file.name), code };
+    return {
+      ok: true,
+      name: programNameFromFile(file.name),
+      code,
+      ...(parsed.platform ? { projectPlatform: parsed.platform } : {}),
+    };
   }
   const code = cleanImportedCode(text);
   if (!code) return { ok: false, error: 'That file has no code in it.' };

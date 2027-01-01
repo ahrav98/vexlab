@@ -142,6 +142,22 @@ test('bumper 3-wire port chosen in the Builder appears on the sheet and in the t
   assert.doesNotMatch(html, /Port A \(default\)/);
 });
 
+test('a 3-wire Potentiometer shows its 3-wire port on the wiring sheet', () => {
+  const robot = mkRobot('Potentiometer Bot', [
+    mkPart('v5-brain', { id: 'brain', label: 'Brain' }),
+    mkPart('v5-battery', { id: 'battery', label: 'Battery' }),
+    mkPart('v5-motor', { id: 'm1', port: '1', label: 'Motor' }),
+    mkPart('v5-potentiometer', { id: 'pot', label: 'Pot', wire: 'c' }),
+  ]);
+  const sheet = buildWiringSheet(robot);
+  assert.equal(sheet.otherParts.find((part) => part.partName === 'V5 Potentiometer')?.wireLabel, 'Port C');
+  const sensorStep = sheet.steps.find((step) => step.title === 'Test each sensor');
+  assert.ok(sensorStep?.items.some((item) => /V5 Potentiometer.*3-wire port C/.test(item)));
+  assert.equal(sheet.layout.find((part) => part.id === 'pot')?.wireLabel, '3W C');
+  const html = renderWiringSheetHtml(robot);
+  assert.match(html, /<td>Port C<\/td>/);
+});
+
 test('IQ bumper sheet says the built-in code supports it on V5 only', () => {
   const robot = mkRobot('IQ Bumper Bot', [
     mkPart('iq-brain', { id: 'iqbrain', label: 'IQ Brain' }),

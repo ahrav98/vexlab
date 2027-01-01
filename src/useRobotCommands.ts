@@ -39,6 +39,7 @@ import { tabWritesAllowed } from './tabSync';
 import { designToPlacedParts } from './design';
 import type { DesignLayout } from './design';
 import { deletePathPlan, loadPathBooksForBackup, pathFieldForRobot, savePathBook } from './pathStore';
+import { planVexcodeRobot } from './vexcodeRobot';
 import type { UseBuilderResult } from './builder/types';
 
 interface Options {
@@ -162,8 +163,11 @@ export function useRobotCommands({
     return program.id;
   }
 
-  /** Save pasted or imported code as a new program under the given name. Returns the new program id. */
-  function importProgram(name: string, code: string): string | null {
+  /**
+   * Save pasted or imported code as a new program under the given name. Returns the new program id.
+   * With `rebuildRobot`, the Builder robot is rebuilt from the VEXcode V5 device lines in the code.
+   */
+  function importProgram(name: string, code: string, options: { rebuildRobot?: boolean } = {}): string | null {
     const cur = robotRef.current;
     const programs = cur.programs ?? [];
     const clean = code.trim();
@@ -192,6 +196,8 @@ export function useRobotCommands({
       finalName = `${base.slice(0, 60 - suffix.length).trimEnd()}${suffix}`;
       n += 1;
     }
+    const plan = options.rebuildRobot ? planVexcodeRobot(code) : null;
+    const rebuild = plan && plan.usable ? plan : null;
     const program: SavedProgram = {
       id: newId(),
       name: finalName,
@@ -200,8 +206,28 @@ export function useRobotCommands({
       request: '',
       createdAt: Date.now(),
     };
-    changeCurrent((r) => ({ ...r, programs: [...(r.programs ?? []), program] }), { history: false });
-    showToast(`Saved to Programs as "${program.name}".`);
+    changeCurrent(
+      (r) => ({
+        ...r,
+        programs: [...(r.programs ?? []), program],
+        ...(rebuild
+          ? {
+              parts: rebuild.parts,
+              hardware: rebuild.hardware,
+              layoutApproximate: undefined,
+              updatedAt: Date.now(),
+            }
+          : {}),
+      }),
+      // A robot rebuild is a Builder change, so Undo can restore the old robot layout. Saved programs stay.
+      { history: Boolean(rebuild) },
+    );
+    if (rebuild) builder.selectPart(null);
+    showToast(
+      rebuild
+        ? `Saved to Programs as "${program.name}" and rebuilt the robot: ${rebuild.summary}.`
+        : `Saved to Programs as "${program.name}".`,
+    );
     return program.id;
   }
 

@@ -424,6 +424,41 @@ test('DriveTrain and SmartDrive use the robot left/right drive motors and gyro',
   assert.match(noGyro.warnings[0].message, /This robot has no gyro sensor\. Use 'DriveTrain' instead of 'SmartDrive'/);
 });
 
+test('MotorGroup variables work as the two sides of a multi-motor SmartDrive', () => {
+  const robot = mkRobot('Four motor bot', [
+    mkPart('v5-brain', { id: 'b', label: 'Brain' }),
+    mkPart('v5-motor', { id: 'm1', port: '1', role: 'left', label: 'Left 1' }),
+    mkPart('v5-motor', { id: 'm2', port: '2', role: 'left', label: 'Left 2' }),
+    mkPart('v5-motor', { id: 'm3', port: '3', role: 'right', label: 'Right 1' }),
+    mkPart('v5-motor', { id: 'm4', port: '4', role: 'right', label: 'Right 2' }),
+    mkPart('v5-inertial', { id: 'g', port: '10', label: 'Gyro' }),
+  ]);
+  const code = [
+    'from vex import *',
+    'brain = Brain()',
+    'left_a = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)',
+    'left_b = Motor(Ports.PORT2, GearSetting.RATIO_18_1, False)',
+    'left_group = MotorGroup(left_a, left_b)',
+    'right_a = Motor(Ports.PORT3, GearSetting.RATIO_18_1, False)',
+    'right_b = Motor(Ports.PORT4, GearSetting.RATIO_18_1, False)',
+    'right_group = MotorGroup(right_a, right_b)',
+    'gyro = Inertial(Ports.PORT10)',
+    'drivetrain = SmartDrive(left_group, right_group, gyro, 319.19, 295, 40, MM, 1)',
+    '',
+  ].join('\n');
+  assert.deepEqual(checkCode(robot, code).warnings, []);
+
+  const swapped = checkCode(robot, code.replace('SmartDrive(left_group, right_group', 'SmartDrive(right_group, left_group'));
+  assert.equal(swapped.warnings.length, 1);
+  assert.match(
+    swapped.warnings[0].message,
+    /should use the left drive motor \(Port 1\) and the right drive motor \(Port 3\)/,
+  );
+
+  const emptyGroup = checkCode(robot, code.replace('MotorGroup(left_a, left_b)', 'MotorGroup(gyro)'));
+  assert.ok(emptyGroup.warnings.some((w) => /must be motor variables/.test(w.message)));
+});
+
 test('using a motor set to Unused in the Builder gives a warning', () => {
   const robot = mkRobot('Spare Motor Bot', [
     mkPart('v5-brain', { id: 'b4', label: 'Brain' }),

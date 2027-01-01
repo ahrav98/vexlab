@@ -1,4 +1,4 @@
-import { COLS, ROWS, dims, getPart, maxPorts, nearestFree, partPlatform, threeWirePortLetter } from './parts';
+import { COLS, ROWS, dims, getPart, isThreeWirePart, maxPorts, nearestFree, partPlatform, threeWirePortLetter } from './parts';
 import { cleanHardware } from './hardware';
 import { cleanFixUndo, cloneFix } from './fixUndo';
 import type { MotorRole, Platform, Robot, Rotation, SavedProgram } from './types';
@@ -51,7 +51,7 @@ function normalizePart(raw: unknown): PlacedPart | null {
     port = Number.isInteger(n) && n >= 1 && n <= maxPorts(part) && String(n) === portText ? String(n) : '';
   }
   const role = part.category === 'motor' && typeof r.role === 'string' && ROLES.includes(r.role as MotorRole) ? (r.role as MotorRole) : undefined;
-  const wire = r.partId === 'bumper' ? threeWirePortLetter((r as { threeWirePort?: unknown }).threeWirePort) : null;
+  const wire = isThreeWirePart(r.partId) ? threeWirePortLetter((r as { threeWirePort?: unknown }).threeWirePort) : null;
 
   return {
     id: typeof r.id === 'string' && r.id ? r.id.slice(0, 80) : newId(),

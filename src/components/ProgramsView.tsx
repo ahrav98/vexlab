@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { AppliedAiFix, Platform, Robot } from '../types';
 import { platformName, robotPlatform } from '../codegen';
@@ -22,6 +22,7 @@ import {
   uniqueProgramName,
 } from '../programImport';
 import { loadSelectedProgram, saveSelectedProgram } from '../storage';
+import { planVexcodeRobot } from '../vexcodeRobot';
 import { CodeBlock } from './CodeBlock';
 import { ProgramDryRun } from './ProgramDryRun';
 import { WiringSheetButton } from './WiringSheetButton';
@@ -39,8 +40,11 @@ interface Props {
   onSaveCode?: (programId: string, code: string) => boolean | void;
   /** Make a copy of a saved program. Return the new program id to select it. */
   onDuplicate?: (programId: string) => string | void;
-  /** Save pasted or loaded code as a new program. Return the new program id, or null when it was not saved. */
-  onImportProgram?: (name: string, code: string) => string | null;
+  /**
+   * Save pasted or loaded code as a new program. Return the new program id, or null when it was not saved.
+   * When `rebuildRobot` is true, the Builder robot is rebuilt from the VEXcode device lines in the code.
+   */
+  onImportProgram?: (name: string, code: string, options?: { rebuildRobot?: boolean }) => string | null;
   /**
    * Called after a manual edit is saved and the program counts as fixed with a clean code check:
    * it had problems and is now clean, or it was already fixed and stays clean after the edit.
@@ -90,6 +94,7 @@ export function ProgramsView({
   const [importCode, setImportCode] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [importNotice, setImportNotice] = useState<string | null>(null);
+  const [importFromProject, setImportFromProject] = useState(false);
   const importFileRef = useRef<HTMLInputElement | null>(null);
   const programs = robot.programs ?? [];
   const active = programs.find((p) => p.id === selectedId) ?? programs[0] ?? null;
@@ -105,6 +110,14 @@ export function ProgramsView({
   const importWarnings = importCheck && importCheck.applicable ? importCheck.warnings : [];
   const importHasError = Boolean(importCheck?.warnings.some((w) => w.level === 'error'));
   const importCheckText = importOpen ? describeImportCheck(importCheck, importClean) : '';
+  // A loaded V5 project shows how saving will rebuild the Builder robot.
+  const robotPlan = useMemo(
+    () =>
+      importOpen && importFromProject && robotPlatform(robot) === 'v5' && importClean && !importProblem
+        ? planVexcodeRobot(importClean)
+        : null,
+    [importOpen, importFromProject, robot, importClean, importProblem],
+  );
   const importCheckClass = !importClean
     ? 'program-edit-check'
     : importProblem
@@ -125,6 +138,7 @@ export function ProgramsView({
     setImportCode('');
     setImportError(null);
     setImportNotice(null);
+    setImportFromProject(false);
   }, [robot.id]);
 
   // A guide shortcut asks for one saved program to be selected (for example, a new broken example).
@@ -200,6 +214,7 @@ export function ProgramsView({
     setImportCode('');
     setImportError(null);
     setImportNotice(null);
+    setImportFromProject(false);
   }
 
   async function onImportFile(e: ChangeEvent<HTMLInputElement>) {
@@ -214,6 +229,7 @@ export function ProgramsView({
       return;
     }
     setImportCode(result.code);
+    setImportFromProject(result.projectPlatform === 'v5');
     // Use the file name only when the name box is empty, so a typed name is never lost.
     setImportName((current) => (current.trim() ? current : result.name));
     setImportNotice(`Loaded "${file.name}". Check the code, then save it to Programs.`);
@@ -228,7 +244,7 @@ export function ProgramsView({
       return;
     }
     const name = uniqueProgramName(cleanImportedName(importName), programs.map((p) => p.name));
-    const id = onImportProgram(name, code);
+    const id = onImportProgram(name, code, { rebuildRobot: importFromProject && robotPlatform(robot) === 'v5' });
     if (typeof id !== 'string' || !id) {
       setImportError('The program could not be saved. It may already be in Programs, or Programs may be full (30).');
       return;
@@ -238,6 +254,7 @@ export function ProgramsView({
     setImportOpen(false);
     setImportName('');
     setImportCode('');
+    setImportFromProject(false);
     setSelectedId(id);
     saveSelectedProgram(robot.id, id);
     setConfirmId(null);
@@ -334,7 +351,8 @@ export function ProgramsView({
               <h2>Import or paste code</h2>
               <p className="program-import-tip">
                 Paste VEXcode Python, or load a .py file or a VEXcode project file (.v5python or .iqpython). Check it
-                against this robot, dry run it, then save it to Programs.
+                against this robot, dry run it, then save it to Programs. A V5 project also rebuilds the Builder robot from
+                its device lines.
               </p>
             </div>
             <div className="program-import-file">
@@ -355,6 +373,14 @@ export function ProgramsView({
           {importNotice && (
             <p className="program-import-notice" role="status">
               {importNotice}
+            </p>
+          )}
+
+          {robotPlan && (
+            <p className="program-import-robot" role="status">
+              {robotPlan.usable
+                ? robotPlan.preview
+                : 'No VEXcode device lines were found. Saving keeps the Builder robot as it is.'}
             </p>
           )}
 
