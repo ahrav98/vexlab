@@ -77,7 +77,7 @@ export function TrashDialog({ entries, onRestoreRobot, onRestoreProgram, onEmpty
 
         <div className="trash-body">
           {entries.length === 0 ? (
-            <p className="trash-empty">The trash is empty.</p>
+            <p className="trash-empty">No deleted robots or programs. Deleted items stay here for 7 days.</p>
           ) : (
             <>
               {robots.length > 0 && (

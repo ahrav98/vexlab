@@ -31,7 +31,6 @@
   font-size: 11.5px;
   font-weight: 700;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -59,7 +58,6 @@
   font-size: 13px;
   font-weight: 800;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
   color: var(--muted);
 }
 
@@ -116,13 +114,13 @@
   flex-direction: column;
   gap: 6px;
   padding: 10px 12px;
-  border: 1px solid rgba(70, 224, 160, 0.4);
+  border: 1px solid rgba(20, 125, 79, 0.4);
   border-radius: 12px;
-  background: rgba(70, 224, 160, 0.08);
+  background: rgba(20, 125, 79, 0.08);
 }
 
 .sync-code {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 13.5px;
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -200,13 +198,13 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid rgba(255, 92, 122, 0.5);
+  border: 1px solid rgba(180, 35, 24, 0.5);
   border-radius: 12px;
-  background: rgba(255, 92, 122, 0.08);
+  background: rgba(180, 35, 24, 0.08);
 }
 
 .modal .sync-danger-text {
-  color: #ffc2cf;
+  color: #9f1d2c;
   font-size: 12.5px;
 }
 
@@ -218,13 +216,13 @@
 .sync-account-error,
 .modal .sync-team-error,
 .modal .sync-account-error {
-  color: #ffc2cf;
+  color: #9f1d2c;
   font-size: 12.5px;
   font-weight: 600;
 }
 
 .modal .sync-acct-note {
-  color: #9ff0c2;
+  color: #146c43;
   font-size: 12.5px;
   font-weight: 600;
 }
@@ -254,7 +252,7 @@
   gap: 10px;
   margin: calc(-1 * var(--sync-head-pad)) calc(-1 * var(--sync-head-pad)) 0;
   padding: 14px 12px 10px var(--sync-head-pad);
-  background: #121c2d;
+  background: #ffffff;
   border-radius: var(--radius) var(--radius) 0 0;
 }
 
@@ -297,20 +295,20 @@
   flex-direction: column;
   gap: 8px;
   padding: 12px;
-  border: 1px solid rgba(255, 190, 100, 0.65);
+  border: 1px solid rgba(154, 82, 0, 0.55);
   border-radius: 12px;
-  background: rgba(255, 190, 100, 0.1);
+  background: rgba(154, 82, 0, 0.1);
 }
 
 .sync-warning strong {
-  color: #ffd28f;
+  color: #8a5200;
   font-size: 13.5px;
   font-weight: 800;
 }
 
 .modal .sync-warning p {
   margin: 0;
-  color: #ffe0b5;
+  color: #8a5200;
   font-size: 12.5px;
   line-height: 1.5;
 }
@@ -322,13 +320,13 @@
 }
 
 .modal .sync-warning .sync-warning-owner {
-  color: #ffd28f;
+  color: #8a5200;
   font-size: 11.5px;
   line-height: 1.45;
 }
 
 .modal .sync-warning .sync-warning-note {
-  color: #9ff0c2;
+  color: #146c43;
   font-weight: 600;
 }
 

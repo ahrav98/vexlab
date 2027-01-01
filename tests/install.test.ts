@@ -295,7 +295,7 @@ function loadServiceWorker(options: { precache?: boolean } = {}) {
   }
 
   const cacheStore = new Map<string, Response>();
-  const cacheNames = ['vexlab-v4', 'vexlab-v5'];
+  const cacheNames = ['vexlab-v6', 'vexlab-v7'];
   const listeners = new Map<string, (event: any) => void>();
   let online = true;
   let skipped = false;
@@ -310,7 +310,7 @@ function loadServiceWorker(options: { precache?: boolean } = {}) {
 
   const caches = {
     async open(name: string) {
-      if (name !== 'vexlab-v5') throw new Error(`unexpected cache name ${name}`);
+      if (name !== 'vexlab-v7') throw new Error(`unexpected cache name ${name}`);
       return {
         async add(input: unknown) {
           const res = await fakeFetch(input);
@@ -424,7 +424,7 @@ test('service worker caches every built app file so the app opens offline after 
 
   await sw.activate();
   assert.equal(sw.claimed, true);
-  assert.deepEqual(sw.cacheNames, ['vexlab-v5'], 'old caches are dropped on activate');
+  assert.deepEqual(sw.cacheNames, ['vexlab-v7'], 'old caches are dropped on activate');
 
   // Offline: the saved page and its script still open, while API calls stay live-only.
   sw.setOnline(false);

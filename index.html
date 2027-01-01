@@ -3,17 +3,40 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#070A10" />
+    <meta name="theme-color" content="#f2f0eb" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
     <meta name="apple-mobile-web-app-title" content="VEX Lab" />
-    <meta name="description" content="Plan, code, and build your VEX V5 and VEX IQ robots." />
+    <meta
+      name="description"
+      content="Lay out VEX V5 and IQ robots on a 16 × 12 grid, check ports and wiring, dry-run VEXcode Python, and print a design sheet. Saves in your browser and works offline."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="VEX Lab" />
+    <meta property="og:title" content="VEX Lab — VEX robot builder and code checker" />
+    <meta
+      property="og:description"
+      content="Lay out a VEX robot, check every port, dry-run VEXcode Python, and print a design sheet. Works offline."
+    />
+    <meta property="og:url" content="https://vex-lab.onrender.com/" />
+    <meta property="og:image" content="https://vex-lab.onrender.com/og.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="VEX Lab builder and code checker beside the line: Build the VEX robot. Check every port." />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="VEX Lab — VEX robot builder and code checker" />
+    <meta
+      name="twitter:description"
+      content="Lay out a VEX robot, check every port, dry-run VEXcode Python, and print a design sheet. Works offline."
+    />
+    <meta name="twitter:image" content="https://vex-lab.onrender.com/og.png" />
+    <meta name="twitter:image:alt" content="VEX Lab builder and code checker beside the line: Build the VEX robot. Check every port." />
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=3" />
     <link rel="icon" type="image/svg+xml" href="/icons/vex-icon.svg?v=3" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=3" />
-    <title>VEX Lab — Build your robot</title>
+    <title>VEX Lab — VEX robot builder and code checker</title>
     <style>
       /* Recovery screen styles stay inline so they work when the app files or styles fail to load. */
       .vex-recovery[hidden] {
@@ -27,23 +50,20 @@
         place-items: center;
         overflow: auto;
         padding: 24px max(16px, env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
-        background:
-          radial-gradient(1100px 560px at 12% -12%, rgba(30, 107, 255, 0.22), transparent 62%),
-          radial-gradient(900px 520px at 105% 0%, rgba(56, 168, 255, 0.12), transparent 60%),
-          #070a10;
-        color: #eaf2ff;
-        font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        background: #f2f0eb;
+        color: #1c2128;
+        font-family: 'IBM Plex Sans', ui-sans-serif, system-ui, sans-serif;
         -webkit-font-smoothing: antialiased;
       }
       .vex-recovery-card {
         width: 100%;
         max-width: 420px;
         padding: 28px 24px;
-        border: 1px solid #1e2a3e;
-        border-radius: 16px;
-        background: linear-gradient(180deg, rgba(18, 26, 39, 0.96), rgba(11, 16, 26, 0.96));
-        box-shadow: 0 18px 48px rgba(3, 7, 15, 0.45);
-        text-align: center;
+        border: 1px solid #d9d4c9;
+        border-radius: 10px;
+        background: #ffffff;
+        box-shadow: 0 8px 24px rgba(28, 33, 40, 0.1);
+        text-align: left;
       }
       .vex-recovery h1 {
         margin: 0 0 12px;
@@ -57,30 +77,29 @@
       }
       .vex-recovery .vex-recovery-hint {
         margin-bottom: 20px;
-        color: #93a6c2;
+        color: #5b6470;
         font-size: 15px;
       }
       .vex-recovery-btn {
         min-height: 46px;
         padding: 10px 28px;
         border: 0;
-        border-radius: 10px;
-        background: linear-gradient(160deg, #38a8ff, #1e6bff);
-        color: #fff;
+        border-radius: 8px;
+        background: #c8102e;
+        color: #ffffff;
         font: inherit;
         font-size: 16px;
-        font-weight: 650;
+        font-weight: 600;
         cursor: pointer;
-        box-shadow: 0 8px 22px rgba(30, 107, 255, 0.35);
       }
       .vex-recovery-btn:hover {
-        filter: brightness(1.08);
+        background: #9f1024;
       }
       .vex-recovery-btn:active {
         transform: translateY(1px);
       }
       .vex-recovery-btn:focus-visible {
-        outline: 2px solid #38a8ff;
+        outline: 2px solid #1c2128;
         outline-offset: 3px;
       }
     </style>

@@ -46,14 +46,15 @@ export function threeWirePortLabel(port: ThreeWirePort): string {
 
 export const CATEGORIES: Category[] = ['control', 'controller', 'motor', 'sensor', 'power', 'motion', 'structure'];
 
+// One neutral mark keeps the part list calm; part photos carry the real color.
 export const CATEGORY_META: Record<Category, { label: string; color: string }> = {
-  control: { label: 'Brain', color: '#1E6BFF' },
-  controller: { label: 'Controllers', color: '#3B82F6' },
-  motor: { label: 'Motors', color: '#2F7DFF' },
-  sensor: { label: 'Sensors', color: '#46C2FF' },
-  power: { label: 'Power', color: '#6AA8FF' },
-  motion: { label: 'Wheels & gears', color: '#8FD3FF' },
-  structure: { label: 'Structure', color: '#5B8DEF' },
+  control: { label: 'Brain', color: '#7a7266' },
+  controller: { label: 'Controllers', color: '#7a7266' },
+  motor: { label: 'Motors', color: '#7a7266' },
+  sensor: { label: 'Sensors', color: '#7a7266' },
+  power: { label: 'Power', color: '#7a7266' },
+  motion: { label: 'Wheels & gears', color: '#7a7266' },
+  structure: { label: 'Structure', color: '#7a7266' },
 };
 
 export const PARTS: Part[] = [

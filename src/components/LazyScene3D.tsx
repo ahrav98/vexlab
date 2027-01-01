@@ -25,7 +25,7 @@ export function LazyScene3D(props: Props) {
             placeItems: 'center',
             minHeight: '360px',
             padding: '24px',
-            color: '#44546a',
+            color: '#5b6470',
             fontWeight: 600,
             textAlign: 'center',
           }}

@@ -71,7 +71,7 @@ export function TopBar({
     <header className="topbar">
       <div className="brand">
         <img className="brand-logo" src="/vex-logo.svg" alt="VEX Lab" width={284} height={90} />
-        <div className="brand-sub">Plan, code, and build your robot</div>
+        <div className="brand-sub">Build, check, and dry-run VEX robots</div>
       </div>
 
       <div className="topbar-mid">
@@ -131,6 +131,7 @@ export function TopBar({
             </a>
           ))}
         </nav>
+        <div className="topbar-buttons">
         <button
           type="button"
           className="btn sync-btn"
@@ -175,6 +176,7 @@ export function TopBar({
         <button type="button" className="btn primary" onClick={onNewRobot}>
           + New robot
         </button>
+        </div>
       </div>
     </header>
   );

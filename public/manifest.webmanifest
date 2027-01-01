@@ -1,14 +1,14 @@
 {
   "name": "VEX Lab",
   "short_name": "VEX Lab",
-  "description": "Plan, code, and build your VEX V5 and VEX IQ robots.",
+  "description": "Lay out VEX V5 and IQ robots on a grid, check ports and wiring, dry-run VEXcode Python, and print a design sheet. Works offline.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
-  "background_color": "#070a10",
-  "theme_color": "#070a10",
+  "background_color": "#f2f0eb",
+  "theme_color": "#f2f0eb",
   "icons": [
     {
       "src": "/icons/icon-192.png?v=3",

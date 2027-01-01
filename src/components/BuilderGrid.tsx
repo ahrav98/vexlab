@@ -28,11 +28,26 @@ export function BuilderGrid({
   onPartPointerDown,
   onSelectPart,
 }: Props) {
+  const colLabels = Array.from({ length: COLS }, (_, i) => String.fromCharCode(65 + i));
+  const rowLabels = Array.from({ length: ROWS }, (_, i) => String(i + 1));
+
   return (
     <div className="canvas-scroll">
-      <div
-        ref={gridRef}
-        className="grid"
+      <div className="grid-stage">
+        <div className="ruler ruler-top" aria-hidden="true" style={{ width: COLS * CELL }}>
+          {colLabels.map((label) => (
+            <span key={label}>{label}</span>
+          ))}
+        </div>
+        <div className="ruler ruler-left" aria-hidden="true" style={{ height: ROWS * CELL }}>
+          {rowLabels.map((label) => (
+            <span key={label}>{label}</span>
+          ))}
+        </div>
+        <span className="grid-corner" aria-hidden="true" />
+        <div
+          ref={gridRef}
+          className="grid"
         style={{
           width: COLS * CELL,
           height: ROWS * CELL,
@@ -91,25 +106,29 @@ export function BuilderGrid({
             <span className="sim-heading" />
           </div>
         )}
+        </div>
       </div>
 
       {/* Outside the grid so the message stays in the visible part of a phone screen. */}
       {robot.parts.length === 0 && (
         <div className="grid-hint">
-          <strong>Empty build area</strong>
-          <span>Drag a part from the library and drop it here. On a phone, tap a part.</span>
-          {templates && templates.length > 0 && onUseTemplate && (
-            <div className="grid-templates">
-              <span className="grid-templates-label">Or start from a template:</span>
-              <div className="grid-template-btns">
-                {templates.map((t) => (
-                  <button key={t.id} type="button" className="chip" onClick={() => onUseTemplate(t.id)}>
-                    {t.short}
-                  </button>
-                ))}
+          <div className="grid-hint-card">
+            <span className="grid-hint-kicker">16 × 12 grid · V5 and IQ parts</span>
+            <strong>Empty build area</strong>
+            <span>Drag a part from the library and drop it here. On a phone, tap a part.</span>
+            {templates && templates.length > 0 && onUseTemplate && (
+              <div className="grid-templates">
+                <span className="grid-templates-label">Or start from a template:</span>
+                <div className="grid-template-btns">
+                  {templates.map((t) => (
+                    <button key={t.id} type="button" className="chip" onClick={() => onUseTemplate(t.id)}>
+                      {t.short}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
     </div>

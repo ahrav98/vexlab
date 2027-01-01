@@ -3,7 +3,19 @@ import { MOTOR_CARTRIDGES, resolveHardware, reversedLabel } from './hardware';
 import { CATEGORY_META, COLS, PARTS, PORT_COUNT, ROWS, V5_PORT_COUNT, dims, getPart, isThreeWirePart, robotCounts, threeWirePortLetter } from './parts';
 import { checkRobot, motorRoleLabel, portNumber, resolveMotorRoles } from './robotCheck';
 import type { MotorAssignment } from './robotCheck';
-import type { MotorRole, Part, PlacedPart, Platform, Robot, Rotation } from './types';
+import type { Category, MotorRole, Part, PlacedPart, Platform, Robot, Rotation } from './types';
+
+// Print colors for the sheet diagram and legend. The app UI uses one accent, but the printed
+// sheet needs distinct part-type colors so the legend means something on paper.
+const SHEET_COLORS: Record<Category, string> = {
+  control: '#3d4652',
+  controller: '#5b6470',
+  motor: '#9f1024',
+  sensor: '#146c43',
+  power: '#8a5200',
+  motion: '#6b6258',
+  structure: '#7a7266',
+};
 
 export interface WiringPortRow {
   /** Brain port number, or null when the part has no valid port set. */
@@ -369,7 +381,7 @@ export function buildWiringSheet(robot: Robot): WiringSheet {
       w,
       h,
       rotation: entry.placed.rotation,
-      color: meta.color,
+      color: SHEET_COLORS[entry.part.category],
       categoryLabel: meta.label,
       port: entry.part.port ? portNumber(entry.placed.port) || null : null,
       role: assignment ? ROLE_BADGE[assignment.role] : '',

@@ -33,7 +33,7 @@ export function Library({ onStartDrag, onPlace }: Props) {
           type="search"
           className="text-input"
           value={query}
-          placeholder="Search parts (for example: motor, gyro, beam)"
+          placeholder="Search parts: motor, gyro"
           aria-label="Search parts"
           onChange={(e) => setQuery(e.target.value)}
         />
@@ -76,8 +76,11 @@ export function Library({ onStartDrag, onPlace }: Props) {
         return (
           <section className="lib-group" key={cat}>
             <h3>
-              <span className="dot" style={{ background: meta.color }} aria-hidden="true" />
-              {meta.label}
+              <span className="lib-cat-name">
+                <span className="lib-mark" aria-hidden="true" />
+                {meta.label}
+              </span>
+              <span className="lib-count">{items.length}</span>
             </h3>
             <div className="lib-items">
               {items.map((p) => (

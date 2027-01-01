@@ -31,7 +31,7 @@
 .planner-trash-toggle:hover {
   color: var(--text);
   border-color: var(--line-2);
-  background: rgba(30, 107, 255, 0.08);
+  background: var(--panel-2);
 }
 
 .planner-trash-toggle:focus-visible {
@@ -51,7 +51,7 @@
   height: 19px;
   padding: 0 5px;
   border-radius: 999px;
-  background: rgba(148, 166, 194, 0.16);
+  background: var(--panel-2);
   color: var(--text);
   font-size: 10.5px;
   letter-spacing: 0;
@@ -98,7 +98,7 @@
   padding: 8px 10px;
   border-radius: 9px;
   border: 1px solid var(--line-2);
-  background: rgba(13, 18, 28, 0.72);
+  background: var(--panel-2);
 }
 
 .planner-trash-info {
@@ -111,7 +111,7 @@
 .planner-trash-name {
   font-size: 12.5px;
   font-weight: 750;
-  color: #dbe9ff;
+  color: #3d4652;
   overflow-wrap: anywhere;
 }
 

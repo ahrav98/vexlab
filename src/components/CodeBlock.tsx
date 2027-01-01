@@ -8,6 +8,7 @@ import { localFixCode } from '../localFix';
 import { newId } from '../storage';
 import type { AppliedAiFix, Robot } from '../types';
 import { CodeDiff } from './CodeDiff';
+import { tokenizePythonLine } from '../pythonHighlight';
 
 interface Props {
   code: string;
@@ -265,7 +266,23 @@ export function CodeBlock({ code, lang = 'python', robot, onSave, onPreview, und
           <code>
             {code.split('\n').map((line, i) => (
               <span key={i} className={activeLine === i + 1 ? 'code-line active' : 'code-line'}>
-                {line || ' '}
+                {line ? (
+                  isPython ? (
+                    tokenizePythonLine(line).map((tok, k) =>
+                      tok.kind === 'plain' ? (
+                        <span key={k}>{tok.text}</span>
+                      ) : (
+                        <span key={k} className={`tok-${tok.kind}`}>
+                          {tok.text}
+                        </span>
+                      ),
+                    )
+                  ) : (
+                    line
+                  )
+                ) : (
+                  ' '
+                )}
               </span>
             ))}
           </code>

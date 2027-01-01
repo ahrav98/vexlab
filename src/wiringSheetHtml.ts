@@ -159,13 +159,13 @@ const SHEET_CSS = `
       padding: 10px 18px;
       border: 0;
       border-radius: 8px;
-      background: #111827;
+      background: #1c2128;
       color: #fff;
       font: inherit;
-      font-weight: 700;
+      font-weight: 600;
       cursor: pointer;
     }
-    .print-btn:hover { background: #1f2937; }
+    .print-btn:hover { background: #333a42; }
     .toolbar-note { color: #4b5563; font-size: 12px; }
     .sheet { max-width: 920px; margin: 0 auto; padding: 24px; }
     .sheet-head {
@@ -174,16 +174,14 @@ const SHEET_CSS = `
       align-items: flex-end;
       justify-content: space-between;
       gap: 12px;
-      border-bottom: 2px solid #111827;
+      border-bottom: 2px solid #1c2128;
       padding-bottom: 12px;
     }
     .eyebrow {
       margin: 0 0 3px;
-      color: #1d4ed8;
-      font-size: 11px;
-      font-weight: 800;
-      letter-spacing: 0.09em;
-      text-transform: uppercase;
+      color: #5b6470;
+      font-size: 12px;
+      font-weight: 600;
     }
     h1 { margin: 0; font-size: 26px; line-height: 1.15; overflow-wrap: anywhere; }
     .subtle { margin: 4px 0 0; color: #4b5563; font-size: 13px; }
@@ -192,10 +190,10 @@ const SHEET_CSS = `
       display: inline-block;
       margin-bottom: 5px;
       padding: 3px 9px;
-      border: 1px solid #1d4ed8;
-      border-radius: 999px;
-      color: #1d4ed8;
-      font-weight: 700;
+      border: 1px solid #c8102e;
+      border-radius: 6px;
+      color: #9f1024;
+      font-weight: 600;
     }
     .summary {
       display: grid;
@@ -209,7 +207,7 @@ const SHEET_CSS = `
       padding: 7px 9px;
       background: #f8fafc;
     }
-    .summary span { display: block; color: #4b5563; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.04em; }
+    .summary span { display: block; color: #5b6470; font-size: 11.5px; }
     .summary strong { display: block; margin-top: 2px; font-size: 13px; overflow-wrap: anywhere; }
     .section { margin-top: 20px; }
     .section h2 { margin: 0 0 8px; font-size: 16px; }
@@ -225,12 +223,12 @@ const SHEET_CSS = `
       background: #fff;
       font-size: 11px;
     }
-    .port.used { border-color: #1d4ed8; background: #eff6ff; }
-    .port-num { display: block; color: #1d4ed8; font-size: 12px; font-weight: 800; }
+    .port.used { border-color: #c8102e; background: #fbf3ef; }
+    .port-num { display: block; color: #9f1024; font-size: 12px; font-weight: 700; }
     .port-part { display: block; overflow-wrap: anywhere; }
     table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; }
     th, td { padding: 6px 8px; border: 1px solid #cbd5e1; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
-    th { background: #f1f5f9; font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; }
+    th { background: #f1eee7; font-size: 12px; }
     .port-cell { white-space: nowrap; font-weight: 700; }
     .empty { margin: 0; color: #4b5563; font-style: italic; }
     td.empty { text-align: center; }
@@ -242,12 +240,12 @@ const SHEET_CSS = `
       align-items: flex-start;
       margin-top: 6px;
       padding: 7px 9px;
-      border-left: 4px solid #d97706;
-      background: #fffbeb;
+      border-left: 4px solid #b25e00;
+      background: #fff8ea;
       break-inside: avoid;
     }
-    .check.error { border-left-color: #b91c1c; background: #fef2f2; }
-    .check-level { flex: none; font-size: 10px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; }
+    .check.error { border-left-color: #b42318; background: #fdf1f0; }
+    .check-level { flex: none; font-size: 11px; font-weight: 700; }
     .check p { margin: 2px 0 0; color: #374151; font-size: 12px; }
     .test-steps li { margin-top: 10px; break-inside: avoid; }
     .test-steps li > p { margin: 2px 0 0; color: #374151; }
@@ -268,9 +266,9 @@ const SHEET_CSS = `
     .layout-bg { fill: #ffffff; }
     .layout-grid line { stroke: #e2e8f0; stroke-width: 0.025; }
     .layout-label { fill: #111827; font-weight: 700; font-family: inherit; }
-    .layout-role { fill: #1d4ed8; }
-    .layout-port { fill: #b91c1c; }
-    .layout-wire { fill: #6d28d9; }
+    .layout-role { fill: #9f1024; }
+    .layout-port { fill: #b42318; }
+    .layout-wire { fill: #5b6470; }
     .layout-empty-text { fill: #64748b; font-size: 0.5px; font-weight: 600; }
     .layout-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 9px; font-size: 11.5px; color: #374151; }
     .legend-item { display: inline-flex; align-items: center; gap: 5px; }

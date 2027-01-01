@@ -59,6 +59,12 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
         <div className="canvas-top">
           <span className="canvas-title">
             Build area <span className="muted">· 16 × 12 grid</span>
+            {selected && (
+              <span className="canvas-coord" title="Selected part grid cell and rotation">
+                {String.fromCharCode(65 + selected.x)}
+                {selected.y + 1} · {selected.rotation}°
+              </span>
+            )}
             {robot.layoutApproximate && (
               <span
                 className="pill approx-pill"
@@ -145,8 +151,22 @@ export function BuilderWorkspace({ robot, applyTemplate, builder }: Props) {
           {view === '2d' ? (
             <>
               <span className="foot-wide">
-                Drag a part to move it, or select it to edit its name, port, role, or rotation. Arrow keys move it, R
-                turns it, Delete removes it, and Ctrl+Z undoes.
+                <span>Drag a part to move it, or select it to edit its name, port, role, or rotation.</span>{" "}
+                <span className="key-hint">
+                  <kbd>←</kbd>
+                  <kbd>→</kbd>
+                  <kbd>↑</kbd>
+                  <kbd>↓</kbd> move it
+                </span>{" "}
+                <span className="key-hint">
+                  <kbd>R</kbd> turns it
+                </span>{" "}
+                <span className="key-hint">
+                  <kbd>Delete</kbd> removes it
+                </span>{" "}
+                <span className="key-hint">
+                  <kbd>Ctrl</kbd>+<kbd>Z</kbd> undoes
+                </span>
               </span>
               <span className="foot-phone">
                 Swipe empty grid space to see more columns. Drag a part to move it, or tap it to edit its name, port,

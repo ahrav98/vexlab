@@ -41,7 +41,7 @@ test('manifest keeps the VEX Lab name and has matching, versioned icons', () => 
 
 test('browser tab icons are versioned SVG and PNG links', () => {
   const html = readText('index.html');
-  assert.match(html, /<title>VEX Lab — Build your robot<\/title>/);
+  assert.match(html, /<title>VEX Lab — VEX robot builder and code checker<\/title>/);
   assert.ok(html.includes('rel="icon" type="image/svg+xml" href="/icons/vex-icon.svg?v=3"'));
   assert.ok(html.includes('rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png?v=3"'));
   assert.ok(html.includes('rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png?v=3"'));
@@ -53,7 +53,7 @@ test('browser tab icons are versioned SVG and PNG links', () => {
 
 test('service worker precaches the new icons and drops old caches', () => {
   const sw = readText('public/sw.js');
-  assert.match(sw, /const CACHE = 'vexlab-v5';/);
+  assert.match(sw, /const CACHE = 'vexlab-v7';/);
   for (const url of [
     '/icons/vex-icon.svg?v=3',
     '/icons/apple-touch-icon.png?v=3',

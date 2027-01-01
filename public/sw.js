@@ -1,5 +1,5 @@
 /* VEX Lab service worker: caches the app shell so the builder works offline. */
-const CACHE = 'vexlab-v5';
+const CACHE = 'vexlab-v7';
 const CORE = [
   '/',
   '/index.html',

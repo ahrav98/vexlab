@@ -19,22 +19,23 @@ interface Props {
 function createPalette() {
   const std = (color: number, metalness = 0.35, roughness = 0.45, emissive = 0x000000, emissiveIntensity = 0) =>
     new THREE.MeshStandardMaterial({ color, metalness, roughness, emissive, emissiveIntensity });
+  // VEX hardware greys with one red accent, so the 3D view sits in the same light UI.
   return {
-    control: std(0x1e63e8, 0.45, 0.35),
-    controlDark: std(0x0c1830, 0.35, 0.5),
-    motor: std(0x2f7dff, 0.55, 0.32),
-    sensor: std(0x2596d8, 0.4, 0.38),
-    power: std(0x2f5fc4, 0.4, 0.4),
-    motion: std(0x4eb4f5, 0.45, 0.35),
-    structure: std(0x3d6fd0, 0.45, 0.38),
-    dark: std(0x1a2436, 0.35, 0.5),
-    steel: std(0xb8c4d8, 0.85, 0.25),
-    screen: std(0x081a36, 0.2, 0.3, 0x1e6bff, 0.85),
-    glow: std(0x7fe0ff, 0.1, 0.25, 0x38a8ff, 1.4),
-    tire: std(0x121a28, 0.1, 0.85),
-    red: std(0xe0384f, 0.25, 0.45, 0x7a0f20, 0.4),
-    white: std(0xdfe9f7, 0.2, 0.35, 0x9fd8ff, 0.35),
-    hole: new THREE.MeshBasicMaterial({ color: 0x050a12 }),
+    control: std(0x2c323b, 0.45, 0.38),
+    controlDark: std(0x171b20, 0.35, 0.5),
+    motor: std(0x3d444e, 0.55, 0.34),
+    sensor: std(0x4b5563, 0.4, 0.4),
+    power: std(0x333a42, 0.4, 0.42),
+    motion: std(0x6b7280, 0.45, 0.36),
+    structure: std(0x9ca3af, 0.5, 0.4),
+    dark: std(0x1c2128, 0.35, 0.5),
+    steel: std(0xb6b0a3, 0.85, 0.28),
+    screen: std(0x1c2128, 0.2, 0.3, 0xc8102e, 0.35),
+    glow: std(0xf2d7da, 0.1, 0.3, 0xc8102e, 0.5),
+    tire: std(0x1c2128, 0.1, 0.85),
+    red: std(0xc8102e, 0.25, 0.45, 0x5a0a14, 0.25),
+    white: std(0xf2f0eb, 0.2, 0.36),
+    hole: new THREE.MeshBasicMaterial({ color: 0x3d444e }),
   };
 }
 
@@ -297,7 +298,7 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
     }
     setError(null);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.setClearColor(0x070c15, 1);
+    renderer.setClearColor(0xe9e5dc, 1);
     renderer.domElement.className = 'scene3d-canvas';
     wrap.appendChild(renderer.domElement);
 
@@ -325,20 +326,20 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
       controls.update();
     };
 
-    scene.add(new THREE.HemisphereLight(0xa8d4ff, 0x0a1020, 1.15));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.4);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xc9c2b5, 1.15));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
     keyLight.position.set(9, 15, 8);
     scene.add(keyLight);
-    const rimLight = new THREE.DirectionalLight(0x38a8ff, 1.3);
+    const rimLight = new THREE.DirectionalLight(0xf2e8e3, 0.8);
     rimLight.position.set(-10, 7, -9);
     scene.add(rimLight);
 
     // Base plate, border, and grid lines.
-    const plateMat = new THREE.MeshStandardMaterial({ color: 0x0a1220, metalness: 0.25, roughness: 0.85 });
+    const plateMat = new THREE.MeshStandardMaterial({ color: 0xf8f6f1, metalness: 0.1, roughness: 0.9 });
     const plate = new THREE.Mesh(new THREE.BoxGeometry(COLS + 0.5, 0.24, ROWS + 0.5), plateMat);
     plate.position.set(0, -0.12, 0);
     scene.add(plate);
-    const borderMat = new THREE.LineBasicMaterial({ color: 0x2e5c9e });
+    const borderMat = new THREE.LineBasicMaterial({ color: 0xb6b0a3 });
     const border = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(COLS + 0.5, 0.24, ROWS + 0.5)), borderMat);
     border.position.set(0, -0.12, 0);
     scene.add(border);
@@ -353,7 +354,7 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
     }
     const gridGeo = new THREE.BufferGeometry();
     gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePts, 3));
-    const gridMat = new THREE.LineBasicMaterial({ color: 0x2a4c80, transparent: true, opacity: 0.55 });
+    const gridMat = new THREE.LineBasicMaterial({ color: 0xcfc9bd, transparent: true, opacity: 0.9 });
     scene.add(new THREE.LineSegments(gridGeo, gridMat));
 
     const pal = createPalette();
@@ -444,7 +445,7 @@ export function Scene3D({ robot, selectedId, onSelect, onMove }: Props) {
 
         if (pp.id === sel) {
           const outlineGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(part.w - 0.04, model.topY + 0.16, part.h - 0.04));
-          const outlineMat = new THREE.LineBasicMaterial({ color: 0x9ed8ff });
+          const outlineMat = new THREE.LineBasicMaterial({ color: 0x9f1024 });
           const outline = new THREE.LineSegments(outlineGeo, outlineMat);
           outline.position.set(0, (model.topY + 0.16) / 2, 0);
           outline.userData.tempMat = true;

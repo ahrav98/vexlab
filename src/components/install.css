@@ -55,7 +55,7 @@
   padding: 9px 12px;
   border: 1px solid var(--line-2);
   border-radius: 10px;
-  background: rgba(18, 26, 39, 0.72);
+  background: var(--panel-2);
   color: var(--text);
   font-size: 13px;
 }
@@ -63,10 +63,10 @@
 .install-dialog .install-installed {
   margin: 0;
   padding: 10px 12px;
-  border: 1px solid rgba(70, 224, 160, 0.4);
+  border: 1px solid rgba(20, 125, 79, 0.4);
   border-radius: 10px;
-  background: rgba(70, 224, 160, 0.1);
-  color: #b9f5dc;
+  background: rgba(20, 125, 79, 0.1);
+  color: #146c43;
   font-size: 13px;
   font-weight: 600;
 }
@@ -75,7 +75,7 @@
   padding: 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
-  background: rgba(18, 26, 39, 0.72);
+  background: var(--panel-2);
 }
 
 .install-section h3 {
@@ -110,10 +110,10 @@
   gap: 6px;
   margin: 0 0 8px;
   padding: 4px 10px;
-  border: 1px solid rgba(255, 196, 87, 0.4);
+  border: 1px solid rgba(154, 82, 0, 0.4);
   border-radius: 999px;
-  background: rgba(255, 196, 87, 0.1);
-  color: #ffd98a;
+  background: rgba(154, 82, 0, 0.1);
+  color: #8a5200;
   font-size: 13px;
   font-weight: 650;
 }

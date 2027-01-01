@@ -346,7 +346,7 @@ test('robot picture draws placed parts with position, size, label, port, and rol
   assert.deepEqual([gyro.w, gyro.h, gyro.port, gyro.role], [1, 1, 2, '']);
   const beam = sheet.layout.find((part) => part.id === 'beam')!;
   assert.deepEqual([beam.x, beam.y, beam.w, beam.h, beam.rotation], [5, 8, 1, 4, 90]);
-  assert.equal(beam.color, '#5B8DEF');
+  assert.equal(beam.color, '#7a7266');
 
   const html = renderWiringSheetHtml(robot);
   assert.match(html, /<svg class="layout-svg"/);
@@ -363,7 +363,7 @@ test('robot picture draws placed parts with position, size, label, port, and rol
   assert.match(html, /<text class="layout-port"[^>]*>P1<\/text>/);
   assert.match(html, /rotation 0° · Brain port 2<\/title>/);
   assert.match(html, /class="layout-legend"/);
-  assert.match(html, /legend-swatch" style="background:#5B8DEF"><\/span>Structure/);
+  assert.match(html, /legend-swatch" style="background:#7a7266"><\/span>Structure/);
   assert.match(html, /Badges: <strong>P<\/strong> = Brain port/);
   assert.doesNotMatch(html, /<image\b/);
 });

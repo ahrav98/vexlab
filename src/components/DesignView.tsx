@@ -334,7 +334,7 @@ export function DesignView({ robot, status, statusChecked, offline, onRefreshSta
         ) : (
           <>
             <div className="panel-head">
-              <h2>What you get</h2>
+              <h2>What applying does</h2>
               <p>Describe the robot in words. The design partner turns it into a plan you can check before you apply it.</p>
             </div>
             <div className="design-result-empty">

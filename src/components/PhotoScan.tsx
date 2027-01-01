@@ -549,11 +549,12 @@ export function PhotoScan({ robotId, robotName, status, statusChecked, offline, 
         {provider && <p className="scan-provider">Scanned by: {provider}</p>}
 
         {results === null && (
-          <div className="scan-placeholder">
-            <div className="scan-placeholder-row" />
-            <div className="scan-placeholder-row short" />
-            <div className="scan-placeholder-row" />
-            <div className="scan-placeholder-row short" />
+          <div className="scan-empty">
+            <p>
+              {image
+                ? 'Photo ready. Press Scan with AI to list the parts.'
+                : 'No parts yet. Take or upload a photo, then press Scan with AI.'}
+            </p>
           </div>
         )}
       </aside>

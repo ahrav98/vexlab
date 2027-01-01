@@ -116,18 +116,26 @@ test('on a phone the Install button shares the name row and the Install window f
     const topbar = document.querySelector('.topbar') as HTMLElement;
     const mid = document.querySelector('.topbar-mid') as HTMLElement;
     const install = document.querySelector('.install-btn-mid') as HTMLElement;
+    const footWide = document.querySelector('.canvas-foot .foot-wide');
+    const footPhone = document.querySelector('.canvas-foot .foot-phone');
     return {
       buttonRows: rows.size,
       topbarHeight: Math.round(topbar.getBoundingClientRect().height),
       installInNameRow: Math.abs(install.getBoundingClientRect().top - mid.getBoundingClientRect().top) < 20,
       overflow: document.documentElement.scrollWidth - window.innerWidth,
+      footWideHidden: footWide ? getComputedStyle(footWide).display === 'none' : null,
+      footPhoneVisible: footPhone ? getComputedStyle(footPhone).display !== 'none' : false,
     };
   });
-  expect(layout.buttonRows).toBe(2);
-  // 44px buttons make the top bar 265px high; keep a guard against it growing more.
+  // Top bar buttons sit in one horizontal scrolling row on a phone.
+  expect(layout.buttonRows).toBe(1);
+  // 44px buttons keep the top bar compact; guard against it growing again.
   expect(layout.topbarHeight).toBeLessThan(270);
   expect(layout.installInNameRow).toBe(true);
   expect(layout.overflow).toBeLessThanOrEqual(0);
+  // The phone help line shows alone; the desktop keyboard line stays hidden.
+  expect(layout.footWideHidden).toBe(true);
+  expect(layout.footPhoneVisible).toBe(true);
 
   await launchers.click();
   const dialog = page.getByRole('dialog', { name: 'Install VEX Lab' });

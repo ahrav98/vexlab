@@ -10,11 +10,11 @@
   gap: 10px 14px;
   max-width: calc(100vw - 24px);
   padding: 10px 14px;
-  border: 1px solid #1e6bff;
+  border: 1px solid var(--blue);
   border-radius: 12px;
-  background: #0e1a2f;
-  color: #f4f8ff;
-  box-shadow: 0 12px 32px rgba(6, 14, 28, 0.35);
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: 0 4px 14px rgba(28, 33, 40, 0.12);
   transform: translateX(-50%);
   font-size: 14px;
   line-height: 1.35;
@@ -36,13 +36,13 @@
 }
 
 .update-notice .btn:not(.primary) {
-  border-color: rgba(244, 248, 255, 0.45);
-  background: transparent;
-  color: #f4f8ff;
+  border-color: var(--line-2);
+  background: var(--panel-2);
+  color: var(--text);
 }
 
 .update-notice .btn:not(.primary):hover {
-  background: rgba(244, 248, 255, 0.12);
+  background: var(--panel-2);
 }
 
 @media (max-width: 520px) {
