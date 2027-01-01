@@ -11,7 +11,7 @@ The live site is at https://vex-lab.onrender.com. Render builds and publishes it
 - **Photo scan**: make a first draft robot from a photo. The photo stays with the robot in this tab, and a failed scan retries once by itself. If it still fails, press **Try again**; no new upload is needed. **Remove photo** clears the kept photo.
 - **AI design**: plan a robot for a task.
 - **AI**: VEX Coach, Code Mode, and Blend help with building, rules, and VEXcode Python.
-- **Programs**: keep saved programs for each robot and check them. Paste code or load a `.py` file from VEXcode to add a new program. **Download VEXcode project** saves a ready project file (`.v5python` for V5, `.iqpython` for IQ). Open it in VEXcode with **File > Open**, so you do not need to copy and paste. **Download .py** saves the code only.
+- **Programs**: keep saved programs for each robot and check them. Paste code, or load a `.py` file or a VEXcode Python project file (`.v5python` for V5, `.iqpython` for IQ) from VEXcode to add a new program. **Download VEXcode project** saves a ready project file (`.v5python` for V5, `.iqpython` for IQ). Open it in VEXcode with **File > Open**, so you do not need to copy and paste. **Download .py** saves the code only. Blocks and C++ projects show a short note that tells you how to convert or open them in VEXcode.
 - **My robots**: open, copy, or delete robots. Save all robots to a file or add robots from a file, and see where your work is saved and when the last backup file was saved. Share a robot with a link.
 
 Each view has its own link, for example `#view=plan`. Share links (`#share=...`) still open the shared robot in Builder.

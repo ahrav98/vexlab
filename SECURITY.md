@@ -22,7 +22,7 @@ Hosting, accounts, and AI keys still need the steps below.
 - React escapes all user text such as robot names, part labels, and chat text. There is no `eval`, no `new Function`, and no `dangerouslySetInnerHTML` from user input (part art is a fixed built-in SVG map).
 - AI source links use `rel="noreferrer noopener"`. The wiring sheet opens in a tab with `opener = null`.
 - The service worker caches only same-origin app files and never caches `/api/` responses.
-- Backup files, robot files, and share links are parsed and normalized before use. A share link keeps robot data in the URL hash, which browsers do not send to the server.
+- Backup files, robot files, and share links are parsed and normalized before use. A VEXcode project file gives only its Python text (`textContent`); other fields are ignored. A share link keeps robot data in the URL hash, which browsers do not send to the server.
 
 ## Dependencies
 

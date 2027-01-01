@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent } from 'react';
 import type { AppliedAiFix, Platform, Robot } from '../types';
-import { platformName } from '../codegen';
+import { platformName, robotPlatform } from '../codegen';
 import { checkCode } from '../codeCheck';
 import { downloadText, safeFilename } from '../backup';
 import { PROGRAM_MAX_CHARS } from '../programEdit';
-import { VEXCODE_APP_NAMES, VEXCODE_EXTENSIONS, buildVexcodeProject, vexcodeProjectFilename } from '../vexcodeProject';
+import {
+  PROGRAM_FILE_ACCEPT,
+  VEXCODE_APP_NAMES,
+  VEXCODE_EXTENSIONS,
+  buildVexcodeProject,
+  vexcodeProjectFilename,
+} from '../vexcodeProject';
 import {
   PROGRAM_NAME_MAX,
   cleanImportedCode,
@@ -202,7 +208,7 @@ export function ProgramsView({
     if (!file) return;
     setImportError(null);
     setImportNotice(null);
-    const result = await readProgramFile(file);
+    const result = await readProgramFile(file, { platform: robotPlatform(robot) });
     if (!result.ok) {
       setImportError(result.error);
       return;
@@ -327,20 +333,20 @@ export function ProgramsView({
             <div>
               <h2>Import or paste code</h2>
               <p className="program-import-tip">
-                Paste VEXcode Python or load a .py file. Check it against this robot, dry run it, then save it to
-                Programs.
+                Paste VEXcode Python, or load a .py file or a VEXcode project file (.v5python or .iqpython). Check it
+                against this robot, dry run it, then save it to Programs.
               </p>
             </div>
             <div className="program-import-file">
               <button type="button" className="btn" onClick={() => importFileRef.current?.click()}>
-                Load .py file
+                Load .py or VEXcode file
               </button>
               <input
                 ref={importFileRef}
                 className="visually-hidden"
                 type="file"
-                accept=".py,.txt,text/x-python,text/plain"
-                aria-label="Load .py file"
+                accept={PROGRAM_FILE_ACCEPT}
+                aria-label="Load .py or VEXcode project file"
                 onChange={(e) => void onImportFile(e)}
               />
             </div>
@@ -454,8 +460,8 @@ export function ProgramsView({
           <h2>No saved programs yet</h2>
           <p>
             Ask for code in Code Mode or Blend. Then press <strong>Save</strong> on the code block to keep it here. You can
-            also paste code or load a .py file you already have. Rename, edit, or duplicate a program, download it as a
-            ready VEXcode project file, and dry run it.
+            also paste code or load a .py or VEXcode project file you already have. Rename, edit, or duplicate a
+            program, download it as a ready VEXcode project file, and dry run it.
           </p>
           <div className="programs-empty-actions">
             <button type="button" className="btn primary" onClick={onGoAi}>
@@ -602,8 +608,9 @@ export function ProgramsView({
             {!editing && (
               <p className="program-vexcode-hint">
                 <strong>Download VEXcode project</strong> saves a .{VEXCODE_EXTENSIONS[active.platform]} file. In{' '}
-                {VEXCODE_APP_NAMES[active.platform]}, select <strong>File &gt; Open</strong> and pick the file. Download .py
-                saves the code only.
+                {VEXCODE_APP_NAMES[active.platform]}, select <strong>File &gt; Open</strong> and pick the file. To bring a
+                VEXcode project back, press Import or paste code and load its .{VEXCODE_EXTENSIONS[active.platform]} file.
+                Download .py saves the code only.
               </p>
             )}
 

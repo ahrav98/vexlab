@@ -446,6 +446,67 @@ test('Programs downloads a ready VEXcode project file for VEXcode V5 and VEXcode
   expect(iq.textContent).toContain('drivetrain.drive_for(FORWARD, 100, MM, 50, PERCENT)');
 });
 
+test('Programs loads a VEXcode V5 project file and explains a Blocks file', async ({ page }) => {
+  await openApp(page);
+
+  // Use the V5 test drive template, then open the import panel.
+  await openView(page, 'My robots');
+  await page.getByRole('button', { name: 'Use template' }).first().click();
+  await expect(page.getByLabel('Robot name')).toHaveValue('V5 test drive');
+  await openView(page, 'Programs');
+  await page.getByRole('button', { name: 'Import or paste code' }).first().click();
+  const panel = page.locator('[aria-label="Import or paste code"]');
+  const fileInput = panel.locator('input[type="file"]');
+
+  // A Blocks file gets a clear note instead of being saved as code.
+  await fileInput.setInputFiles({
+    name: 'Drive.v5blocks',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ mode: 'Blocks', cpp: 'int main(){}' })),
+  });
+  await expect(panel.locator('.program-import-error')).toContainText('Blocks project');
+  await expect(panel.locator('textarea')).toHaveValue('');
+
+  // An IQ project on a V5 robot gets a clear refusal and does not fill the code box.
+  await fileInput.setInputFiles({
+    name: 'IQ-Drive.iqpython',
+    mimeType: 'application/json',
+    buffer: Buffer.from(
+      JSON.stringify({ mode: 'Text', textContent: 'from vex import *\n', textLanguage: 'python', platform: 'IQ' }),
+    ),
+  });
+  await expect(panel.locator('.program-import-error')).toContainText('VEXcode IQ project');
+  await expect(panel.locator('textarea')).toHaveValue('');
+
+  // A VEXcode V5 Python project fills the code box and the name box.
+  const project = JSON.stringify({
+    mode: 'Text',
+    hardwareTarget: 'brain',
+    textContent: 'from vex import *\n\nbrain = Brain()\nprint("from VEXcode")\n',
+    textLanguage: 'python',
+    robotConfig: [],
+    slot: 0,
+    platform: 'V5',
+    sdkVersion: '20240802.15.00.00',
+    appVersion: '4.64.0',
+    fileFormat: '2.0.0',
+    targetBrainGen: 'First',
+    v5SoundsEnabled: false,
+  });
+  await fileInput.setInputFiles({
+    name: 'Square-Drive.v5python',
+    mimeType: 'application/json',
+    buffer: Buffer.from(project),
+  });
+  await expect(panel.locator('textarea')).toHaveValue(/from VEXcode/);
+  await expect(panel.getByPlaceholder('Imported program')).toHaveValue('Square-Drive');
+  await expect(panel.locator('.program-import-notice')).toContainText('Loaded "Square-Drive.v5python"');
+  await expect(panel.locator('.program-import-error')).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Save to Programs' }).click();
+  await expect(page.locator('.toast')).toContainText('Saved to Programs as "Square-Drive"');
+  await expect(page.locator('.program-detail')).toContainText('from VEXcode');
+});
+
 test('Programs asks before it downloads a VEXcode project with code check problems', async ({ page }) => {
   await openApp(page);
   await openView(page, 'Programs');

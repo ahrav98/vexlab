@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PROGRAM_MAX_CHARS } from '../src/programEdit.ts';
+import { buildVexcodeProject } from '../src/vexcodeProject.ts';
 import {
   DEFAULT_IMPORT_NAME,
   PROGRAM_FILE_MAX_BYTES,
@@ -24,6 +25,15 @@ test('cleanImportedCode strips a BOM, uses Unix line breaks, and drops blank edg
 
 test('cleanImportedCode keeps the first line indentation when the code starts with a space', () => {
   assert.equal(cleanImportedCode('\n    indented = 1\n    more = 2\n'), '    indented = 1\n    more = 2');
+});
+
+const programFile = (name: string, text: string, size = text.length, fail = false) => ({
+  name,
+  size,
+  text: async () => {
+    if (fail) throw new Error('read failed');
+    return text;
+  },
 });
 
 test('programNameFromFile makes a short readable name from a .py file path', () => {
@@ -66,7 +76,7 @@ test('importedCodeProblem accepts code up to the limit and rejects empty or too-
 });
 
 test('describeImportCheck gives short text for each check state', () => {
-  assert.match(describeImportCheck(null, ''), /Paste code or load a \.py file/);
+  assert.match(describeImportCheck(null, ''), /Paste code or load a \.py or VEXcode file/);
   assert.match(describeImportCheck(null, 'a'.repeat(PROGRAM_MAX_CHARS + 1)), /30,000/);
   assert.equal(
     describeImportCheck({ applicable: false, warnings: [] }, 'print("hi")'),
@@ -83,32 +93,109 @@ test('describeImportCheck gives short text for each check state', () => {
   );
 });
 
-test('readProgramFile loads valid files and reports bad files without throwing', async () => {
-  const file = (name: string, text: string, size = text.length, fail = false) => ({
-    name,
-    size,
-    text: async () => {
-      if (fail) throw new Error('read failed');
-      return text;
-    },
-  });
+test('programNameFromFile drops VEXcode project extensions', () => {
+  assert.equal(programNameFromFile('Square-Drive.v5python'), 'Square-Drive');
+  assert.equal(programNameFromFile('C:\\Team\\Skills_Auto.v5python'), 'Skills Auto');
+  assert.equal(programNameFromFile('IQ_Drive.iqpython'), 'IQ Drive');
+  assert.equal(programNameFromFile('Blocks.v5blocks'), 'Blocks');
+  assert.equal(programNameFromFile('Code.v5cpp'), 'Code');
+  assert.equal(programNameFromFile('Legacy.v5code'), 'Legacy');
+  assert.equal(programNameFromFile('Exp.iqblocks'), 'Exp');
+});
 
-  const ok = await readProgramFile(file('skills_auto.py', '\uFEFFfrom vex import *\r\n\r\nbrain = Brain()\r\n\r\n'));
+test('readProgramFile loads valid files and reports bad files without throwing', async () => {
+  const ok = await readProgramFile(programFile('skills_auto.py', '\uFEFFfrom vex import *\r\n\r\nbrain = Brain()\r\n\r\n'));
   assert.equal(ok.ok, true);
   if (ok.ok) {
     assert.equal(ok.name, 'skills auto');
     assert.equal(ok.code, 'from vex import *\n\nbrain = Brain()');
   }
 
-  const empty = await readProgramFile(file('empty.py', '\n  \n'));
+  const empty = await readProgramFile(programFile('empty.py', '\n  \n'));
   assert.equal(empty.ok, false);
   if (!empty.ok) assert.match(empty.error, /no code/i);
 
-  const tooLarge = await readProgramFile(file('big.py', 'x', PROGRAM_FILE_MAX_BYTES + 1));
+  const tooLarge = await readProgramFile(programFile('big.py', 'x', PROGRAM_FILE_MAX_BYTES + 1));
   assert.equal(tooLarge.ok, false);
   if (!tooLarge.ok) assert.match(tooLarge.error, /too large/i);
 
-  const failed = await readProgramFile(file('bad.py', 'x', 10, true));
+  const failed = await readProgramFile(programFile('bad.py', 'x', 10, true));
   assert.equal(failed.ok, false);
   if (!failed.ok) assert.match(failed.error, /could not read/i);
+});
+
+test('a valid long VEXcode project with escaped non-ASCII text still fits under the file size cap', async () => {
+  const code = `from vex import *\n# ${'\u00e9'.repeat(29900)}\n`;
+  assert.ok(code.length <= PROGRAM_MAX_CHARS);
+  // VEXcode can write non-ASCII characters as \uXXXX escapes, which makes the JSON wrapper much larger.
+  const project = buildVexcodeProject(code, 'v5').replace(/é/g, '\\u00e9');
+  assert.ok(project.length > 100_000);
+  const res = await readProgramFile(programFile('long.v5python', project), { platform: 'v5' });
+  assert.equal(res.ok, true);
+  if (res.ok) assert.ok(res.code.length <= PROGRAM_MAX_CHARS);
+});
+
+test('readProgramFile reads VEXcode V5 and IQ Python project files', async () => {
+  const code = 'from vex import *\n\nbrain = Brain()\nprint("hello")\n';
+  const v5 = await readProgramFile(programFile('skills_auto.v5python', buildVexcodeProject(code, 'v5')), { platform: 'v5' });
+  assert.equal(v5.ok, true);
+  if (v5.ok) {
+    assert.equal(v5.name, 'skills auto');
+    assert.equal(v5.code, 'from vex import *\n\nbrain = Brain()\nprint("hello")');
+  }
+  const iq = await readProgramFile(programFile('IQ Drive.iqpython', buildVexcodeProject(code, 'iq')), { platform: 'iq' });
+  assert.equal(iq.ok, true);
+  if (iq.ok) assert.equal(iq.name, 'IQ Drive');
+});
+
+test('readProgramFile accepts older VEXcode projects and projects with another extension', async () => {
+  const old = JSON.stringify({ mode: 'Text', textContent: 'from vex import *\r\n\r\nbrain = Brain()\r\n' });
+  const res = await readProgramFile(programFile('Old_Project.v5python', old));
+  assert.equal(res.ok, true);
+  if (res.ok) {
+    assert.equal(res.name, 'Old Project');
+    assert.equal(res.code, 'from vex import *\n\nbrain = Brain()');
+  }
+  // A VEXcode project saved with a .txt name still loads its Python text.
+  const renamed = await readProgramFile(programFile('Saved copy.txt', buildVexcodeProject('print("hi")', 'v5')));
+  assert.equal(renamed.ok, true);
+  if (renamed.ok) {
+    assert.equal(renamed.name, 'Saved copy');
+    assert.equal(renamed.code, 'print("hi")');
+  }
+});
+
+test('readProgramFile refuses a VEXcode project for the other platform', async () => {
+  const onIq = await readProgramFile(programFile('auto.v5python', buildVexcodeProject('from vex import *\n', 'v5')), { platform: 'iq' });
+  assert.equal(onIq.ok, false);
+  if (!onIq.ok) assert.match(onIq.error, /VEXcode V5 project.*Use a V5 robot/);
+  const onV5 = await readProgramFile(programFile('auto.iqpython', buildVexcodeProject('from vex import *\n', 'iq')), { platform: 'v5' });
+  assert.equal(onV5.ok, false);
+  if (!onV5.ok) assert.match(onV5.error, /VEXcode IQ project.*Use an IQ robot/);
+});
+
+test('readProgramFile explains why Blocks, C++, and broken project files cannot load', async () => {
+  const blocks = await readProgramFile(programFile('Drive.v5blocks', JSON.stringify({ mode: 'Blocks', cpp: 'int main(){}' })));
+  assert.equal(blocks.ok, false);
+  if (!blocks.ok) assert.match(blocks.error, /Blocks project.*Convert to Text Project/);
+  const blocksText = await readProgramFile(programFile('Drive.txt', JSON.stringify({ mode: 'Blocks', cpp: 'int main(){}' })));
+  assert.equal(blocksText.ok, false);
+  if (!blocksText.ok) assert.match(blocksText.error, /Blocks project/);
+  const cpp = await readProgramFile(programFile('Auto.v5cpp', '{}'));
+  assert.equal(cpp.ok, false);
+  if (!cpp.ok) assert.match(cpp.error, /VEXcode Python/);
+  const cppText = await readProgramFile(
+    programFile('Auto.txt', JSON.stringify({ mode: 'Text', textLanguage: 'cpp', textContent: 'int main(){}' })),
+  );
+  assert.equal(cppText.ok, false);
+  if (!cppText.ok) assert.match(cppText.error, /VEXcode Python/);
+  const broken = await readProgramFile(programFile('Broken.v5python', '{"mode":"Text","textContent":'));
+  assert.equal(broken.ok, false);
+  if (!broken.ok) assert.match(broken.error, /could not be read/);
+  const wrongShape = await readProgramFile(programFile('Wrong.v5python', JSON.stringify({ mode: 'Text' })));
+  assert.equal(wrongShape.ok, false);
+  if (!wrongShape.ok) assert.match(wrongShape.error, /not a VEXcode Python text project/);
+  const empty = await readProgramFile(programFile('Empty.v5python', buildVexcodeProject('  \n', 'v5')));
+  assert.equal(empty.ok, false);
+  if (!empty.ok) assert.match(empty.error, /no code/i);
 });
