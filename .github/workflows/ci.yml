@@ -54,7 +54,7 @@ jobs:
 
       - name: Keep browser test traces after a failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: playwright-traces
           path: test-results
